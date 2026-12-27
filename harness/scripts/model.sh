@@ -94,7 +94,7 @@ source "$HERE/lib/models.sh"
     # Окно — раньше записи: отказ из-за открытого вопроса не должен оставить в конфиге новую
     # модель, иначе повтор ответил бы «модель уже такая» и в окно не пошёл.
     local session="${TMUX_SESSION:-agent}" pane rc=0
-    pane=$(tmux display-message -p -t "$session" '#{pane_current_command}' 2>/dev/null) || pane=""
+    pane=$(tmux display-message -p -t "=$session:" '#{pane_current_command}' 2>/dev/null) || pane=""
     case "$pane" in
         claude|node)
             echo "подаю «/model $name» в панель — сессия не перезапускается."
@@ -270,8 +270,8 @@ send_model() {  # имя, сессия → 0 подано · 3 открыт чу
     local name="${1:-}"
     model_imya_dopustimo "$name" || { echo "имя модели не годится: $name" >&2; return 1; }
     local session="${TMUX_SESSION:-agent}"
-    tmux has-session -t "$session" 2>/dev/null || { echo "нет сессии «$session»"; return 0; }
-    case "$(tmux display-message -p -t "$session" '#{pane_current_command}' 2>/dev/null)" in
+    tmux has-session -t "=$session:" 2>/dev/null || { echo "нет сессии «$session»"; return 0; }
+    case "$(tmux display-message -p -t "=$session:" '#{pane_current_command}' 2>/dev/null)" in
         claude|node) ;;
         *) echo "в панели «$session» не агент — команду не шлю"; return 0 ;;
     esac

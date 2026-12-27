@@ -410,7 +410,7 @@ judge_helpers_text() {
     local povod="$1" text="${2:-}" dir file extra
     dir="${SNIMKI_DIR:-$LOG_DIR/snimki}"
     mkdir -p "$dir" || return 1
-    [ -n "$text" ] || text=$(tmux capture-pane -p -S -200 -t "$TMUX_SESSION" 2>/dev/null || true)
+    [ -n "$text" ] || text=$(tmux capture-pane -p -S -200 -t "=$TMUX_SESSION:" 2>/dev/null || true)
     file="$dir/$(date '+%Y-%m-%d_%H-%M-%S')-${povod}.txt"
     printf '%s\n' "$text" > "$file" || return 1
     # Сносим самые старые по ИМЕНИ: оно начинается с времени, и сортировка

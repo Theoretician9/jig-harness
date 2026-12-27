@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -94,6 +95,74 @@ KINDS = {
 }
 
 
+CALM = screen("calm-idle")
+DIALOG_RULE = "─" * 120
+# Вопросы без пункта со стрелкой. Составлены: в журналах машины снимков таких экранов нет; из CLI 2.1.354
+# взята только строка «Paste code here if prompted >».
+NO_OPTIONS = {
+    "продолжить по Enter": f"{DIALOG_RULE}\n Login successful. Press Enter to continue…\n",
+    "вставка кода входа": f"{DIALOG_RULE}\n Browser didn't open? Use the url below\n\n Paste code here if prompted >\n\n Esc to cancel\n",
+    "поле ввода": f"{DIALOG_RULE}\n Add directory\n\n Path: \n\n Enter to add · Esc to cancel\n",
+}
+# Те же слова не на месте вопроса: под ними стоит строка ввода. Строка о лимите — из rotation.jsonl.
+WORDS_ONLY = {
+    "лимит": CALM.replace("◐ medium", "● Usage limit reached · continuing automatically at 2:10am · esc to cancel"),
+    "черновик": CALM.replace("❯", "❯ Press Enter to continue, esc to cancel"),
+    "проза": "● Login successful. Press Enter to continue…\n  Paste code here if prompted >\n  Esc to cancel\n" + CALM,
+}
+
+
+def door_asks(text: str) -> bool:
+    return subprocess.run(["bash", "-c", 'source "$1" && pane_screen_asks', "_", str(LIB / "pane.sh")],
+                          input=text, text=True, timeout=60).returncode == 0
+
+
+def narrowed(name: str, width: int) -> str:
+    """Тот же экран в окне уже: длинные строки перенесены с отступом, линейки обрезаны."""
+    rows = []
+    for line in screen(name).split("\n"):
+        if set(line.strip()) <= set("─▔╌"):
+            rows.append(line[:width])
+        else:
+            indent = " " * (len(line) - len(line.lstrip(" ❯0123456789.")))
+            rows += textwrap.wrap(line, width, subsequent_indent=indent, drop_whitespace=True) or [""]
+    return "\n".join(rows)
+
+
+def one_rule() -> None:
+    """Дверь окна и узнавание судят одинаково: закрытый ввод без тревоги остался бы невидимым."""
+    import pane_question as pq
+    for name, text in NO_OPTIONS.items():
+        found = pq.recognize(text)
+        check(f"без пунктов, {name}: дверь закрыта, вопрос узнан, только руками", (True, "вопрос", "руками"),
+              (door_asks(text), found and found.kind, found and pq.way(found)))
+        check(f"без пунктов, {name}: текста экрана в тревоге нет", "", found and pq.visible_title(found))
+    typed = NO_OPTIONS["вставка кода входа"]
+    check("набранное в поле не меняет отпечаток", True, pq.recognize(typed) is not None
+          and pq.recognize(typed) == pq.recognize(typed.replace("prompted >", "prompted > ***")))
+    for name, text in WORDS_ONLY.items():
+        check(f"слова вопроса, а не вопрос, {name}: дверь открыта, вопроса нет", (True, False, None),
+              (text != CALM, door_asks(text), pq.recognize(text)))
+    for path in sorted(SCREENS.glob("*.txt")):
+        text = path.read_text(encoding="utf-8")
+        check(f"{path.stem}: дверь и узнавание согласны", door_asks(text), pq.recognize(text) is not None)
+    for name in ("dialog-mcp", "dialog-bash", "dialog-ask", "dialog-rm-dangerous", "dialog-trust"):
+        wide, slim = pq.recognize(screen(name)), pq.recognize(narrowed(name, 50))
+        check(f"{name}: окно уже — отпечаток прежний", (True, wide.fingerprint),
+              (narrowed(name, 50) != screen(name), slim and slim.fingerprint))
+    widths = range(30, 110, 2)  # перенос приходится и внутрь подсказки клавиш «esc to cancel»
+    for name in ("dialog-helper", "dialog-ask-multi"):
+        way = pq.way(pq.recognize(screen(name)))
+        found = {width: pq.recognize(narrowed(name, width)) for width in widths}
+        check(f"{name}: вопрос узнан на любой ширине окна", [],
+              [width for width, question in found.items() if not question or pq.way(question) != way])
+    check("calm-quote: цитата вопроса спокойна на любой ширине окна", [],
+          [width for width in widths if door_asks(narrowed("calm-quote", width))])
+    slim = narrowed("dialog-rm-dangerous", 50)
+    check("отсчёт CLI не меняет отпечаток и в узком окне", (True, pq.recognize(slim).fingerprint),
+          ("1:55" in slim, pq.recognize(slim.replace("1:55", "0:12")).fingerprint))
+
+
 def recognition() -> None:
     import pane_question as pq
     files = sorted(p.stem for p in SCREENS.glob("*.txt"))
@@ -162,11 +231,8 @@ class Stand:
         return self.keys_file(session).read_text(encoding="utf-8")
 
     def warden_step(self, paused: bool = False, step: str = "finishing_question_step") -> str:
-        """Живой шаг сторожа; шаг зовёт модуль по имени — на его место встаёт копия из двери мутаций."""
+        """Живой шаг сторожа из копии каталога стенда."""
         scripts = self.root / "scripts"
-        if not scripts.exists():
-            shutil.copytree(LIB, scripts / "lib")
-        shutil.copy(MODULE, scripts / "lib/pane_question.py")
         script = (f'set -euo pipefail\nHARNESS_SCRIPTS="{scripts}"; ROTATION_MAIN_SESSION={MAIN}; TMUX_SESSION={MAIN}\n'
                   'source "$HARNESS_SCRIPTS/lib/pane.sh"; source "$HARNESS_SCRIPTS/lib/warden_channel.sh"\n'
                   'source "$HARNESS_SCRIPTS/lib/warden_successor.sh"\n'
@@ -231,8 +297,9 @@ def signal(s: Stand) -> None:
     check("вопрос ушёл и встал снова — весть снова", 3, len(s.events()))
     s.tmux("kill-session", "-t", f"={FINISHING}")
     s.show(MAIN, "dialog-bash")
-    s.warden_step()
-    check("вопрос в окне самой смены — не дело этого шага", 3, len(s.events()))
+    said = s.warden_step()
+    # Весть в это окно не войдёт и так: ввод закрыт самим вопросом. Поэтому судится и сказанное сторожем.
+    check("вопрос в окне самой смены — не дело этого шага", (3, False), (len(s.events()), "Прежняя смена" in said))
     check("меток о закрытых окнах не остаётся", [], sorted(p.name for p in s.log.glob("finishing-question.*")))
 
 
@@ -243,6 +310,10 @@ def own_window(s: Stand) -> None:
     alarms = lambda: owner.read_text(encoding="utf-8").splitlines() if owner.exists() else []
     step = lambda paused=False: s.warden_step(paused, "main_question_step")
     (s.log / "events").unlink(missing_ok=True)
+    s.show(MAIN, "dialog-bash")
+    said = s.warden_step(step='TMUX_SESSION=""; main_question_step')
+    check("сессия не названа: чужой вопрос не тронут, тревоги нет, причина в журнале сторожа", ("", [], True),
+          (s.keys(MAIN), alarms(), "сессия не названа" in said))
     s.show(MAIN, "calm-working")
     step()
     check("смена: вопроса нет — ни клавиши, ни тревоги", ("", []), (s.keys(MAIN), alarms()))
@@ -327,6 +398,14 @@ def own_window(s: Stand) -> None:
     step()
     step()
     check("смена: незнакомый вопрос — одна тревога и ни одной клавиши", ("", 2), (s.keys(MAIN), len(alarms())))
+    bare = s.root / "bare.txt"
+    bare.write_text(NO_OPTIONS["продолжить по Enter"], encoding="utf-8")
+    before = len(alarms())
+    s.show(MAIN, str(bare.with_suffix("")))
+    step()
+    step()
+    check("смена: вопрос без пунктов — одна тревога и ни одной клавиши", ("", before + 1), (s.keys(MAIN), len(alarms())))
+    (s.log / "owner").write_text("".join(f"{line}\n" for line in alarms()[:before]), encoding="utf-8")
     s.show(MAIN, "dialog-exit")
     step()
     check("смена: вопрос о фоновых задачах не подтверждён и не отклонён", ("", 3), (s.keys(MAIN), len(alarms())))
@@ -353,9 +432,13 @@ def main() -> int:
     if not MODULE.is_file():
         print(f"  ПЛОХО нет механизма {MODULE}")
         return 1
-    sys.path[:0] = [str(MODULE.parent), str(LIB)]
-    recognition()
     root = Path(tempfile.mkdtemp(prefix="pane-question-"))
+    # Модуль судит вместе с соседней pane.sh — копия из двери мутаций встаёт на его место рядом с ней.
+    shutil.copytree(LIB, root / "scripts/lib")
+    shutil.copy(MODULE, root / "scripts/lib/pane_question.py")
+    sys.path.insert(0, str(root / "scripts/lib"))
+    recognition()
+    one_rule()
     stand = Stand(root)
     try:
         signal(stand)

@@ -1060,7 +1060,7 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
     # judge_work уже свёл её к главной или к возрасту файла: хуже, чем судья, но
     # лучше слепоты.
     STALL_MIN="${JUDGE_WORK_MIN:-0}"
-    PANE_NOW=$(tmux capture-pane -p -t "$TMUX_SESSION" 2>/dev/null || true)
+    PANE_NOW=$(tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null || true)
     LIMIT_SEEN=0
     признак_лимита_в "$PANE_NOW" && LIMIT_SEEN=1
     # Журнал сессии важнее экрана: 429 — факт, экранный текст — догадка.

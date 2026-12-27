@@ -358,8 +358,9 @@ if command -v strace >/dev/null 2>&1; then
         -o "$T/strace.txt" bash "$T/pass.sh" > "$T/pass.out" 2>&1
     case_check "9: под strace пинок ушёл (проход живой)" "1" "$(speed_texts)"
     case_check "9: строк трассы не ноль" "да" "$([ "$(wc -l < "$T/strace.txt")" -gt 20 ] && echo да || echo нет)"
+    # Судится исполняемый файл, а не доводы: дверь узнаёт путь живого tmux через readlink и его не зовёт.
     case_check "9: execve только своего tmux (живой не зван)" "0 да" \
-        "$(grep 'execve(' "$T/strace.txt" | grep '/tmux"' | grep -vc "\"$T/bin/tmux\"") $(grep -q "execve(\"$T/bin/tmux\"" "$T/strace.txt" && echo да || echo нет)"
+        "$(grep -o 'execve("[^"]*/tmux"' "$T/strace.txt" | grep -vc "\"$T/bin/tmux\"") $(grep -q "execve(\"$T/bin/tmux\"" "$T/strace.txt" && echo да || echo нет)"
     case_check "9: живой канал не зван (tg_send.sh вне стенда)" "0" \
         "$(grep 'execve(' "$T/strace.txt" | grep 'tg_send' | grep -vc "\"$PROJ/scripts/tg_send.sh\"")"
     case_check "9: /var/log/harness не открыт" "0" "$(grep -c '/var/log/harness' "$T/strace.txt")"

@@ -183,7 +183,7 @@ shift_self_mark_check() {
 # посреди работы, против которого правило и вводилось 13.08.2026.
 простой_панели() {
     local last sec
-    last=$(tmux display-message -p -t "$TMUX_SESSION" '#{window_activity}' 2>/dev/null || echo 0)
+    last=$(tmux display-message -p -t "=$TMUX_SESSION:" '#{window_activity}' 2>/dev/null || echo 0)
     [ -n "$last" ] || last=0
     sec=$(( $(date +%s) - last ))
     [ "$sec" -lt 0 ] && sec=0

@@ -106,6 +106,21 @@ case_check "в сообщении назван демон" "да" "$(grep -q 'п
 case_check "лимит на стенде: дверь автоперехода не звана" 0 \
      "$(grep -c 'дверь автоперехода ответила' "$LOG_DIR/claude-demon.log")"
 
+# Отказ каталога состояния агента (открыт группе панели) читался как «профилей нет»: переход молча
+# не звался, причина оставалась в stderr демона. Свой LOG_DIR: счёт повторов соседних случаев не тронут.
+echo "── лимит при отказанном каталоге состояния: причина в журнале ──"
+OTKAZ_KOREN="$STAND/koren"; OTKAZ_LOG="$STAND/log-otkaz"
+mkdir -p "$OTKAZ_KOREN/panel-state/agent-state/account" "$OTKAZ_LOG"
+printf '{"профили": [{"имя": "alpha"}, {"имя": "beta"}]}\n' > "$OTKAZ_KOREN/panel-state/agent-state/account/profiles.json"
+chmod 770 "$OTKAZ_KOREN/panel-state/agent-state"; chmod 555 "$OTKAZ_KOREN"
+env -u HARNESS_ACCOUNT_DIR STATE_DIR="$OTKAZ_KOREN" PANEL_STATE_DIR="$OTKAZ_KOREN/panel-state" LOG_DIR="$OTKAZ_LOG" \
+    TG_VYHOD="$STAND/сказано-отказ.txt" bash "$OBERTKA" проба-демон -p "задание" >/dev/null 2>&1; KOD=$?
+chmod 755 "$OTKAZ_KOREN"
+case_check "отказ каталога: код лимита прежний, дверь не звана" "77 0" \
+     "$KOD $(grep -c 'дверь автоперехода ответила' "$OTKAZ_LOG/claude-demon.log")"
+case_check "отказ каталога: журнал обёртки называет путь" да \
+     "$(grep -qF "автоперехода нет: каталог состояния агента $OTKAZ_KOREN/panel-state/agent-state не агента" "$OTKAZ_LOG/claude-demon.log" && echo да || echo нет)"
+
 echo "── тот же лимит второй раз: владельцу НЕ повторяем ──"
 bash "$OBERTKA" проба-демон -p "задание" >/dev/null 2>&1
 case_check "второе сообщение не ушло" 1 "$(grep -c . "$TG_VYHOD")"

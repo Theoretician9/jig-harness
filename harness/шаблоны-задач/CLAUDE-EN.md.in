@@ -127,8 +127,10 @@ consent means no action.
   object KEY that is DATA — a state value, a foreign system's field name — stays
   Russian but in QUOTES: that is what says "data, not a name". Code holds only a
   part of this rule: `scripts/check-file-names.py` — names of new code files,
-  `scripts/check-cyrillic-in-names.py` — Cyrillic variable names in bash. Names
-  inside `.py` and `.ts` and transliteration are judged by review, not by a gate.
+  `scripts/check-cyrillic-in-names.py` — Cyrillic variable names in bash,
+  `scripts/check-code-debt.py` — new Cyrillic function names in `.py` and `.sh`
+  (refusal in `scripts/` and `harness/`, a warning elsewhere). Other names inside
+  `.py`, all names in `.ts` and transliteration are judged by review, not by a gate.
 - No defence against imaginary trouble: handling an impossible error hides a
   possible one.
 - SOLID in spirit: separate responsibilities, depend on contracts. An

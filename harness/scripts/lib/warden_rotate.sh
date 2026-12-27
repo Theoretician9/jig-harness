@@ -342,7 +342,7 @@ rotate_full() {
         # Раньше признака задач: пока диалог не подтверждён, «/exit» не исполнится
         # НИКОГДА, и ожидание задачи было бы ожиданием того, чего никто не ждёт.
         if [ "$exit_sent" = 1 ] && [ "$alive" = 1 ] && [ "$dialog_capped" = 0 ]; then
-            pane_text=$(tmux capture-pane -p -t "$TMUX_SESSION" 2>/dev/null || true)
+            pane_text=$(tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null || true)
             if диалог_выхода_жив "$pane_text" "$pane"; then
                 dialog_tries=$((dialog_tries + 1))
                 picked=$(подсвеченный_пункт_в "$pane_text")
@@ -360,7 +360,7 @@ rotate_full() {
                     # Снимок мог устареть за 0,7 с предыдущей клавиши: агент сам
                     # подтвердил диалог — и Escape прилетит в работающую сессию,
                     # оборвав ход (ревью 10.09.2026). Перечитываем перед каждой.
-                    if ! диалог_выхода_жив "$(tmux capture-pane -p -t "$TMUX_SESSION" 2>/dev/null || true)" "$(pane_cmd)"; then
+                    if ! диалог_выхода_жив "$(tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null || true)" "$(pane_cmd)"; then
                         say "диалог закрылся сам — остальные клавиши не шлю"
                         sent="${sent:+$sent,}$k=не нужен"
                         break

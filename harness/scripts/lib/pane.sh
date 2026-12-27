@@ -11,6 +11,49 @@
 # Enter, по умолчанию 0,7 с), PANE_TMUX_TIMEOUT (предел одного вызова tmux,
 # по умолчанию 10 с).
 
+# tmux машины: файл, который нашёлся бы без подстав стенда в PATH.
+pane_live_tmux() { readlink -f "$(PATH=/usr/local/bin:/usr/bin:/bin type -P tmux)"; }
+
+# 0 — прогон помечен стендом пробы, а tmux и сокет у него живые. Сокет клиент берёт из TMUX, и только
+# без него — из TMUX_TMPDIR: унаследованная переменная живого окна сильнее каталога стенда.
+pane_stand_on_live() {
+    [ -n "${HARNESS_PROBE_RUN:-}" ] || return 1
+    [ "$(readlink -f "$(type -P tmux)")" = "$(pane_live_tmux)" ] || return 1
+    local live="/tmp/tmux-$(id -u)/default" socket="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default"
+    [ -z "${TMUX:-}" ] || socket="${TMUX%%,*}"
+    [ "$(readlink -m "$socket")" = "$(readlink -m "$live")" ]
+}
+
+# 0 — цель своя. Пустое имя после -t tmux понимает как последнюю живую сессию, поэтому не названная
+# сессия — отказ, а не «какая найдётся». Стенду живой сервер открыт только для вопроса «есть ли сессия».
+pane_target_ours() {  # подкоманда tmux и её доводы
+    local command="$1" previous="" word why=""
+    for word in "$@"; do
+        [ "$previous" != -t ] || case "$word" in ""|=|:|=:) why="сессия не названа: толчок ушёл бы в чужую" ;; esac
+        previous="$word"
+    done
+    if [ -z "$why" ] && [ "$command" != has-session ] && pane_stand_on_live; then
+        why="стенд пробы (HARNESS_PROBE_RUN) смотрит на живой tmux: нажатий нет"
+    fi
+    [ -n "$why" ] || return 0
+    PANE_HUNG="$why"
+    [ -z "${LOG_DIR:-}" ] || HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/lib/pane.sh \
+        delivery.kick_foreign held "окно=${TMUX_SESSION:-}" "почему=$why" "когда=$(date +%s.%N)"
+    return 1
+}
+
+# Цель каждого вызова — точное имя «=имя:»: голое tmux дополняет по началу, и без своей сессии клавиши
+# получила бы доживающая «имя-old-…». Уже точное имя второй раз не оборачивается.
+pane_exact_args() {  # подкоманда tmux и её доводы → PANE_ARGS
+    local previous="" word
+    PANE_ARGS=()
+    for word in "$@"; do
+        if [ "$previous" = -t ]; then word="${word#=}"; word="=${word%:}:"; fi
+        PANE_ARGS+=("$word")
+        previous="$word"
+    done
+}
+
 # Единственная дверь к tmux. Предел нужен потому, что tmux-клиент не имеет
 # своего: 25.10.2026 на чужом сервере `send-keys` висел 57 минут, а звавший его цикл
 # приёма канала всё это время не читал сообщения владельца. `-k 2` — на случай,
@@ -21,12 +64,14 @@
 # Поэтому звать дверь надо БЕЗ подстановки.
 pane_tmux() {  # подкоманда tmux и её доводы
     local limit="${PANE_TMUX_TIMEOUT:-10}" rc=0
+    pane_target_ours "$@" || return 1
+    pane_exact_args "$@"
     # Дескрипторы лока двери и лока сторожа (8) потомку закрываются: tmux-клиент,
     # поднявший сервер, держал бы их вечно (память lock-leaked-into-a-child).
     if [ -n "${PANE_LOCK_FD:-}" ]; then
-        PANE_OUT=$(timeout -k 2 "$limit" tmux "$@" {PANE_LOCK_FD}>&- 8>&-) || rc=$?
+        PANE_OUT=$(timeout -k 2 "$limit" tmux "${PANE_ARGS[@]}" {PANE_LOCK_FD}>&- 8>&-) || rc=$?
     else
-        PANE_OUT=$(timeout -k 2 "$limit" tmux "$@" 8>&-) || rc=$?
+        PANE_OUT=$(timeout -k 2 "$limit" tmux "${PANE_ARGS[@]}" 8>&-) || rc=$?
     fi
     case "$rc" in
         124|137) PANE_HUNG="tmux $1 не вернулся за $limit с (код $rc)" ;;
@@ -59,7 +104,9 @@ pane_screen_asks() {  # экран на stdin; 0 — вопрос открыт
         /^ *(❯|>|▶) +[0-9]+[.] / { choice = 1 }
         NF { prev = last; last = $0 }
         END {
-            hint = tolower(prev " " last) ~ /esc to cancel|enter to (confirm|select|continue|save)/
+            tail = tolower(prev " " last)
+            gsub(/[[:space:]]+/, " ", tail)  # в узком окне подсказка перенесена с отступом
+            hint = tail ~ /esc to cancel|enter to (confirm|select|continue|save)/
             exit !(hint || choice && last ~ /^ *((❯|>|▶) +)?[0-9]+[.] /)
         }'
 }
@@ -442,9 +489,8 @@ pane_kick_service() {  # текст
     return "$rc"
 }
 
-# Escape в открытый вопрос; зовут только под pane_lock_run, после сверки вопроса. Имя окна точное («=»):
-# по началу имени tmux отдал бы клавишу доживающей «…-old-…».
-pane_press_escape() { pane_tmux send-keys -t "=${TMUX_SESSION:-}:" Escape; }
+# Escape в открытый вопрос; зовут только под pane_lock_run, после сверки вопроса.
+pane_press_escape() { pane_tmux send-keys -t "${TMUX_SESSION:-}" Escape; }
 
 # Команда сессии под тем же локом: /exit, /clear, /model, клавиши диалога,
 # C-c, команда запуска. Паузу не судит: через неё идёт /exit ротации. Открытый вопрос держит

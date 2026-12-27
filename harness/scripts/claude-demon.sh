@@ -295,8 +295,11 @@ pechat_otveta() {
 # ВНЕ лока, иначе демоны ждали бы друг друга весь вызов. Код — в AUTO_RC, пусто — не звана.
 avto_perehod() {
     AUTO_RC=""
-    [ -f "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json" ] || return 0
-    local out
+    local out accounts="${HARNESS_ACCOUNT_DIR:-}"
+    # Отказ каталога состояния — не «профилей нет»: причина идёт в журнал обёртки.
+    [ -n "$accounts" ] || accounts=$(agent_state_path account 2>&1) \
+        || { say "$DEMON: автоперехода нет: $accounts"; return 0; }
+    [ -f "$accounts/profiles.json" ] || return 0
     mkdir -p "$LOG_DIR/locks"
     exec 8>>"$LOG_DIR/locks/лимит-демонов.lock"
     flock 8

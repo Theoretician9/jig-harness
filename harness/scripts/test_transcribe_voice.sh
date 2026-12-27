@@ -60,33 +60,46 @@ def download_model(name, local_files_only=False):
         raise RuntimeError("LocalEntryNotFoundError: модели нет в кэше (проба)")
     if _limited:
         raise MemoryError("memory allocation of 67038270 bytes failed")
-    open(_cache(name), "w").close()
+    # slow-<имя> — скачивание идёт, пока проба не уберёт файл.
+    for _ in range(1000):
+        if not os.path.exists(os.path.join(_st, "slow-" + name)):
+            break
+        time.sleep(0.1)
     _log(f"download {name}")
+    open(_cache(name), "w").close()
     return _cache(name)
+def decode_audio(path):
+    return range(3 * 16000)
 class WhisperModel:
     def __init__(self, name, device, compute_type):
         self.name = name
         if not os.path.exists(_cache(name)):
             download_model(name)
-    def transcribe(self, path, language, vad_filter):
-        _log(f"transcribe {os.path.basename(path)} vad={int(vad_filter)} soft={_soft if _limited else 'нет'}")
+    def transcribe(self, path, language, vad_filter, **speed):
+        _log(f"transcribe {os.path.basename(path) if isinstance(path, str) else 'остаток'} vad={int(vad_filter)} soft={_soft if _limited else 'нет'}"
+             f" model={self.name} beam={speed.get('beam_size', 'нет')}")
         try:
             need = int(open(os.path.join(_st, "need-kb")).read())
         except OSError:
             need = 0
         if _limited and _soft < need * 1024:
             raise RuntimeError("mkl_malloc: failed to allocate memory")
-        return self.segments(), SimpleNamespace(duration=3.0)
+        self.skipped = 0 if isinstance(path, str) else 3 - len(path) / 16000
+        return self.segments(), SimpleNamespace(duration=3.0 - self.skipped)
     def segments(self):
-        # Как у whisper: отрезки считаются по мере чтения; hang — столько отдать и зависнуть.
+        # Как у whisper: отрезки считаются по мере чтения; hang-<имя> — столько отдать и зависнуть.
         try:
-            hang = int(open(os.path.join(_st, "hang")).read())
+            hang = int(open(os.path.join(_st, "hang-" + self.name)).read())
         except OSError:
             hang = -1
         for i, word in enumerate((" проба ", " голоса ")):
+            if i < self.skipped:
+                continue
             if i == hang:
                 time.sleep(300)
-            yield SimpleNamespace(text=word, end=float(i + 1))
+            yield SimpleNamespace(text=word, end=float(i + 1 - self.skipped))
+        if hang == 2:
+            time.sleep(300)
 PYEOF
 echo 4000000 > "$T/need-kb"
 : > "$T/voice.oga"
@@ -106,10 +119,17 @@ check "БОЛЬНОЙ: модели нет в кэше — самотест эт
 check "самотест модель не качает (судит кэш, а не сеть)" "нет" "$(has '^download' "$T/calls")"
 
 echo "— --fetch-model: загрузка вне предела"
+: > "$T/slow-base"
 check "БОЛЬНОЙ: --fetch-model при пустом кэше — модель скачана (код 0)" "0" "$(run нет --fetch-model)"
 check "--fetch-model при пустом кэше — скачивание было" "да" "$(has '^download small' "$T/calls")"
+check "БОЛЬНОЙ: меньшая модель качается фоном — голосовое её не ждёт" "да нет" \
+    "$(has '^модель повтора: .*качается фоном' "$T/out") $([ -e "$T/cache-base" ] && echo да || echo нет)"
+rm -f "$T/slow-base"
+for _ in $(seq 300); do [ -e "$T/cache-base" ] && break; sleep 0.1; done
+check "фоновое скачивание меньшей модели доходит до кэша" "да" "$([ -e "$T/cache-base" ] && echo да || echo нет)"
 check "--fetch-model с моделью в кэше — код 0" "0" "$(run нет --fetch-model)"
 check "--fetch-model с моделью в кэше — без скачивания" "нет" "$(has '^download' "$T/calls")"
+
 
 echo "— самотест под пределом памяти"
 check "БОЛЬНОЙ: предел 2 500 000 КБ ниже нужного расшифровке — самотест провален" "1" "$(run 2500000 --selftest)"
@@ -141,18 +161,40 @@ check "нагрузка 40 на 4 ядра — не больше четырёх 
 
 # Находка копии сети 25.12: предел вышел на готовых минутах речи, и весь текст пропал.
 echo "— срок вышел посреди расшифровки"
-printf 'VOICE_TRANSCRIBE_SEC="8"\n' > "$T/harness.conf"
+printf 'VOICE_TRANSCRIBE_SEC="8"\nVOICE_FALLBACK_MODEL=""\n' > "$T/harness.conf"
 export HARNESS_CONF="$T/harness.conf"
-rm -f "$T/hang"
+rm -f "$T/hang-small"
 check "расшифровка дошла до конца — текст без пометок" "0 проба голоса" "$(run 5000000 "$T/voice.oga") $(cat "$T/out")"
-echo 1 > "$T/hang"
+echo 1 > "$T/hang-small"
 check "БОЛЬНОЙ: срок вышел после первого отрезка — код 0, готовый текст отдан" "0 да" \
     "$(run 5000000 "$T/voice.oga") $(has 'проба$' "$T/out")"
 check "БОЛЬНОЙ: обрыв назван впереди текста — сколько разобрано из скольких" "да" \
     "$(has '^\[расшифровано 1 с из 3 с, срок [0-9]* с вышел; остальное — в аудио\]' "$T/out")"
-echo 0 > "$T/hang"
+echo 0 > "$T/hang-small"
 check "срок вышел до первого отрезка — отказ, как раньше" "2 да" \
     "$(run 5000000 "$T/voice.oga") $(has 'не уложилась в' "$T/out")"
+check "ключ повтора пуст — меньшая модель не звана" "нет" "$(has 'model=base' "$T/calls")"
+
+echo "— срок вышел: повтор меньшей моделью"
+printf 'VOICE_TRANSCRIBE_SEC="8"\nVOICE_FALLBACK_MODEL="base"\n' > "$T/harness.conf"
+: > "$T/cache-base"
+echo 1 > "$T/hang-small"
+check "БОЛЬНОЙ: основная не успела — её часть цела, остаток разобран меньшей моделью, она названа" "0 да" \
+    "$(run 5000000 "$T/voice.oga") $(has '^\[с 1 с расшифровано меньшей моделью base, возможны ошибки: small не уложилась в [0-9]* с\] проба \[дальше base\] голоса$' "$T/out")"
+check "повтор читает только остаток быстрым разбором (beam 1), основная — весь звук обычным" "да да" \
+    "$(has '^transcribe остаток .*model=base beam=1$' "$T/calls") $(has '^transcribe voice.oga .*model=small beam=нет$' "$T/calls")"
+echo 2 > "$T/hang-base"
+check "БОЛЬНОЙ: срок вышел у обеих — части склеены, меньшая модель и ошибки названы" "0 да" \
+    "$(run 5000000 "$T/voice.oga") $(has '^\[расшифровано 2 с из 3 с, .*с 1 с — меньшей моделью base, возможны ошибки; .*\] проба \[дальше base\] голоса$' "$T/out")"
+echo 0 > "$T/hang-small"; echo 1 > "$T/hang-base"
+check "БОЛЬНОЙ: разобрала только меньшая модель — она и ошибки названы" "0 да" \
+    "$(run 5000000 "$T/voice.oga") $(has '^\[расшифровано 1 с из 3 с, .*с 0 с — меньшей моделью base, возможны ошибки; .*\] проба$' "$T/out")"
+echo 1 > "$T/hang-small"; rm -f "$T/hang-base" "$T/cache-base"
+check "БОЛЬНОЙ: меньшей модели нет — часть основной отдана сразу, причина отказа повтора видна" "0 да нет" \
+    "$(run 5000000 "$T/voice.oga") $(has '^\[расшифровано 1 с из 3 с, .*повтор моделью base: .*нет в кэше.*\] проба$' "$T/out") $(has 'model=base' "$T/calls")"
+echo 0 > "$T/hang-small"
+check "меньшей модели нет и не разобрано ничего — отказ называет обе причины" "2 да" \
+    "$(run 5000000 "$T/voice.oga") $(has 'не уложилась в .*повтор моделью base: .*нет в кэше' "$T/out")"
 
 if [ "$ok" = 1 ]; then echo "ПРОБА ЗЕЛЁНАЯ: путей $paths"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: путей $paths"; exit 1

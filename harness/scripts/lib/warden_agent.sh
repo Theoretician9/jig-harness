@@ -176,7 +176,7 @@ ${tail_text:-(журнал панели пуст)}" --вид авария --не
 # одном каталоге, а claude — запущен из другого.
 agent_cwd() {
     local queue pid first
-    queue=$(tmux display-message -p -t "$TMUX_SESSION" '#{pane_pid}' 2>/dev/null) || return 0
+    queue=$(tmux display-message -p -t "=$TMUX_SESSION:" '#{pane_pid}' 2>/dev/null) || return 0
     while [ -n "$queue" ]; do
         pid="${queue%% *}"; first="$queue"
         [ "$first" = "$pid" ] && queue="" || queue="${first#* }"
@@ -266,7 +266,7 @@ start_agent() {
         # Мёртвой панели ввод не отдать: её оживляют respawn, а не send-keys.
         мертва)
             say "панель пережила выход агента (remain-on-exit) — оживляю её командой запуска"
-            tmux respawn-pane -t "$TMUX_SESSION" -c "$PROJECT_DIR" "$zapusk" 8>&- || return 1
+            tmux respawn-pane -t "=$TMUX_SESSION:" -c "$PROJECT_DIR" "$zapusk" 8>&- || return 1
             agent_started_mark "$LOG_DIR" ;;
         bash|sh|zsh|dash)
             say "запускаю агента: $AGENT_START_CMD"

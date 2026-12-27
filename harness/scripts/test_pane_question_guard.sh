@@ -79,6 +79,9 @@ done
 for f in "$SCREENS"/calm-*.txt; do
     N_CALM=$((N_CALM + 1)); case_check "$(basename "$f" .txt): вопроса нет" нет "$(asks "$f")"
 done
+sed 's/ · esc to cancel/ · esc to\n   cancel/I' "$SCREENS/dialog-helper.txt" > "$T/slim.txt"
+case_check "dialog-helper: подсказка перенесена в узком окне — вопрос открыт" "да да" \
+    "$(cmp -s "$T/slim.txt" "$SCREENS/dialog-helper.txt" && echo нет || echo да) $(asks "$T/slim.txt")"
 case_check "экраны на месте: открытых 20, спокойных 8" "20 8" "$N_OPEN $N_CALM"
 
 echo "── открыт запрос разрешения: ни текста, ни Enter ──"
@@ -185,6 +188,84 @@ echo "── вопрос открылся перед повторным Enter �
 show dialog-rm-dangerous
 rc=0; ( pane_tail_on_screen() { return 0; }; pane_confirm_kick "иголка" ) || rc=$?
 case_check "повторный Enter не послан, пинок назван застрявшим" "1 " "$rc $(typed)"
+
+echo "── своей сессии нет, жива только доживающая «-old-»: клавиш в ней нет ──"
+# Голое имя после -t tmux дополняет по началу, а «*» понимает как шаблон.
+show calm-idle
+tmux rename-session -t "=$TMUX_SESSION:" lone-old-1766800000
+foreign() {  # случай, имя сессии, дверь и её доводы
+    local name="$1" rc=0; TMUX_SESSION="$2"; shift 2; : > "$KEYS"
+    "$@" || rc=$?
+    case_check "своей сессии нет, $name: отказ, в чужую клавиш нет" "1 " "$rc $(typed)"
+}
+foreign "пинок сторожа" lone pane_kick_service "продолжай"
+foreign "пинок о сообщении владельца" lone pane_kick_owner "проба"
+foreign "команда текстом" lone pane_command text "/exit"
+foreign "C-c" lone pane_command keys C-c
+foreign "отправка сразу" lone pane_send_now
+foreign "Escape" lone pane_press_escape
+foreign "имя-шаблон" "*" pane_kick_service "продолжай"
+TMUX_SESSION=lone; rc=0; pane_tail_on_screen "shortcuts" || rc=$?
+case_check "своей сессии нет: чужой экран не снят, команда чужого окна не прочитана" "2 нет" \
+    "$rc $(pane_is_agent "$(pane_cmd)" && echo да || echo нет)"
+for name in lone-old-1766800000 =lone-old-1766800000 =lone-old-1766800000:; do
+    TMUX_SESSION="$name"; : > "$KEYS"; rc=0; pane_kick_service "продолжай" || rc=$?
+    case_check "цель «$name» названа полностью: пинок доходит" "0 продолжай<Enter>" "$rc $(typed)"
+done
+
+# Не названная сессия — не «какая найдётся»: tmux по пустому -t берёт последнюю живую. «Живой» tmux здесь
+# подставной и пишет клавиши в файл: настоящего сервера случаи не касаются и на неисправной двери.
+echo "── сессия не названа или стенд смотрит на живой tmux: клавиш нет ──"
+mkdir -p "$T/live-bin" "$T/guard-log"
+cat > "$T/live-bin/tmux" <<'LIVE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GUARD_KEYS.calls"
+case "$1" in
+    display-message) case "$*" in *pane_dead*) echo 0 ;; *) echo claude ;; esac ;;
+    send-keys) printf '%s\n' "$*" >> "$GUARD_KEYS" ;;
+esac
+LIVE
+chmod +x "$T/live-bin/tmux"
+guarded() {  # сессия, дверь и её доводы → «код нажатий»; окружение — у звонящего
+    local session="$1" rc=0; shift
+    : > "$T/guard.keys"; : > "$T/guard.keys.calls"
+    ( pane_live_tmux() { readlink -f "$T/live-bin/tmux"; }
+      export GUARD_KEYS="$T/guard.keys" PATH="$T/live-bin:$PATH" LOG_DIR="$T/guard-log" PANE_ENTER_DELAY=0
+      TMUX_SESSION="$session"; "$@"; rc=$?
+      printf '%s' "${PANE_REFUSAL:-}" > "$T/guard.why"; exit "$rc" ) >/dev/null 2>&1 || rc=$?
+    echo "$rc $(grep -c . "$T/guard.keys")"
+}
+live_env() { unset TMUX TMUX_TMPDIR; "$@"; }
+refused_rows() { grep -c 'delivery.kick_foreign' "$T/guard-log/доставка.jsonl" 2>/dev/null || true; }
+unset_session() { unset HARNESS_PROBE_RUN; live_env guarded "" "$@"; }
+case_check "сессия не названа: пинок сторожа отказан, клавиш нет" "1 0" "$(unset_session pane_kick_service "продолжай")"
+case_check "сессия не названа: причина названа" да "$(grep -q 'сессия не названа' "$T/guard.why" && echo да || echo нет)"
+# Каждый вид действия двери: до tmux не доходит ни нажатие, ни чтение экрана.
+untouched() {  # имя случая, дверь и её доводы
+    local name="$1" before got; shift
+    before=$(refused_rows); got=$(unset_session "$@")
+    case_check "сессия не названа, $name: tmux не зван, отказ в журнале" "0 да" \
+        "$(grep -c . "$T/guard.keys.calls") $([ "$(refused_rows)" -gt "${before:-0}" ] && echo да || echo нет)"
+    [ -n "${READS:-}" ] || case_check "сессия не названа, $name: код отказа" 1 "${got%% *}"
+}
+untouched "пинок о сообщении владельца" pane_kick_owner "проба"
+untouched "команда текстом" pane_command text "/exit"
+untouched "клавиши по имени" pane_command keys Enter
+untouched "Escape" pane_press_escape
+untouched "отправка сразу" pane_send_now
+untouched "снимок экрана" pane_no_question
+READS=1 untouched "команда панели" pane_cmd_set
+in_stand() { export HARNESS_PROBE_RUN="$T"; live_env guarded agent "$@"; }
+before=$(refused_rows)
+case_check "стенд без подмены tmux: пинок в живую сессию отказан, клавиш нет" "1 0" "$(in_stand pane_kick_service "продолжай")"
+case_check "стенд без подмены tmux: причина названа" да "$(grep -q 'стенд пробы' "$T/guard.why" && echo да || echo нет)"
+case_check "стенд без подмены tmux: строка в журнале стенда" 1 "$(( $(refused_rows) - ${before:-0} ))"
+case_check "стенд: свой TMUX_TMPDIR при унаследованном TMUX живой сессии — отказ" "1 0" \
+    "$(export HARNESS_PROBE_RUN="$T" TMUX_TMPDIR="$T" TMUX="/tmp/tmux-$(id -u)/default,1,0"; guarded agent pane_kick_service "продолжай")"
+case_check "стенд со своим сокетом: пинок проходит" "0 2" \
+    "$(export HARNESS_PROBE_RUN="$T" TMUX_TMPDIR="$T"; unset TMUX; guarded agent pane_kick_service "продолжай")"
+case_check "боевой вызов с названной сессией проходит" "0 2" \
+    "$(unset HARNESS_PROBE_RUN; live_env guarded agent pane_kick_service "продолжай")"
 
 echo
 if [ "$CASES_FAILED" = 0 ]; then echo "SELFTEST: зелёный (случаев $CASES_PATHS)"; exit 0; fi

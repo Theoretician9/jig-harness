@@ -4,7 +4,9 @@
 Прежняя смена после ротации доводит помощников в окне «<имя>-old-<epoch>». Вопрос в нём («Do you
 want to proceed?») не видит никто: владелец терминала не видит, новая смена ждёт её работу.
 Признак вопроса — место, а не слова: Claude Code рисует его ВМЕСТО строки ввода, под последней
-линейкой экрана; цитата вопроса всегда выше неё. Модуль ничего не нажимает и владельцу не пишет.
+линейкой экрана; цитата вопроса всегда выше неё. Стоит ли вопрос, решает дверь окна
+(pane_screen_asks из соседней pane.sh): закрытый ею ввод всегда виден и здесь.
+Модуль ничего не нажимает и владельцу не пишет.
 
     pane_question.py finishing <сессия смены>   строки «окно<TAB>отпечаток<TAB>весть новой смене»
     pane_question.py own <окно>                 строка «отказ|руками<TAB>отпечаток<TAB>о чём вопрос»; пусто — вопроса нет
@@ -18,20 +20,25 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 TMUX_TIMEOUT_SEC = 10
+DOOR = Path(__file__).resolve().parent / "pane.sh"
+DOOR_TIMEOUT_SEC = 30
 
 # Линейка диалога идёт от края на всю ширину окна; строки самого диалога CLI пишет с отступом,
 # поэтому линейка из текста команды ею не бывает — она лишь признак, что текст ряженый.
 RULE = re.compile(r"[─▔]{20,}")
 CUT_ABOVE = re.compile(r"^\s*↑ \d+ more lines?\s*$")
 INNER_RULE = re.compile(r"^\s*╌{5,}\s*$")
-FOOTER = re.compile(r"\besc to cancel\b|\benter to (?:confirm|select|continue|save)\b", re.I)
 NUMBERED = re.compile(r"^\s*(?P<mark>[❯>▶])?\s*(?P<number>\d+)\.\s+(?P<label>\S.*)$")
 MARKED = re.compile(r"^\s*[❯>▶]\s+(?:✔\s+)?(?P<label>\S.*)$")
 # Меняется, пока вопрос стоит: отсчёт самоотказа CLI и место в очереди вопросов помощников.
-COUNTDOWN = re.compile(r"automatically block this request in", re.I)
+# Отсчёт ищется в тексте без пробелов: в узком окне строка с ним перенесена в любом месте.
+COUNTDOWN = re.compile(r"automaticallyblockthisrequestin[\d:hms]+", re.I)
 QUEUE_PLACE = re.compile(r"\s+\d+ of \d+\s*$")
+FRAME = re.compile(r"^\s*│|│\s*$")
+CHECKBOX = re.compile(r"\[.\]")
 HELPER = re.compile(r"· from the (.+?) agent\b")
 
 STOP_TASKS = "Exit and stop tasks"
@@ -84,7 +91,40 @@ def _label(line: str) -> str:
     return label.removesuffix("✔").strip()  # отметка текущего пункта, а не часть подписи
 
 
+def _fingerprint(block: list[str], rows: list[int]) -> str:
+    """От текста без пробелов, переносов и рамок: ширина окна его не меняет, срезанный верх — меняет."""
+    end = rows[-1] + 1
+    while end < len(block) and block[end].strip() and not CUT_ABOVE.match(block[end]):
+        end += 1  # перенесённый хвост последнего пункта
+    text = []
+    for i, line in enumerate(block[:end]):
+        if INNER_RULE.match(line) or RULE.search(line):
+            continue
+        if i in rows:
+            line = CHECKBOX.sub("[]", re.sub(r"^\s*[❯>▶]", "", line).replace("✔", ""), count=1)
+        text.append("".join(FRAME.sub("", QUEUE_PLACE.sub("", line)).split()))
+    return hashlib.sha256(COUNTDOWN.sub("", "".join(text)).encode()).hexdigest()[:16]
+
+
+def asks(screen: str) -> bool:
+    done = subprocess.run(["bash", "-c", 'source "$1" || exit 3; pane_screen_asks', "_", str(DOOR)], input=screen,
+                          capture_output=True, text=True, timeout=DOOR_TIMEOUT_SEC)
+    if done.returncode not in (0, 1):
+        raise RuntimeError(f"дверь окна не ответила: код {done.returncode} {done.stderr.strip()}")
+    return done.returncode == 0
+
+
+# Пунктов нет — в тексте бывают ссылка и код входа, а набранное меняет экран: ни слов, ни отпечатка с него.
+NO_OPTIONS = Question("вопрос", "", "", (), False, False, "no-options")
+
+
 def recognize(screen: str) -> Question | None:
+    if not asks(screen):
+        return None
+    return _with_options(screen) or NO_OPTIONS
+
+
+def _with_options(screen: str) -> Question | None:
     lines = [line.rstrip() for line in screen.splitlines()]
     while lines and not lines[-1]:
         lines.pop()
@@ -100,14 +140,8 @@ def recognize(screen: str) -> Question | None:
     rows = _numbered_rows(block, at) if numbered else _plain_rows(block, at)
     if len(rows) < 2:
         return None
-    # Подсказка клавиш внизу; у входа (/login) её нет — тогда ниже пунктов не должно быть ничего.
-    footer = " ".join(line.strip() for line in block[rows[-1] + 1:] if line.strip())
-    last_lines = " ".join(line.strip() for line in block[-2:])
-    if not FOOTER.search(last_lines) and (footer or not numbered):
-        return None
-    head = [QUEUE_PLACE.sub("", line).strip() for line in block[:rows[0]]
-            if line.strip() and not INNER_RULE.match(line) and not COUNTDOWN.search(line)]
-    title = head[0] if head else ""
+    title = next((QUEUE_PLACE.sub("", line).strip() for line in block[:rows[0]]
+                  if line.strip() and not INNER_RULE.match(line)), "")
     options = tuple(_label(block[i]) for i in rows)
     if STOP_TASKS in options:
         kind = "выход"
@@ -116,10 +150,9 @@ def recognize(screen: str) -> Question | None:
     else:
         kind = "вопрос"
     helper = HELPER.search(title)
-    subject = "\n".join([*head, *(re.sub(r"^\[.\]", "[ ]", label) for label in options)])
     untouched = at == rows[0] and options[-1] == "No"
     return Question(kind, title, helper[1] if helper else "", options, whole, untouched,
-                    hashlib.sha256(subject.encode()).hexdigest()[:16])
+                    _fingerprint(block, rows))
 
 
 def tmux(*args: str) -> str:
@@ -130,6 +163,8 @@ def tmux(*args: str) -> str:
 
 def on_screen(window: str) -> Question | None:
     """Вопрос в живом окне: у вышедшего Claude на экране остаётся застывший хвост."""
+    if not window:  # цель «=:» tmux понимает как любую живую сессию; причину сторож пишет в свой журнал
+        raise SystemExit("сессия не названа: экран был бы чужим")
     state = tmux("display-message", "-p", "-t", f"={window}:", "#{pane_dead} #{pane_current_command}").split()
     if state not in (["0", "claude"], ["0", "node"]):
         return None
