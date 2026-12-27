@@ -60,7 +60,7 @@ molchu() {  # $1 = причина (постоянный текст без чис
 # Вывод двери режется до одной строки: журнал читает человек, а не разбор.
 auto_perehod() {  # [$@ = доводы перехода заранее: --заранее --процент P --окно W --сброс N]
     AUTO_RC=""
-    [ -f "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json" ] || return 0
+    [ -f "$PROFILES" ] || return 0
     local out
     AUTO_RC=0
     out=$(python3 "$PROJECT_DIR/scripts/account-switch.py" --авто --от смена "$@" 2>&1) || AUTO_RC=$?
@@ -122,14 +122,36 @@ mkdir -p "$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR" "$HEARTBEAT_DIR"
 exec 9>>"$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR/limit-watch.lock"
 flock -n 9 || { molchu "лок занят прошлым обходом"; exit 0; }
 
+# Место профилей решается один раз за обход. Отказ (agent-state подменён или открыт группе панели)
+# — не «профилей нет»: PROFILES пуст, автоперехода и вести о числе аккаунтов нет, суд о лимите идёт.
+# Метка — причина, о которой карточка уже заведена; не принял писатель тревог — повтор обходом позже.
+PROFILES=""
+resolve_profiles() {
+    local dir mark="$LOG_DIR/limit-watch.отказ-состояния"
+    if dir="${HARNESS_ACCOUNT_DIR:-}"; [ -n "$dir" ] || dir=$(agent_state_path account 2>&1); then
+        PROFILES="$dir/profiles.json"
+        [ -e "$mark" ] || return 0
+        python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve limit-watch:agent-state </dev/null >/dev/null 2>&1 && rm -f "$mark"
+        return 0
+    fi
+    [ "$(cat "$mark" 2>/dev/null)" = "$dir" ] && return 0
+    say "профили аккаунтов не прочитаны, автоперехода нет: $dir"
+    python3 "$PROJECT_DIR/scripts/alert-task.py" --key limit-watch:agent-state --watcher limit-watch \
+        --title "Каталог состояния агента отказан: автопереход при лимите не работает" \
+        --text "$dir. Проверить, кто сменил каталог или его права, и вернуть его агенту с правами 0700." \
+        </dev/null >/dev/null 2>&1 && printf '%s\n' "$dir" >"$mark"
+    return 0
+}
+resolve_profiles
+
 # Копия с одним аккаунтом не имеет, куда перейти при лимите: владелец должен знать, что
 # автоперехода нет. Говорим один раз на число; метка — то число, о котором уже сказано,
 # и пишется только после доставки (отказ канала повторит весть на следующем обходе).
 accounts_note() {
     # Нет файла профилей — их 0: заводит его дверь аккаунтов при первой записи.
-    local profiles="${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json"
+    [ -n "$PROFILES" ] || return 0
     local mark="$LOG_DIR/limit-watch.аккаунтов" n=0
-    [ -f "$profiles" ] && n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("профили") or []))' "$profiles" 2>/dev/null || echo 0)
+    [ -f "$PROFILES" ] && n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("профили") or []))' "$PROFILES" 2>/dev/null || echo 0)
     if [ "$n" -ge 2 ]; then rm -f "$mark"; return 0; fi
     [ "$(cat "$mark" 2>/dev/null)" = "$n" ] && return 0
     # Висящий канал (curl у tg_send ждёт до 30 с) не должен откладывать суд о лимите ниже.
@@ -424,7 +446,7 @@ prepare_text() {
 }
 
 prepare_ahead() {
-    local profiles snap line SNAP_TS SHIFT_START OWN PCT WINDOW RESET left out="" rc=none errf
+    local snap line SNAP_TS SHIFT_START OWN PCT WINDOW RESET left out="" rc=none errf
     snap="${HARNESS_PANEL_STATE:-$PANEL_STATE_DIR}/лимиты-подписки.json"
     line=$(prepare_snapshot "$snap" "$TRANSCRIPT" "${LIMIT_PREPARE_PCT:-90}") || line=""
     IFS=$'\t' read -r SNAP_TS SHIFT_START OWN PCT WINDOW RESET <<<"$line" || true
@@ -440,8 +462,7 @@ prepare_ahead() {
     [ -n "$PCT" ] || return 0
     switch_ahead
     [ "$(cat "$PREPARE_MARK" 2>/dev/null || true)" = "$RESET" ] && return 0
-    profiles="${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json"
-    if [ -f "$profiles" ]; then
+    if [ -f "$PROFILES" ]; then
         # stdout двери — кандидат; stderr отдельно, только в журнал: предупреждение библиотеки не имя.
         errf=$(mktemp)
         rc=0
@@ -485,7 +506,7 @@ prepare_ahead || true
 # панель отказывает толчку, и пропуск ради неё не вернул бы смену никогда.
 go_home() {
     local mark="$LOG_DIR/limit-watch.домой" now
-    [ -f "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json" ] || return 0
+    [ -f "$PROFILES" ] || return 0
     now=$(date +%s)
     [ $(( now - $(stat -c %Y "$mark" 2>/dev/null || echo 0) )) -ge 600 ] || return 0
     echo "$now" >"$mark"

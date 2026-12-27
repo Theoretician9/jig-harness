@@ -72,6 +72,10 @@ KEPT_WORDS = {"правлен здесь": "правлен после обнов
 OCCUPIED = "занято"
 UPDATER = "scripts/update.py"
 UPDATER_PARTS = (UPDATER, "scripts/lib/updater_")
+# Сторож команд отказывает на смеси сборок, поэтому его части ложатся раньше точки входа, а разрезанный
+# сторож — целиком: одна удержанная правка копии заперла бы Bash.
+GUARD = "scripts/hooks/guard_bash.py"
+GUARD_PARTS = (GUARD, "scripts/lib/guard_")
 # Договор с точкой входа обновлятора: запас прежнего scripts/lib лежит рядом с ним (та же глубина
 # пути) под хэшем той точки входа, для которой он годится; она и берёт модули оттуда.
 SHELTER_PREFIX = ".updater-"
@@ -779,6 +783,14 @@ def layered_paths() -> frozenset:
     return frozenset()
 
 
+def is_split_guard(path: str) -> bool:
+    """Лежит ли по пути точка входа сторожа с частями; цельному прежнему сторожу части не нужны."""
+    try:
+        return "guard_{_part}.py" in Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
 def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory,
                     replaced: list) -> dict:
     """Файл, чей диск разошёлся и с прошлой описью, и с пакетом, копия правила после прошлой
@@ -789,6 +801,7 @@ def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory
     if prior.parsed is None:
         return {}
     held, layered = {}, layered_paths()
+    split_guard = any(entry.rel == GUARD and is_split_guard(entry.dst) for entry in entries)
     for entry in entries:
         if entry.state != "differs" or entry.group == REBUILT_GROUP or entry.rel in layered:
             continue
@@ -797,7 +810,7 @@ def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory
             continue
         if package_version(history, entry.rel, entry.blob_old):
             continue
-        if entry.rel.startswith(UPDATER_PARTS):
+        if entry.rel.startswith(UPDATER_PARTS) or split_guard and entry.rel.startswith(GUARD_PARTS):
             replaced.append(entry.rel)
             continue
         entry.state = "held"
@@ -813,7 +826,8 @@ def held_lines(held: dict, entries: list) -> list:
 
 def replaced_lines(ready: Prepared) -> list:
     """Начало «опись» — договор: строки с ним печатает в журнал и обновлятор прежних выпусков."""
-    return [f"опись: правка копии в обновляторе заменена, он ложится только целиком: {rel}; "
+    return [f"опись: правка копии в {'стороже команд' if rel.startswith(GUARD_PARTS) else 'обновляторе'} заменена, "
+            f"он ложится только целиком: {rel}; "
             f"прежний файл — {os.path.join(ready.archive.path, 'files', rel)}" for rel in ready.replaced]
 
 
@@ -1055,8 +1069,9 @@ def drop_shelters(project: str) -> None:
 
 def laying_order(entries: list) -> list:
     """Порядок плана, но обновлятор последним, и точка входа — за своими частями: её замена
-    одной записью переводит проект с запаса прежней сборки на новую, уже лежащую целиком."""
-    return sorted(entries, key=lambda entry: (entry.rel.startswith(UPDATER_PARTS), entry.rel == UPDATER))
+    одной записью переводит проект с запаса прежней сборки на новую, уже лежащую целиком.
+    Точка входа сторожа — тоже за своими частями: цельный прежний сторож судит, пока она не заменена."""
+    return sorted(entries, key=lambda entry: (entry.rel.startswith(UPDATER_PARTS), entry.rel in (UPDATER, GUARD)))
 
 
 def pass_two(ready: Prepared, project: str, kill_after: int) -> int:

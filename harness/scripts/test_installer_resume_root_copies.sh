@@ -39,9 +39,12 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/harness-run-XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/pkg/harness"
 inst=$tmp/pkg/USTANOVIT.sh; lay=$tmp/pkg/harness/razlozhit-harnes.sh
 cp "$inst_src" "$inst"
-# Раскладчик разрезан на части: судится его текст вместе с ними.
+# Раскладчик разрезан на части: судится его текст вместе с частями СВОЕГО дерева — рядом с пакетной
+# точкой входа лежат прежние части, и правка в проекте проходила бы мимо пробы.
 source "$root/scripts/lib/test_helpers.sh"
-demon_text "$lay_src" > "$lay"
+mkdir -p "$tmp/entry/scripts"; ln -s "$root/scripts/lib" "$tmp/entry/scripts/lib"
+cp "$lay_src" "$tmp/entry/razlozhit-harnes.sh"
+demon_text "$tmp/entry/razlozhit-harnes.sh" > "$lay"
 
 apply() { # $1 — заплата, $2 — признак «правка уже в файле» (grep -E), $3 — файл
   if grep -qE "$2" "$3"; then ok "правка уже в $(basename "$3") — заплата не нужна"
@@ -186,6 +189,9 @@ own_x=1; for f in scripts/c-own.sh scripts/hooks/own.sh harness/demons/own.sh; d
 # Владелец — отдельным словом вне пути: строка chmod с одним путём владельца не называет.
 if grep -F "$P/scripts/b-foreign-nox.sh" <<<"$out" | sed "s|$P/scripts/b-foreign-nox.sh||g" | grep -qw root; then ok "чужой файл без +x назван строкой с владельцем"
 else bad "чужой файл без +x не назван (путь и владелец): «$(head -c 300 <<<"$out")»"; fi
+# Хвост вывода упавшей раскладки уходит в отчёт обновления: просьбы сделать что-то под root там быть не должно.
+if grep -qiE "нужен root|chmod \+x '" <<<"$out"; then bad "строка о чужом файле просит root: «$(head -c 300 <<<"$out")»"
+else ok "строка о чужом файле root-команды не просит"; fi
 if grep -q "a-foreign-x.sh" <<<"$out"; then bad "чужой файл с +x назван как отказ: $(grep a-foreign-x.sh <<<"$out")"
 else ok "чужой файл с +x — без отказа и без строки"; fi
 

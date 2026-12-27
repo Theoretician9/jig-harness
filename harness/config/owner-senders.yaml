@@ -22,7 +22,7 @@ pryamoj_api:
   harness/demons/disk-cleanup.sh: запасной путь только когда двери нет физически (диск кончается)
   harness/demons/memory-revision.sh: запасной путь, когда двери нет вовсе (ежемесячная ревизия)
   scripts/check-secret-in-logs.py: ищет секреты В ТЕКСТАХ, адрес API — образец поиска
-  scripts/hooks/guard_bash.py: судит команды, адрес API — образец запрета
+  scripts/lib/guard_secrets.py: судит команды, адрес API — образец в комментарии к форме токена; часть guard_bash.py
   scripts/check-owner-senders.py: сам судья — адрес API в нём образец поиска
   harness/demons/dispatcher-stall-watch.sh: owner-only, тревога о самом приёме канала — прямой запрос, потому что сломан именно тракт, по которому идут вести; работы для модели за ней нет, чинит сторож приёма; страж ответа владельцу шлёт через дверь tg_send.sh
   scripts/test_dispatcher_speed.sh: стенд пробы — свой HTTP-сервер на localhost (TG_API_BASE) вместо Bot API, подставной токен; владельцу не пишет
@@ -104,6 +104,7 @@ model_task:
     - {kind: owner-only, why: "зелёная суточная сводка меток — пульс для сведения", vid: [отчёт]}
   harness/demons/limit-watch.sh:
     - {kind: owner-only, why: "о самом лимите подписки: ждать нечего, лечится сама (слово 17.10); при снятии лимита смену будит pane_kick", vid: [авария, служебное]}
+    - {kind: card, key: "limit-watch:agent-state", why: "каталог состояния агента подменён или открыт группе: автоперехода нет, причину ищет модель; в канал об этом не пишется"}
   harness/demons/memory-commit.sh:
     - {kind: card, key: "memory-commit:blocked", why: "правка памяти с панели не уходит в гит — работа модели; на 6-м обходе есть доска, но её читают только на старте смены; волна 1", vid: [авария, служебное]}
   harness/demons/memory-revision.sh:
@@ -214,7 +215,7 @@ not_senders:
   scripts/gates.sh: упоминание двери в комментарии о правилах переписки
   scripts/hooks/channel_reply_guard.py: имя двери в подсказке отказа — сам владельцу не пишет
   scripts/hooks/system_sends.py: tg_send.sh в докстроке — читает журнал tg_out.jsonl и печатает сессии чужие вести; в канал не пишет
-  scripts/hooks/guard_bash.py: tg_send.sh — образец поиска вызова двери в правиле ротации с преемником (старая смена не пишет в канал); сам владельцу не пишет
+  scripts/lib/guard_session.py: часть guard_bash.py; tg_send.sh — образец поиска вызова двери в правиле ротации с преемником (старая смена не пишет в канал); сам владельцу не пишет
   scripts/install-probe.sh: tg_send в шаблоне поиска утечек стенда установки
   scripts/mutation-probe.sh: слово tg_send в комментарии о причинах ложных «дыр» прибора
   scripts/run-background.sh: tg_send.sh в комментарии о тихой установке — обёртка только глушит канал процессу (HARNESS_CHANNEL_MUTE); дверь не зовёт

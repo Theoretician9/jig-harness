@@ -97,22 +97,22 @@ def body_substitutions(body: str) -> list:
 def simple_commands(command: str) -> list:
     """[(argv без обёрток, есть ли ввод «<» из файла, пишет ли вывод в файл)] — с учётом кавычек.
 
-    Разбор оболочки — у guard_bash и secret_read; подстановки, тела heredoc для оболочки и
+    Разбор оболочки — у guard_syntax и secret_read; подстановки, тела heredoc для оболочки и
     довод «bash -c» — тоже команды. Не разобрали — грубый разбор: оболочка такую команду
     может и выполнить, а у ложного отказа есть дверь.
     """
-    import guard_bash    # здесь: грузится, только когда в команде названа читающая
+    import guard_syntax  # здесь: грузится, только когда в команде названа читающая
     import secret_read
-    bare, bodies = guard_bash._heredoc_разобран(command)
-    text, inner = secret_read.split_substitutions(guard_bash._без_комментариев(bare))
-    inner += guard_bash.тела_для_оболочки(command)
+    bare, bodies = guard_syntax._heredoc_разобран(command)
+    text, inner = secret_read.split_substitutions(guard_syntax._без_комментариев(bare))
+    inner += guard_syntax.тела_для_оболочки(command)
     inner += [found for opening, body in bodies if BARE_HEREDOC.search(opening)
               for found in body_substitutions(body)]
-    words = secret_read.to_words(guard_bash._без_переводов_строк(text))
+    words = secret_read.to_words(guard_syntax._без_переводов_строк(text))
     if words is None:
         return crude_commands(bare) + [found for body in inner for found in simple_commands(body)]
     chunks = [[]]
-    for word in (piece for w in words for piece in guard_bash._знаки_раздельно(w)):
+    for word in (piece for w in words for piece in guard_syntax._знаки_раздельно(w)):
         if word in secret_read.SEPARATORS:
             chunks.append([])
         else:
@@ -168,7 +168,7 @@ def bash_reads(command: str, reading: set) -> bool:
         return False
     try:
         commands = simple_commands(command)
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 — guard_bash на битом соседе зовёт sys.exit
+    except Exception as exc:  # noqa: BLE001 — битая часть разбора не отменяет счёт чтений
         log_failure(exc)
         commands = crude_commands(command)
     for argv, from_file, to_file in commands:

@@ -308,5 +308,39 @@ LW_LOG="$LWN" LW_TR="$TRN" progon
 case_check "смены нет — строка называет свежайший прогон и его entrypoint" "да" \
     "$(grep -q 'молчу: смены в каталоге нет (транскрипт progon-sdk, entrypoint sdk-cli)' "$LWN/limit-watch.log" && echo да || echo нет)"
 
+# Подменённый или открытый группе agent-state сторож читал как «профилей 0»: владельцу уходила
+# ложная весть, а причина терялась в stderr. Лимит при этом обязан быть назван как обычно.
+echo "── каталог состояния агента отказан: это не «аккаунтов 0» ──"
+LWS="$STAND/zhurnal-otkaz"; mkdir -p "$LWS" "$STAND/koren/panel-state/agent-state/account"
+printf '{"профили": [{"имя": "alpha"}, {"имя": "beta"}]}\n' > "$STAND/koren/panel-state/agent-state/account/profiles.json"
+chmod 770 "$STAND/koren/panel-state/agent-state"; chmod 555 "$STAND/koren"
+cat > "$STAND/proekt/scripts/alert-task.py" <<'ALERT'
+import os, sys
+with open(os.environ["LOG_DIR"] + "/alert.txt", "a", encoding="utf-8") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+sys.exit(int(os.environ.get("ALERT_RC", 0)))
+ALERT
+refused_run() {
+    env -u HARNESS_ACCOUNT_DIR STATE_DIR="$STAND/koren" PANEL_STATE_DIR="$STAND/koren/panel-state" LOG_DIR="$LWS" \
+        PROJECT_DIR="$STAND/proekt" HEARTBEAT_DIR="$LWS/heartbeat" CLAUDE_PROJECTS_DIR="$STAND/transkripty" \
+        HARNESS_INSTALL_CONF="$STAND/net-takogo.conf" HARNESS_CONF="$STAND/net-takogo.conf" \
+        bash "$WATCHER" >/dev/null 2>&1
+}
+said() { grep -c -- "$1" "$LWS/$2" 2>/dev/null || true; }
+zhurnal 1500 60
+ALERT_RC=4 refused_run
+case_check "отказ каталога: вести «заведено аккаунтов» нет" 0 "$(said 'заведено аккаунтов' kanal-args.txt | grep . || echo 0)"
+case_check "отказ каталога: о лимите сказано как обычно" 1 "$(said . kanal.txt)"
+case_check "отказ каталога: журнал сторожа называет путь" да \
+    "$(grep -qF "каталог состояния агента $STAND/koren/panel-state/agent-state не агента или открыт" "$LWS/limit-watch.log" 2>/dev/null && echo да || echo нет)"
+refused_run; refused_run
+case_check "отказ каталога: карточка повторена до приёма писателем и только (2 зова за 3 обхода)" 2 \
+    "$(said '^--key limit-watch:agent-state ' alert.txt | grep . || echo 0)"
+chmod 700 "$STAND/koren/panel-state/agent-state"
+refused_run; refused_run
+case_check "каталог снова годен: тревога снята один раз, вести о числе аккаунтов нет (их 2)" "1|0" \
+    "$(said '^--resolve limit-watch:agent-state$' alert.txt | grep . || echo 0)|$(said 'заведено аккаунтов' kanal-args.txt | grep . || echo 0)"
+chmod 755 "$STAND/koren"
+
 printf '\nЛИМИТ-СТОРОЖ: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

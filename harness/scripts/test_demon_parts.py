@@ -44,6 +44,7 @@ SOURCE = re.compile(r'^(\s*)source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/(lib/[\w.
 # Диспетчер читает канал владельца, дверь выпуска зовёт поезд: отказ обязан сказать и причину, а не только имя файла.
 SAYS_ON_HALF = {"scripts/tg-dispatcher.sh": "раскладка не закончена", "scripts/publish.sh": "раскладка не закончена"}
 
+GUARD = "scripts/hooks/guard_bash.py"
 cases = Cases()
 
 
@@ -157,7 +158,7 @@ def judge_doors(entry: str, part: str, select) -> None:
 def judge_public_build(entry: str) -> None:
     rules = yaml.safe_load((ROOT / "harness/config/public-build.yaml").read_text(encoding="utf-8"))
     wanted = {f"harness/{p.relative_to(ROOT)}" for p in demon_parts.parts_of(ROOT, entry)}
-    listed = {name for name in rules["оставить"] if Path(name).match(demon_parts.PARTS[entry])}
+    listed = {name for name in rules["оставить"] if Path(name).match({**demon_parts.PARTS, **demon_parts.PY_PARTS}[entry])}
     cases.check(f"{entry}: каждая часть обязательна в публичной сборке, лишних нет", sorted(wanted), sorted(listed))
 
 
@@ -215,9 +216,35 @@ def judge_py_mixed_build(entry: str) -> None:
                          "Traceback" in said))
 
 
+def judge_text_at() -> None:
+    """Текст точки входа несёт каждую её часть; загрузчик, которого не узнать, — ошибка, а не текст без частей."""
+    with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+        stand = Path(tmp)
+        shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+        for entry in demon_parts.PACKAGE_PARTS:
+            (stand / entry).write_text(f'source "$HERE/scripts/lib/{demon_parts.PACKAGE_LOADER}"\n', encoding="utf-8")
+        for root, entries in ((ROOT, {**demon_parts.PARTS, **demon_parts.PY_PARTS}), (stand, demon_parts.PACKAGE_PARTS)):
+            for entry in entries:
+                text, parts = demon_parts.text_at(root / entry), demon_parts.parts_of(root, entry)
+                lost = [p.name for p in parts if p.read_text(encoding="utf-8").strip() not in text]
+                cases.check(f"{entry}: text_at несёт все части", (True, []), (len(parts) > 0, lost))
+        for entry in demon_parts.PY_PARTS:
+            (stand / entry).parent.mkdir(parents=True, exist_ok=True)
+            source = (ROOT / entry).read_text(encoding="utf-8")
+            (stand / entry).write_text(source.replace("\nfor _part", "\nfor _piece"), encoding="utf-8")
+            try:
+                said = f"молча отдан текст в {len(demon_parts.text_at(stand / entry))} знаков"
+            except ValueError as trouble:
+                said = "ошибка" if entry in str(trouble) else str(trouble)
+            cases.check(f"{entry}: загрузчик не узнан — ошибка", "ошибка", said)
+
+
+judge_text_at()
 for entry in demon_parts.PY_PARTS:
     judge_py_parts(entry)
-    judge_py_missing_part(entry)
+    # Сторож команд отвечает на негодную часть через свой вход: его судит hooks/test_guard_entry.py.
+    if entry != GUARD:
+        judge_py_missing_part(entry)
     judge_selection(entry)
 judge_py_mixed_build("scripts/update.py")
 for demon in demon_parts.PARTS:
@@ -227,5 +254,6 @@ for demon in demon_parts.PARTS:
     judge_order(demon)
     judge_selection(demon)
 judge_public_build("scripts/publish.sh")
+judge_public_build(GUARD)
 print(f"ЧАСТИ ДЕМОНОВ: путей {cases.paths}, неудач {cases.failures}")
 sys.exit(0 if cases.ok else 1)

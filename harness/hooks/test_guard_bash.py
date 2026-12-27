@@ -107,6 +107,8 @@ GUARD = ["python3", os.environ.get("GUARD_UNDER_TEST")
          or str(pathlib.Path(__file__).resolve().with_name("guard_bash.py"))]
 # Настоящие ворота: в пакете лежат в ../scripts/, на сервере — в ../ (scripts/hooks → scripts).
 _BASE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(_BASE.parent / "lib"))
+import demon_parts  # noqa: E402
 DEPLOY_GUARD = next(
     (p for p in (_BASE.parent / "scripts" / "deploy_guard.py", _BASE.parent / "deploy_guard.py")
      if p.is_file()),
@@ -2954,6 +2956,82 @@ def _зов_хука(инструмент: str, вход: dict, env: dict, agent
     return p.returncode, (p.stderr or "") + (p.stdout or "")
 
 
+def check_door_traces() -> tuple[int, int]:
+    """Запись каждой двери и имя программы в отмене: путь секрета не пишется, обычный путь остаётся.
+
+    Двери открыты подменой судей: судится запись, а не право пройти.
+    """
+    from unittest import mock
+    g, bad, total = ГВАРД, 0, 0
+    # Имя программы пишется первыми 40 знаками: путь стенда обязан в них уместиться.
+    with tempfile.TemporaryDirectory(dir="/tmp") as yard:
+        keys, logs = pathlib.Path(yard, "k"), pathlib.Path(yard, "log")
+        keys.mkdir()
+        logs.mkdir()
+        passport = pathlib.Path(yard, "install.conf")
+        passport.write_text(f'LOG_DIR="{logs}"\nSECRETS_DIR="{keys}"\nHEARTBEAT_DIR="{logs}"\n', encoding="utf-8")
+        why = "HARNESS_DATA_DELETE_WHY='слово'"
+        opened = lambda *_: ({"файл": "кнопка"}, "")
+        account = "curl https://api.erp-obrazec.test/x"
+
+        def by_place(path):
+            with mock.patch.object(g, "_защищённые_корни", lambda: [os.path.dirname(path)]):
+                g.защищённая_цель(f"{why} rm -f {path}", opened)
+
+        def restart(path):
+            with mock.patch.object(g, "restart_in_command", lambda *_: True), \
+                    mock.patch.object(g, "helpers_block_reason", lambda: "идут"):
+                g.restart_while_helpers(f"x; test -s {path}", f"x; test -s {path}")
+
+        def live_account(path):
+            with mock.patch.object(g, "тестовый_аккаунт", lambda *_: False):
+                g.check(f"HARNESS_ERP_READ_WHY='слово' {account}; test -s {path}")
+
+        def test_account(path):
+            with mock.patch.object(g, "тестовый_аккаунт", lambda *_: True):
+                g.check(f"{account}; test -s {path}")
+
+        def program(path):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("HARNESS_GUARD_NOLOG", None)
+                g.log_deny("проба", f"{path} true")
+            seen.extend(json.loads(line)["argv0"] for line in (logs / "guard.jsonl").read_text(encoding="utf-8").splitlines()[-1:])
+
+        places = {
+            "удаление по имени": lambda path: g.дверь_данных_по_имени(
+                f"{why} rm -rf /srv/data; test -s {path}", lambda link: ["/srv/data"] if "data" in link else [],
+                f"rm -rf /srv/data; test -s {path}", opened),
+            "удаление по месту": by_place,
+            "остановка машины": lambda path: g.machine_stop_block(f"reboot; test -s {path}"),
+            "перезапуск при помощниках": restart,
+            "тестовый аккаунт учёта": test_account,
+            "живой учёт": live_account,
+            "имя программы в отмене": program,
+            "срок вышел": lambda path: g._не_успел(f"X={path} true"),
+        }
+        with mock.patch.dict(os.environ, {"HARNESS_INSTALL_CONF": str(passport)}), \
+                mock.patch.object(g.слово_вл, "судить_кнопкой", lambda *_: (True, "кнопка")), \
+                mock.patch.object(g.слово_вл, "разрешение", lambda *_: {"файл": "слово"}), \
+                mock.patch.object(g, "log_fail_open", lambda reason, detail: seen.append(detail)):
+            os.environ.pop("SECRETS_DIR", None)
+            for place, write in places.items():
+                for path, shown in ((keys / "k0proba", False), (pathlib.Path(yard, "sosed"), True)):
+                    seen = []
+                    write(str(path))
+                    ok = bool(seen) and (path.name in " ".join(seen)) == shown
+                    total += 1
+                    bad += not ok
+                    print(f"  {'ок ' if ok else 'ПЛОХО'} записей={len(seen)}  след двери, {place}: "
+                          f"{'обычный путь виден' if shown else 'пути секрета нет'}")
+            seen = []
+            g._не_успел("sleep 1")
+            ok = "программа: sleep" in " ".join(seen)
+            total += 1
+            bad += not ok
+            print(f"  {'ок ' if ok else 'ПЛОХО'} след срока называет программу")
+    return bad, total
+
+
 def проверить_чтение_секретов() -> tuple[int, int]:
     """Находка lrsd3: сессия с сетью (направление, собеседник, любая) читала файл
     из SECRETS_DIR и могла вынести значение в запрос. Сторож чтения — для ВСЕХ
@@ -3675,13 +3753,18 @@ def проверить_удаление_помощника() -> tuple[int, int]:
 ПРИМЕТА_СБРОСА = "стирает незакоммиченное в общем дереве"
 
 
+def _цельный_текст() -> str:
+    """Точка входа и части одним текстом: вставка находит своё место, где бы оно ни лежало."""
+    return demon_parts.text_at(pathlib.Path(GUARD[1]).resolve())
+
+
 def _сторож_сломан(двор: str, имя: str, было: str, стало: str) -> tuple[str, str]:
     """Копия сторожа с одной вставкой: срок вышел сразу либо сторож упал — судит запасной признак."""
     хуки = pathlib.Path(двор, "scripts", "hooks")
     хуки.mkdir(parents=True, exist_ok=True)
     if not (хуки.parent / "lib").exists():
         (хуки.parent / "lib").symlink_to(_BASE.parent / "lib")
-    текст = pathlib.Path(GUARD[1]).read_text(encoding="utf-8")
+    текст = _цельный_текст()
     assert текст.count(было) == 1, f"{имя}: место вставки не одно"
     (хуки / f"{имя}.py").write_text(текст.replace(было, стало), encoding="utf-8")
     return "python3", str(хуки / f"{имя}.py")
@@ -4493,7 +4576,7 @@ def check_own_deadline() -> tuple[int, int]:
     Свой срок сторожа короче: необратимое получает отказ, прочее проходит со следом. Судится
     копия сторожа процессом, в названное место вставлена задержка. Возраст процесса в копии задан:
     до срока 0,3 с, — иначе под нагрузкой срок выходил бы ещё на запуске python, мимо сигнала."""
-    source = pathlib.Path(GUARD[1]).read_text(encoding="utf-8")
+    source = _цельный_текст()
     in_check = "    global ПРОВЕРЯЕМАЯ\n    if not ПРОВЕРЯЕМАЯ:"
     sleep = "    time.sleep(120)\n"
     # Вердикт уже есть — срок обязан быть снят: судит взведённый таймер, а не гонка со временем.
@@ -4834,7 +4917,7 @@ def main() -> int:
     _плохо_м, _путей_м = проверить_пробу_мимо_места()
     bad += _плохо_м
     total += _путей_м
-    _плохо_чт, _путей_чт = проверить_чтение_секретов()
+    _плохо_чт, _путей_чт = map(sum, zip(проверить_чтение_секретов(), check_door_traces()))
     bad += _плохо_чт
     total += _путей_чт
     _плохо_сеть, _путей_сеть = проверить_сеть_мимо_двери()
@@ -5208,7 +5291,7 @@ if __name__ == "__main__":
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "секреты"]:
-        плохо, путей = проверить_чтение_секретов()
+        плохо, путей = map(sum, zip(проверить_чтение_секретов(), check_door_traces()))
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "окружение"]:

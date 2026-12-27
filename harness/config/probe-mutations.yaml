@@ -64,7 +64,7 @@
     - '7) корень защиты над рабочим местом'
     - '7) точки монтирования: на самом пути'
   scripts/test_dir_delete_door.py#guard:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_data.py]
     доказательство: python3 scripts/test_dir_delete_door.py
     подмена: из-копии
     мутация:
@@ -95,6 +95,35 @@
     - '7) каталог данных с secrets внутри'
     - '7) данные, внутри которых корень защиты'
     - '6) по «Да» — удаляет'
+  # Части сторожа команд: негодная — отказ, и до копии точка входа без частей не доезжает.
+  scripts/hooks/test_guard_entry.py#parts:
+    механизм: scripts/hooks/guard_bash.py
+    доказательство: python3 scripts/hooks/test_guard_entry.py
+    подмена: GUARD_BASH_UNDER_TEST
+    мутация:
+    - 's/^if _нет:$/if False:/'
+    - 's/^    sys.excepthook = lambda .*$/    pass/'
+    мутация_случай:
+    - 'часть обрезана по границе функции: отказ'
+    - 'прямой запуск мимо входа — код 2'
+  scripts/hooks/test_guard_entry.py#place:
+    механизм: scripts/hooks/guard_entry.py
+    доказательство: python3 scripts/hooks/test_guard_entry.py
+    подмена: GUARD_ENTRY_UNDER_TEST
+    мутация:
+    - 's/^    if isinstance(named, str) and .*$/    if False:/'
+    мутация_случай:
+    - 'нет части guard_consent.py: отказ, часть названа'
+  scripts/test_layout_door.py#guard:
+    механизм: scripts/layout-door.py
+    доказательство: python3 scripts/test_layout_door.py D69
+    подмена: из-копии
+    мутация:
+    - 's/entry.rel in (UPDATER, GUARD)))$/entry.rel == UPDATER))/'
+    - 's/^    split_guard = any(.*$/    split_guard = False/'
+    мутация_случай:
+    - 'обрыв после записи 1 из 10: сторож судит'
+    - 'scripts/lib/guard_data.py правлен копией'
   # Шарды ворот: набор делится без потерь, выбор и обёртка зовут все шарды.
   scripts/test_check_shards.py:
     механизм: scripts/test_merge_queue.py
@@ -2118,7 +2147,7 @@
     мутация_случай:
     - 'правки файла (`show -U0`) мимо хранилища — вторая сборка читает их живым git'
   scripts/test_data_delete_door.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_data.py
     доказательство: python3 scripts/test_data_delete_door.py
     подмена: из-копии
     мутация:
@@ -2234,9 +2263,9 @@
     - '3б) запись сразу после health, до смоука — стек, убитый смоуком, записан живым'
     - '7) второй вызов записи — писателей двое'
   scripts/test_deploy_live_digest.sh#guard:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_release.py
     доказательство: bash scripts/test_deploy_live_digest.sh
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^        путь = данные.get("DEPLOY_LIVE_FILE", "") or .*$@        путь = "/нет/такого"@'
     - 's@len(хекс) >= 12 and re.fullmatch(r"\[0-9a-f\]+", хекс) and any(i.startswith(хекс) for i in ids)@хекс in ids@'
@@ -3928,7 +3957,7 @@
     - 's/^        if not stat.S_ISREG(info.st_mode) or info.st_size > layout_journal.JOURNAL_LIMIT:$/        if info.st_size > layout_journal.JOURNAL_LIMIT:/'
     - 's/^        if not stat.S_ISREG(info.st_mode) or info.st_size > layout_journal.JOURNAL_LIMIT:$/        if not stat.S_ISREG(info.st_mode):/'
     - 's/^        for entry in laying_order(entries):$/        for entry in entries:/'
-    - 's/^        if entry.rel.startswith(UPDATER_PARTS):$/        if False:/'
+    - 's/^        if entry.rel.startswith(UPDATER_PARTS) or /        if /'
     - 's/^        shelter_updater(project, entries)$/        pass/'
     - 's/^        drop_shelters(project)$/        pass/'
     мутация_случай:
@@ -5071,9 +5100,9 @@
     - 'имя спутника отказов — английские слова, не транслит'
     - 'читатель видит записанный отказ — писатель и читатель на одном имени'
   scripts/hooks/test_guard_bash.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_consent.py, scripts/lib/guard_release.py, scripts/lib/guard_runs.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's#")(?!\[\\\\w-\])"#")\\\\b"#'
     - 's#")(?!\[\\\\w-\])"#")(?!-)"#'
@@ -5168,9 +5197,9 @@
   # Двери поезда под обёрткой (heavy-slot.sh --, env, setsid, nohup): поезд выпусков, фаза 2.
   # Доказательство — только случай «поезд»: весь набор не нужен для этих строк.
   scripts/hooks/test_guard_bash.py#train_wrapper:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_consent.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай поезд
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/^    _ОБЁРТКА_МЕСТА: _после_разделителя,$//'
     - 's/("write", "withdraw", "inbox") for а in argv\[1:\]/("write", "withdraw") for а in argv[1:]/'
@@ -5181,9 +5210,9 @@
     - 'двери поезда под обёрткой (помощник): проба поезда под обёрткой'
   # Сброс дерева git'ом: каталог cd живёт в своей подоболочке, продолжение строки склеено, срок по словам.
   scripts/hooks/test_guard_bash.py#git_reset_places:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай сброс
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/^                self.место, self.список, self.труба, self.в_трубе = self.снаружи.pop()$/                self.снаружи.pop()/'
     - 's/^            вложенной, условное = место, False$/            условное = False/'
@@ -5200,9 +5229,9 @@
     - 'сброс, срок: git -C '
   # Окружение контейнера и процесса целиком в вывод не уходит.
   scripts/hooks/test_guard_bash.py#container_env:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_secrets.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай окружение
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/^        if not argv or set(звено\["пишет"\]) == {"\/dev\/null"}:$/        if not argv or "\/dev\/null" in cmd:/'
     - 's/^    звенья = _звенья(_ПОТОК_МИМО_ВЫВОДА.sub(" ", \(.*\)))$/    звенья = _звенья(\1)/'
@@ -5241,9 +5270,9 @@
     - 'окружение, список несекретных: похожих на секрет нет'
   # Каталог, откуда зовут compose, назван именем продукта: без -p это боевой проект.
   scripts/hooks/test_guard_bash.py#compose_namesake:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_release.py
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай дерево
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/^    return (_имя_compose(os.path.basename(место)) in имена$/    return (False/'
     - 's/^        return _имя_compose(явное) in имена$/        return True/'
@@ -5253,9 +5282,9 @@
   # Перенос файла поверх журнала поезда (shutil.copy/move, os.replace/rename) судится по цели —
   # второму доводу; сведено со стороной master, где python-ветка журнала судит цель записи.
   scripts/hooks/test_guard_bash.py#train_move:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_consent.py
     доказательство: python3 scripts/hooks/test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     # перенос поверх журнала не судится ни веткой переноса, ни недоказуемым shutil
     - 's/^        if len(доводы) > 1 and _цель_журнала(доводы\[1\], имена):$/        if False:/; s/"basicConfig", "FileHandler", "shutil", /"basicConfig", "FileHandler", /'
@@ -7953,9 +7982,9 @@
   # ── отчёт чужого сервера 25.10, пункты 4 и 7 ──
   scripts/hooks/./test_guard_bash.py:
     # п.4: pgrep-шаблон уже с классом, имя литералом в другом звене.
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_runs.py
     доказательство: python3 scripts/hooks/./test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@        if повтор:@        if повтор and совет != шаблон:@'
     - 's@            return _совпал_литерал(инструмент, совет, повтор.group(0))@            return _совпал_литерал(инструмент, совет, совет)@'
@@ -8202,9 +8231,9 @@
     - 'срок вышел — сказано «список не успел собраться», а не молчание'
   scripts/hooks/test_guard_bash_restart_helpers.py:
     # guard_bash.py: правило «перезапуск при помощниках» (hr.block-restart-with-active-helpers).
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_session.py]
     доказательство: python3 scripts/hooks/test_guard_bash_restart_helpers.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^        if plain\[0\] in POWER_VERBS:$@        if False:@'
     - 's@^    if command == "shutdown":$@    if False:@'
@@ -8328,9 +8357,9 @@
     - 'закрыта до окон, принята в текущем окне: в текущее не засчитана — закрыто 0'
   scripts/hooks/../test_alert_task.py:
     # guard_bash.py: правило ALERT_TASK_WRITE (R1-01, второй носитель).
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_release.py]
     доказательство: python3 scripts/hooks/../test_alert_task.py --section session
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@    if ALERT_TASK_WRITE.search(видимое):@    if False:@'
     - 's@"sudo|nohup|setsid|env|doas|cgexec"@"sudo|nohup|env|doas|cgexec"@'
@@ -10759,9 +10788,9 @@
     - 'ожидание без основания в индексе, на диске чисто — GATE FAIL: ожидания_владельца'
   scripts/hooks/test_guard_bash.py#protected-paths:
     # hr.security-three-holes, дыры 1 и 2: защита по пути и журнал согласий (gb1 gb2 gb3).
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_data.py, scripts/lib/guard_consent.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/^ЖУРНАЛЫ_СОГЛАСИЙ = ("confirmations.jsonl", "inbox.jsonl",/ЖУРНАЛЫ_СОГЛАСИЙ = ("inbox.jsonl",/'
     - 's/(?:rm|mv|shred|truncate|dd|unlink)/(?:mv|shred|truncate|dd|unlink)/'
@@ -11891,9 +11920,9 @@
   # N3 ревью-2 (N1 и N2 вместе) внесена двумя записями N1 и N2: после раунда 2 каждая
   # краснеет сама (случаи Н-3 и Н-2), и текст «до» каждой судит сверка.
   scripts/hooks/test_guard_bash.py#delete-door:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_data.py
     доказательство: python3 scripts/hooks/test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/ПРИЧИНА_ДАННЫХ.search(звено)/ПРИЧИНА_ДАННЫХ.search(cmd)/'
     - 's/os.O_CREAT | os.O_EXCL | os.O_WRONLY/os.O_CREAT | os.O_WRONLY/'
@@ -12322,7 +12351,7 @@
     - 'М12 12б) «Да» на тот же предмет → rc 0'
     - 'М13 12с/12у) неудача предмета — «кнопки нет», rc 1'
   scripts/hooks/././test_guard_bash.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_release.py
     доказательство: python3 scripts/hooks/././test_guard_bash.py --случай 13
     подмена: из-копии
     мутация:
@@ -12335,9 +12364,9 @@
     - 'М18 13) охранный: git push origin master — без --пуш'
   # С9-B: «--силой» звена deploy.sh доходит до ворот; «--проверка» ворот не ждёт.
   scripts/hooks/test_guard_bash.py#deploy-force:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_release.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай выкат
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@план|проверка|selftest-dump@план|selftest-dump@'
     - 's@                                силой=действие == "deploy" and deploy_force(видимое))@                                силой=False)@'
@@ -12848,7 +12877,7 @@
     мутация_случай:
     - 'events 3о/4п) хэш в ключе «цель» маскируется: «Да» полным путём не сходится с воротами'
   scripts/././././././././test_consent_doors.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_consent.py
     доказательство: python3 scripts/././././././././test_consent_doors.py --случай сторож
     подмена: из-копии
     мутация:
@@ -12922,7 +12951,7 @@
     - '6) судья не смотрит «Нет»: «Нет» после «Да» не закрывает'
     - '7) судья не читает отзыв текстом после «Да»'
   scripts/./test_consent_button_only.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_data.py, scripts/lib/guard_consent.py, scripts/lib/guard_release.py]
     доказательство: python3 scripts/./test_consent_button_only.py
     подмена: из-копии
     мутация:
@@ -13000,7 +13029,7 @@
     мутация_случай:
     - '24) последнее_решение не зовёт _да_подлинное: поддельное «Да» открывает ворота'
   scripts/./././././././test_consent_button_only.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_consent.py]
     доказательство: python3 scripts/./././././././test_consent_button_only.py
     подмена: из-копии
     мутация:
@@ -14985,7 +15014,7 @@
     # учёт аккаунтов не зовётся — вести нет нигде
     - 's@^accounts_note$@:@'
     # битый profiles.json считается двумя профилями — весть молчит
-    - 's@"$profiles" 2>/dev/null || echo 0)@"$profiles" 2>/dev/null || echo 2)@'
+    - 's@"$PROFILES" 2>/dev/null || echo 0)@"$PROFILES" 2>/dev/null || echo 2)@'
     # метка судит «сказано», а не число — переход 0 → 1 молчит
     - 's@\[ "\$(cat "\$mark" 2>/dev/null)" = "\$n" \] \&\& return 0@[ -f "$mark" ] \&\& return 0@'
     мутация_случай:
@@ -17077,7 +17106,7 @@
   scripts/././././././././././test_owner_word_carrier.py:
     механизм: scripts/hooks/guard_bash.py
     доказательство: python3 scripts/././././././././././test_owner_word_carrier.py
-    подмена: DOOR_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^#!/usr/bin/env -S python3 -I$@#!/usr/bin/env python3@'  # стр. 1: sb-guard_bash
     мутация_случай:
@@ -19134,9 +19163,9 @@
     - 'образцы имени копии сняты и без ключа — «W9c то же письмо в публичной сборке → судья ловит имя копии HarnessX»'
   # Правило сторожа «сеть_мимо_двери»: push в клон сети — только дверью evolution-net.py --отправить.
   scripts/hooks/test_guard_bash.py#evolution-net:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_release.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^    сеть = сеть_мимо_двери(видимое)$@    сеть = None@'
     - 's@каталог, git_dir, i = звено\["каталог"\], @каталог, git_dir, i = os.getcwd(), @'
@@ -19199,7 +19228,7 @@
   scripts/hooks/test_guard_bash.py#commit-wrapper:
     механизм: scripts/hooks/guard_bash.py
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай коммит
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^    мимо_обёртки = коммит_мимо_обёртки(cmd)$@    мимо_обёртки = None@'
     мутация_случай:
@@ -20930,9 +20959,9 @@
     - '(ж) acceptance --мутации-задачи: место заявителя — второе не берёт'
     - '(ж) acceptance --мутации-задачи: заход через место'
   scripts/hooks/test_guard_bash.py#heavy-slot:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_runs.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай место
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^    if not ПОМОЩНИК:$@    if False:@'
     - 's@^    if os.path.basename(скрипт) == _ОБЁРТКА_МЕСТА:$@    if False:@'
@@ -20953,9 +20982,9 @@
     - 'голый python3 scripts/test_x.py — отказ'
   # Свой срок сторожа команд: по сроку необратимое — отказ, прочее — пропуск.
   scripts/hooks/test_guard_bash.py#deadline:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай срок
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^        _взвести_срок()$@        pass@'
     - 's@^class СрокВышел(BaseException):@class СрокВышел(Exception):@'
@@ -21050,9 +21079,9 @@
     - 'сон: ''git push origin main'' — нет следа'
   # Префикс команды читается одним способом: два способа на знак — степень двойки разборов.
   scripts/hooks/test_guard_bash.py#linear:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай разбор
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^_ЗНАЧЕНИЕ = (r"(?:\[^\\s@_ЗНАЧЕНИЕ = (r"(?:\\S|[^\\s@'
     - 's@^_FLAGS = r"(?:-\\S+@_FLAGS = r"(?:-{1,2}\\S+@'
@@ -22501,9 +22530,9 @@
     - 'вызов пробы записи уровней шагов снят с общих ворот — ворота зелёные без неё'
   # П2: дорабатывающей смене канал, входящие и STATE.md закрыты сторожем команд.
   scripts/test_rotation_successor_guard_bash.py:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: scripts/lib/guard_session.py
     доказательство: python3 scripts/test_rotation_successor_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^    flag = rotation_flag.finishing_flag(СЕССИЯ)$@    flag = None@'
     - 's@^    "Ты — дорабатывающая смена: канал@    "Ты — смена: канал@'
@@ -23606,7 +23635,7 @@
   scripts/hooks/test_guard_bash.py#secret-read-main:
     механизм: scripts/hooks/guard_bash.py
     доказательство: python3 scripts/hooks/test_guard_bash.py
-    подмена: GUARD_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^    if инструмент in ("Read", "Grep"):@    if инструмент in ("Read",):@'
     - 's@^        return deny(причина) if причина else 0@        return 0@'
@@ -23945,7 +23974,7 @@
     - 's@    if len(reason) < DOOR_REASON_MIN:@    if False:@'
     - 's@counter = counter_path(session)@counter = counter_path("")@'
     - 's@Отдай поиск помощнику harness-explorer: Agent с subagent_type harness-explorer и явной model;@Отдай поиск помощнику;@'
-    - 's@    except Exception as exc:  # noqa: BLE001@    except ZeroDivisionError as exc:  # noqa: BLE001@'
+    - 's@    except Exception as exc:  # noqa: BLE001 — своя ошибка@    except ZeroDivisionError as exc:  # noqa: BLE001 — своя ошибка@'
     - 's@^    if name not in reading or to_file:$@    if name not in reading:@'
     - 's@^    if name == "sed" and any@    if False and any@'
     - 's@^    return name != "cat" or from_file or @    return True or @'
@@ -24486,8 +24515,6 @@
     - 's/^TRAIN_PUBLISH_TIMEOUT_SEC="5400"$/TRAIN_PUBLISH_TIMEOUT_SEC="9000"/'
     мутация_случай:
     - 'образец: TRAIN_PUBLISH_TIMEOUT_SEC объявлен, 0 < значение ≤ 5400'
-  # Мутации установщика (Defaults!дверь env_reset, правило, root-копия) — после наложения заплаты
-  # С1-D-USTANOVIT-root-logs.patch в пакет: до неё текста «до» в пакете нет.
   scripts/test_root_logs.sh:
     механизм: scripts/read-root-logs.py
     доказательство: bash scripts/test_root_logs.sh
@@ -24783,6 +24810,55 @@
     мутация_случай:
     - 'БОЛЬНОЙ: файла вердикта нет — verdikt_derzhit и switch_ahead в stderr не пишут'
     - 'БОЛЬНОЙ: файла вердикта нет — verdikt_derzhit и switch_ahead в stderr не пишут'
+  scripts/test_limit_watch.sh#agent-state:
+    # Отказ каталога состояния агента — не «профилей 0»: причина в журнале и в карточке, владельцу ни слова.
+    механизм: harness/demons/limit-watch.sh
+    доказательство: bash scripts/test_limit_watch.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    \[ -n "\$PROFILES" \] || return 0$@    :@'
+    - 's@^    say "профили аккаунтов не прочитаны, автоперехода нет: \$dir"$@    :@'
+    - 's@2>&1 && printf .*"\$dir" >"\$mark"$@2>\&1 || true; printf "%s\\n" "$dir" >"$mark"@'
+    - 's@^        \[ -e "\$mark" \] || return 0$@        return 0@'
+    мутация_случай:
+    - 'отказ каталога: вести «заведено аккаунтов» нет'
+    - 'отказ каталога: журнал сторожа называет путь'
+    - 'отказ каталога: карточка повторена до приёма писателем и только (2 зова за 3 обхода)'
+    - 'каталог снова годен: тревога снята один раз, вести о числе аккаунтов нет (их 2)'
+  scripts/test_installer_resume_root_copies.sh:
+    механизм: ${STARTER_DIR}/USTANOVIT.sh
+    доказательство: bash scripts/test_installer_resume_root_copies.sh
+    подмена: USTANOVIT_UNDER_TEST
+    мутация:
+    - 's@^  cmp -s "\$1" "\$2" \&\& return 0$@  cmp -s "$1" "$2" \&\& :@'
+    - 's@^  положить_корневую_копию "\$HARNESS_SRC/scripts/lib/config.sh" .*$@  :@'
+    мутация_случай:
+    - 'равная копия не переставляется (сверка содержимого)'
+    - 'root-копию библиотеки не ставит ни один шаг — разбор пуст'
+  scripts/test_installer_resume_root_copies.sh#layout:
+    механизм: scripts/lib/layout_finish.sh
+    доказательство: bash scripts/test_installer_resume_root_copies.sh
+    подмена: из-копии
+    мутация:
+    - 's@^      || echo "chmod +x пропущен: .*$@      || false@'
+    - 's@^      || echo "chmod +x пропущен: .*$@      || true@'
+    - 's@, без +x"$@, без +x; нужен root"@'
+    мутация_случай:
+    - 'чужие файлы не валят раскладку под set -e'
+    - 'чужой файл без +x назван строкой с владельцем'
+    - 'строка о чужом файле root-команды не просит'
+  scripts/test_root_logs.sh#installer:
+    механизм: ${STARTER_DIR}/USTANOVIT.sh
+    доказательство: bash scripts/test_root_logs.sh
+    подмена: USTANOVIT_UNDER_TEST
+    мутация:
+    - 's@^Defaults!/usr/local/lib/harness/read-root-logs env_reset$@@'
+    - 's@^\$AGENT_USER ALL=(root) NOPASSWD: /usr/local/lib/harness/read-root-logs \*$@@'
+    - 's@^  делай "install .*/scripts/read-root-logs.py.*$@  :@'
+    мутация_случай:
+    - 'нет Defaults!дверь env_reset — В2 (fresh, resumed)'
+    - 'правила sudoers на дверь нет — В2 (fresh, resumed)'
+    - 'root-копия двери не ставится — В1 (fresh, resumed)'
   scripts/hooks/test_agent_budget_guard.py#lead:
     # Управляющий со словом «ревью» в описании — не ревьюер для потолка ревью.
     механизм: scripts/hooks/agent_budget_guard.py
@@ -24830,7 +24906,6 @@
   scripts/test_dispatcher_side_checks.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_hackathon_switch.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_installer_owner_id_written.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
-  scripts/test_installer_resume_root_copies.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_merge_fast.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_merge_queue_red_master.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_one_mode_switch.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'

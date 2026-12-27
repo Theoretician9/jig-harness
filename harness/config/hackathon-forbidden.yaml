@@ -20,6 +20,7 @@ paths:
   - .claude/settings.json
   - scripts/lib/*
   - scripts/hooks/*
+  - scripts/lib/guard_*
   - scripts/spec_approval.py
   - scripts/tg_send.sh
   - harness/config/modes.yaml

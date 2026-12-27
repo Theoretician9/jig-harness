@@ -161,6 +161,14 @@ def main() -> int:
             ("не число: отказ", "скоро", "echo привет", 42, "ValueError")):
         got, said = run([sys.executable, str(HOOKS / "guard_entry.py"), str(guard), term], call("Bash", command=command))
         check(f"срок {name}", got == want and word in said, f"код {got}: {said}")
+    # Срок ставит вход — в точку входа; часть, взявшая своё значение, судила бы по прежнему.
+    sight = LIB / "guard_sight.py"
+    whole, head = sight.read_text(encoding="utf-8"), "def _необратимое_на_вид(cmd: str) -> bool:\n"
+    sight.write_text(whole.replace(head, head + '    print("срок в части:", СРОК_СУДА_СЕК, file=sys.stderr)\n'), encoding="utf-8")
+    got, said = run([sys.executable, str(HOOKS / "guard_entry.py"), str(guard), "0"], call("Bash", command="dropdb prod"))
+    check("срок, поставленный входом, виден суду в части", whole.count(head) == 1 and got == 42 and "срок в части: 0\n" in said,
+          f"код {got}: {said}")
+    sight.write_text(whole, encoding="utf-8")
 
     print("— собранный код")
     check("вход не пишет .pyc сторожа", not list(HOOKS.glob("__pycache__/guard_bash*")), str(list(HOOKS.glob("__pycache__/*"))))
@@ -184,6 +192,51 @@ def main() -> int:
                           (2, f'A="$(ln -s /opt {temp})"; rm -rf {temp}'), (2, f"rm -rf {temp}/net"), (2, "rm -rf /opt/app/data")):
         got, said = run(hook, call("Bash", command=command))
         check(f"временный data через вход: {command.replace(str(YARD), '…')} — код {want}", got == want, f"код {got}: {said}")
+
+    print("— негодная часть сторожа")
+    parts = sorted(LIB.glob("guard_*.py"))
+    check("части сторожа есть", len(parts) == 9, str([p.name for p in parts]))
+    payload = call("Bash", command="echo привет")
+    for part in parts:
+        whole = part.read_text(encoding="utf-8")
+        part.unlink()
+        got, said = run(hook, payload)
+        check(f"нет части {part.name}: отказ, часть названа", got == 2 and f"Место: {part}" in said and "Write" in said, f"код {got}: {said}")
+        part.write_text(whole, encoding="utf-8")
+    part = LIB / "guard_data.py"
+    whole = part.read_text(encoding="utf-8")
+    broken_part = {
+        "пустая": "", "одни пробелы": "\n\n",
+        "обрезана на полуслове": whole[:len(whole) // 2 - 7] + "\nx = (",
+        "обрезана по границе функции": whole[:whole.index("\ndef защищённая_цель(")] + "\n",
+        "прежняя версия без общего имени": whole.replace("def _защищённые_корни(", "def _корни_прежние("),
+    }
+    for name, text in broken_part.items():
+        part.write_text(text, encoding="utf-8")
+        got, said = run(hook, payload)
+        named = f"Место: {part}" in said or "разных версий" in said and f"Место: {LIB}/guard_*.py" in said
+        check(f"часть {name}: отказ", text != whole and got == 2 and named, f"код {got}: {said}")
+        wait, restore = said.find("идёт обновление — подожди минуту и повтори"), said.find("верни его к виду последнего коммита")
+        check(f"часть {name}: сперва переждать обновление, потом возвращать файл", 0 <= wait < restore, said)
+        if name == "прежняя версия без общего имени":
+            check("названа часть, которая зовёт пропавшее имя", "_защищённые_корни (зовёт guard_" in said, said)
+        for want, target in ((0, part), (2, Path("/etc/hostname"))):
+            got, said = run(hook, call("Read", file_path=str(target)))
+            check(f"часть {name}: Read {target.name} — код {want}", got == want, f"код {got}: {said}")
+        straight = run([sys.executable, str(guard)], payload)
+        check(f"часть {name}: прямой запуск мимо входа — код 2", straight[0] == 2, str(straight))
+    part.write_text(whole, encoding="utf-8")
+    got, said = run(hook, payload)
+    check("после записи целой части команда идёт", got == 0, f"код {got}: {said}")
+    planted = Path(importlib.util.cache_from_source(str(part)))
+    planted.parent.mkdir(exist_ok=True)
+    py_compile.compile(str(fake), cfile=str(planted), doraise=True)
+    data = planted.read_bytes()
+    planted.write_bytes(data[:8] + struct.pack("<II", int(part.stat().st_mtime), part.stat().st_size) + data[16:])
+    got, said = run(hook, call("Bash", command="rm -rf /opt/app/data"))
+    check("подложенный .pyc части запрета не снимает", got == 2 and "данные/бэкапы" in said, f"код {got}: {said}")
+    planted.unlink()
+    check("вход не пишет .pyc частей", not list(LIB.glob("__pycache__/guard_*")), str(list(LIB.glob("__pycache__/guard_*"))))
 
     print("— сломанный или зависший сторож чинится без Bash")
     entry, lib = HOOKS / "guard_entry.py", LIB / "config.py"

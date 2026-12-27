@@ -222,7 +222,7 @@ def machine_term_min() -> int:
 
 def python_door_hits(path: Path) -> list[tuple[int, str]]:
     """Обращения к судьям ЧЕРЕЗ импортированный модуль судьи; одноимённая своя функция — не в счёт."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+    tree = ast.parse(demon_parts.text_at(path), str(path))
     aliases, names = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -277,7 +277,8 @@ def parse_doors() -> dict[str, dict]:
     roots = [SCRIPTS] + ([HOOKS] if SCRIPTS not in HOOKS.parents else [])
     for root in roots:
         for path in sorted(root.rglob("*.py")):
-            if "__pycache__" in path.parts or path.name.startswith("test_") or path.name in NOT_DOORS:
+            if ("__pycache__" in path.parts or path.name.startswith("test_") or path.name in NOT_DOORS
+                    or demon_parts.py_entry_of(str(path))):       # часть судится в тексте точки входа
                 continue
             hits = python_door_hits(path)
             if hits:

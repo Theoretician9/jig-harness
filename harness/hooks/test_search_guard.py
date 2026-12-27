@@ -255,11 +255,10 @@ with tempfile.TemporaryDirectory() as tmp:
           s.code(bash(f"echo search_guard.py --door 'чиню сам сторож'; cat {CODE}")))
 
     print("разбор команд не импортируется")
-    # guard_bash на битом соседе зовёт sys.exit: счёт обязан идти грубым разбором и оставить след.
+    # Битый сосед разбора: счёт обязан идти грубым разбором и оставить след.
     broken = root / "broken-import"
     shutil.copytree(HERE.parent / "lib", broken / "scripts" / "lib", ignore=shutil.ignore_patterns("__pycache__"))
     (broken / "scripts" / "hooks").mkdir()
-    shutil.copy(HERE / "guard_bash.py", broken / "scripts" / "hooks")
     shutil.copy(GUARD, broken / "scripts" / "hooks" / "search_guard.py")
     (broken / "scripts" / "lib" / "secret_read.py").write_text("raise ImportError('порча пробы')\n", encoding="utf-8")
     s = Stand(root, "import")
@@ -268,7 +267,7 @@ with tempfile.TemporaryDirectory() as tmp:
           s.run(bash(f"cat {CODE}"), guard=broken / "scripts" / "hooks" / "search_guard.py")[0])
     trace = s.logs / "guard_exceptions.log"
     check("битый импорт: след в guard_exceptions.log", True,
-          trace.is_file() and "SystemExit" in trace.read_text(encoding="utf-8"))
+          trace.is_file() and "порча пробы" in trace.read_text(encoding="utf-8"))
 
     print("битый вход")
     s = Stand(root, "broken")

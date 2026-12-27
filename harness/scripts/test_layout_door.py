@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 from stand import git_with  # noqa: E402
 
 DOOR = (Path(__file__).parent / "layout-door.py").absolute()
@@ -3546,6 +3547,74 @@ def case_d68() -> None:
                 interrupted_updater(a, b, kill, back, f"{name}, обрыв после записи {kill} из {writes}")
 
 
+GUARD = "scripts/hooks/guard_bash.py"
+
+
+def guard_release(split: bool) -> dict:
+    """Сторож команд и его соседи: цельный, каким он был до разреза, либо точка входа с частями."""
+    parts = {str(p.relative_to(HERE.parent)): p.read_text(encoding="utf-8") for p in demon_parts.parts_of(HERE.parent, GUARD)}
+    if len(parts) < 2:
+        raise RuntimeError(f"частей сторожа {len(parts)} — проба судит пустое")
+    if split:
+        return {GUARD: (HERE.parent / GUARD).read_text(encoding="utf-8"), **parts}
+    return {GUARD: demon_parts.text_at(HERE.parent / GUARD)}
+
+
+def guard_judges(s: Stand) -> bool:
+    """Сторож проекта отменяет опасное и пропускает безвредное."""
+    codes = []
+    for command in ("docker compose restart api", "echo привет"):
+        done = subprocess.run([sys.executable, str(s.proj / GUARD)], capture_output=True, text=True, timeout=120,
+                              env={**s.env(), "HARNESS_GUARD_NOLOG": "1"},
+                              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}))
+        codes.append(done.returncode)
+    return codes == [2, 0]
+
+
+def case_d69() -> None:
+    """Разрез сторожа команд доезжает до копии: точка входа ложится последней, и при обрыве на любой
+    записи судит либо прежний цельный сторож, либо новый со всеми частями. Правка копии в цельном
+    стороже удержана, в разрезанном — ложится выпуск целиком, правка в архиве.
+    Ловит: точка входа без частей на копии, удержанная часть рядом с новыми."""
+    whole, split = guard_release(False), guard_release(True)
+    neighbours = [p for p in (HERE / "lib").glob("*.py") if f"scripts/lib/{p.name}" not in split]
+    def stand_with(s: Stand, release: dict) -> Result:
+        for path in neighbours:
+            put_file(s, f"scripts/lib/{path.name}", path.read_text(encoding="utf-8"))
+        return s.run(guard_plan(s, "а", release))
+    for kill in range(1, len(split) + 1):
+        with Stand() as s:
+            first = stand_with(s, whole)
+            r = s.run(guard_plan(s, "б", split), HARNESS_LAYOUT_ARCHIVE=fwd_path(s), HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
+            PROBE.check("D69", f"обрыв после записи {kill} из {len(split)}: сторож судит",
+                        first.rc == 0 and r.rc == -9 and guard_judges(s), f"{r.rc}; {r.brief()}")
+    with Stand() as s:
+        stand_with(s, whole)
+        edit = whole[GUARD] + "\n# правка копии\n"
+        put_file(s, GUARD, edit)
+        r = s.run(guard_plan(s, "б", split))
+        PROBE.check("D69", "правка копии в цельном стороже удержана, и он судит",
+                    r.rc == 0 and (s.proj / GUARD).read_text(encoding="utf-8") == edit and guard_judges(s), r.brief())
+    part = "scripts/lib/guard_data.py"
+    for rel in (part, GUARD):
+        with Stand() as s:
+            stand_with(s, split)
+            edit = split[rel] + "\n# правка копии\n"
+            put_file(s, rel, edit)
+            following = {**split, part: split[part] + "\n# следующий выпуск\n", GUARD: split[GUARD] + "\n# следующий выпуск\n"}
+            r = s.run(guard_plan(s, "б", following))
+            PROBE.check("D69", f"{rel} правлен копией: разрезанный сторож лёг целиком и судит",
+                        r.rc == 0 and laid_release(s, following) and guard_judges(s), r.brief())
+            said = [l for l in r.out.splitlines() if l.startswith("опись: правка копии в стороже команд") and rel in l]
+            saved = [a / "files" / rel for a in s.runs() if (a / "files" / rel).is_file()]
+            PROBE.check("D69", f"{rel}: правка названа и лежит в архиве",
+                        len(said) == 1 and any(f.read_text(encoding="utf-8") == edit for f in saved), r.brief())
+
+
+def guard_plan(s: Stand, name: str, release: dict) -> list:
+    return [("hooks" if rel == GUARD else group, src, rel) for group, src, rel in updater_plan(s, name, release)]
+
+
 def interrupted_updater(a: dict, b: dict, kill: int, back: bool, label: str) -> None:
     with Stand() as s:
         plan_a, archive = updater_plan(s, "а", a), fwd_path(s)
@@ -3574,7 +3643,7 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 

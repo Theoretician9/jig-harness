@@ -49,6 +49,7 @@ SCRIPTS = Path(__file__).resolve().parent
 LIB = SCRIPTS / "lib"
 sys.path.insert(0, str(LIB))
 import config  # noqa: E402
+import demon_parts  # noqa: E402
 from stand import git_with  # noqa: E402
 import owner_word  # noqa: E402
 import patterns  # noqa: E402
@@ -1159,7 +1160,7 @@ def probe_one_judge() -> None:
     probe_train_judge()
     sign_at = judge_param_index("разрешение", "признак")
     for path in sorted({p for files in JUDGE_FILES.values() for p in files}):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = ast.parse(demon_parts.text_at(path))
         names = set()
         bad_calls = []
         for node in ast.walk(tree):

@@ -214,8 +214,8 @@
 # пробы трёх узлов: путь к ним собран в Python сегментами, и ни одно правило его не видит. Без четырёх
 # проб стенда update_stand.py (они уже в `входы_проб`) и тяжёлых дольше 60 с или без замера.
 входы_проб_очереди:
-  scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py]
-  scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py]
+  scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
+  scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/test_update_self_seal.py: [scripts/update.py]
   # Стенды берут живые файлы: разрез сторожа и новый импорт судьи 24.12 слились зелёными, красные нашёл поезд.
   scripts/test_release_train.py: ["scripts/lib/warden_*.sh"]

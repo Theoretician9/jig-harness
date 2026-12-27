@@ -66,7 +66,7 @@ fi
 if [[ ${#ROLLBACK_ARGS[@]} -eq 0 ]]; then
   for f in "$PROJECT_DIR"/scripts/*.sh "$PROJECT_DIR"/scripts/hooks/*.sh "$PROJECT_DIR"/harness/demons/*.sh; do
     [[ -x "$f" ]] || chmod +x "$f" 2>/dev/null \
-      || echo "chmod +x пропущен: $f — владелец $(stat -L -c %U "$f"), без +x; нужен root: chmod +x '$f'"
+      || echo "chmod +x пропущен: $f — владелец $(stat -L -c %U "$f"), без +x"
   done
 fi
 

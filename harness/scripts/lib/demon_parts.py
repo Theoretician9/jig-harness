@@ -21,13 +21,15 @@ PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
 # Части Python исполняются exec в пространстве имён точки входа по её кортежу PARTS. Гейтам оболочки
 # (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
 PY_PARTS = {"scripts/update.py": "scripts/lib/updater_*.py",
-            "scripts/merge-queue.py": "scripts/lib/merge_queue_*.py"}
+            "scripts/merge-queue.py": "scripts/lib/merge_queue_*.py",
+            "scripts/hooks/guard_bash.py": "scripts/lib/guard_*.py"}
 # Раскладчик живёт только в пакете, а его части — в scripts/lib проекта и пакета. Корень для него — каталог
 # harness пакета; в проекте файла нет, поэтому гейты, обходящие PARTS, его точку входа не ищут,
 # а пробы его частей названы в release-train.yaml, «входы_проб».
 PACKAGE_PARTS = {"razlozhit-harnes.sh": "scripts/lib/layout_*.sh"}
 PACKAGE_LOADER = "layout_parts.sh"   # точка входа зовёт его одного, а он — все прочие части
 # Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
+PY_LOADER = re.compile(r"^for _part\b[^\n]*:\n.*?^del _part\b[^\n]*\n", re.M | re.S)
 SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
 
 
@@ -80,7 +82,14 @@ def whole_of(path: str) -> str:
 
 
 def inline(root: Path, entry: str) -> str:
-    """Текст точки входа, где каждая часть раскрыта на месте своего source: порядок исполнения."""
+    """Текст точки входа, где каждая часть раскрыта на месте своего source (у Python — загрузчика): порядок исполнения."""
+    if entry in PY_PARTS:
+        text = (Path(root) / entry).read_text(encoding="utf-8")
+        parts = "\n\n".join((Path(root) / part).read_text(encoding="utf-8") for part in loaded_parts(entry, text))
+        whole, found = PY_LOADER.subn(lambda _: parts, text)
+        if parts and found != 1:
+            raise ValueError(f"{entry}: загрузчик частей не узнан, без них судить точку входа нельзя")
+        return whole
     lines = []
     parts = {p.name: p for p in parts_of(root, entry)}
     for line in (Path(root) / entry).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
@@ -93,8 +102,8 @@ def inline(root: Path, entry: str) -> str:
 def text_at(path: Path) -> str:
     """Текст файла по пути; у точки входа — с частями из её же дерева: копия дерева судит свои части."""
     posix = Path(path).as_posix()
-    entry = next((e for e in {**PARTS, **PACKAGE_PARTS} if posix.endswith("/" + e)), None)
-    if entry not in PARTS:
+    entry = next((e for e in {**PARTS, **PY_PARTS, **PACKAGE_PARTS} if posix.endswith("/" + e)), None)
+    if entry is None or entry in PACKAGE_PARTS:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         called = entry and PACKAGE_LOADER in text
         parts = parts_of(Path(path).parent, entry) if called else []

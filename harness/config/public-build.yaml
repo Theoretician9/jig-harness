@@ -100,6 +100,18 @@
   - harness/scripts/lib/publish_seals.sh
   - harness/scripts/lib/publish_train.sh
   - harness/scripts/lib/publish_typical.sh
+  - harness/hooks/guard_entry.py
+  - harness/hooks/guard_repair.py
+  - harness/hooks/guard_bash.py
+  - harness/scripts/lib/guard_consent.py
+  - harness/scripts/lib/guard_data.py
+  - harness/scripts/lib/guard_ledger.py
+  - harness/scripts/lib/guard_release.py
+  - harness/scripts/lib/guard_runs.py
+  - harness/scripts/lib/guard_secrets.py
+  - harness/scripts/lib/guard_session.py
+  - harness/scripts/lib/guard_sight.py
+  - harness/scripts/lib/guard_syntax.py
   - harness/scripts/update.py
   - harness/scripts/lib/updater_after_layout.py
   - harness/scripts/lib/updater_copy_edits.py

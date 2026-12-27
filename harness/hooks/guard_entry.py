@@ -38,9 +38,12 @@ def load(path: str):
 
 
 def where(error: Exception, guard: str) -> str:
-    """Файл и строка беды: у синтаксической ошибки они в ней самой, у прочих — в следе."""
+    """Файл и строка беды: у синтаксической ошибки и у негодной части — в ней самой, у прочих — в следе."""
     if isinstance(error, SyntaxError) and error.filename:
         return f"{error.filename}:{error.lineno}"
+    named = getattr(error, "filename", None) or getattr(error, "path", None)
+    if isinstance(named, str) and os.path.dirname(os.path.realpath(named)) in GUARD_DIRS:
+        return named
     own = [f"{frame.filename}:{frame.lineno}" for frame in traceback.extract_tb(error.__traceback__)
            if os.path.dirname(os.path.realpath(frame.filename)) in GUARD_DIRS and frame.filename != __file__]
     return own[-1] if own else guard
