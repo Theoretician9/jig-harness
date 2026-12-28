@@ -24078,7 +24078,7 @@
     - 's@^    if чтение_секрета:@    if False:@'
     - 's@^        ПРОВЕРЯЕМАЯ = "<Bash: чтение секрета>" .*@        pass@'
     - 's@^    if прежняя.get("rule", "").startswith(secret_read.DENIAL\[:40\]):@    if False:@'
-    - 's@ os.getcwd(), lambda: str(конф.katalog_paketa()),$@ os.getcwd(), lambda: "",@'
+    - 's@^        lambda: str(конф.katalog_paketa()), own_secret_dirs)$@        lambda: "", own_secret_dirs)@'
     мутация_случай:
     - 'Grep по каталогу секретов'
     - 'Read файла секрета'
@@ -24109,6 +24109,7 @@
     - 's@\["git", "--no-replace-objects", @["git", @'
     - 's@^    if os.path.exists(os.path.join(git_dir, "info", "grafts")):$@    if False:@'
     - 's@^    mechanism = functools.cache(lambda script: @    mechanism = (lambda script: @'
+    - 's@^        if not own_repository(top, git_dir, project_dir, package_dir):$@        if False:@'
     мутация_случай:
     - 'Т1 раскладка без коммита: blob в теле описи и в коммите пакета — пуск'
     - 'Т3 поддельный blob в хранилище пакета, но не в коммите шапки — отказ'
@@ -24125,6 +24126,7 @@
     - 'Т17 refs/replace пакета делают поддельный коммит предком HEAD — отказ'
     - 'Т18 info/grafts пакета делает поддельный коммит предком HEAD — отказ'
     - 'Т19 судья на команду Т1 зовёт git 5 раз, звено судится дважды'
+    - 'Т21 скрипт закоммичен в постороннем хранилище — отказ'
   # Режимы харнеса, срез 1 (план 2026-11-26-harness-modes). Тексты «до» — строки, которые
   # приказ кодеру среза 1 держит ДОСЛОВНО (текст — после кода Task 3–6). Из копии дерева:
   # проба находит механизмы рядом с собой.

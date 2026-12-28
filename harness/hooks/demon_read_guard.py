@@ -199,7 +199,7 @@ class Judge:
         except OSError:
             return False
         return (self.mentioned(text.decode("utf-8", errors="ignore"))
-                and not secret_read.is_mechanism(script, self.closed[0], cwd,
+                and not secret_read.is_mechanism(script, self.closed[0], cwd, self.values["PROJECT_DIR"],
                                                  lambda: str(config.katalog_paketa())))
 
     def mentioned(self, text: str) -> bool:

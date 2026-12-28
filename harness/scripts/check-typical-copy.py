@@ -269,7 +269,7 @@ DISPATCHER_START = ('source "$1/scripts/lib/config.sh" && konf_zagruzit || exit 
                     '[ -n "${TG_TOKEN_FILE:-}" ] && [ -s "$TG_TOKEN_FILE" ] '
                     '|| { echo "TG_TOKEN_FILE пуст или файла нет"; exit 1; }\n')
 SECRET_DOOR = ("import sys; sys.path.insert(0, sys.argv[1] + '/scripts/lib'); import secret_read; "
-               "print(secret_read.bash_denial(sys.argv[2], [], sys.argv[3], sys.argv[1]) or '', end='')")
+               "print(secret_read.bash_denial(sys.argv[2], [], sys.argv[3], sys.argv[1], sys.argv[1]) or '', end='')")
 RELAUNCH_MARK = "HARNESS_UPDATE_RELAUNCHED"
 BRIDGE_LINE = "типовая копия: обновлятор копии без перезапуска — ставит команда перехода нового выпуска"
 

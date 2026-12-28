@@ -3088,13 +3088,13 @@ def проверить_чтение_секретов() -> tuple[int, int]:
         сосед = pathlib.Path(двор, "sosed.txt")
         сосед.write_text("ne sekret\n", encoding="utf-8")
         паспорт = pathlib.Path(двор, "install.conf")
-        паспорт.write_text(f'LOG_DIR="{логи}"\nSECRETS_DIR="{ключи}"\nHEARTBEAT_DIR="{логи}"\n',
-                           encoding="utf-8")
+        дерево = pathlib.Path(двор, "derevo")
+        поля = f'LOG_DIR="{логи}"\nSECRETS_DIR="{ключи}"\nHEARTBEAT_DIR="{логи}"\n'
+        паспорт.write_text(f'{поля}PROJECT_DIR="{дерево}"\n', encoding="utf-8")
         env = dict(os.environ, HARNESS_INSTALL_CONF=str(паспорт), HARNESS_GUARD_NOLOG="1")
         env.pop("SECRETS_DIR", None)       # $SECRETS_DIR сторож обязан знать из паспорта
         ф = f"{ключи}/{имя}"
-        # Своё дерево git: механизм — только закоммиченный и неизменённый файл.
-        дерево = pathlib.Path(двор, "derevo")
+        # Своё дерево git: механизм — только закоммиченный и неизменённый файл проекта из паспорта.
         (дерево / "scripts").mkdir(parents=True)
         for имя_файла in ("edited.sh", "clean.sh", "clean.py"):
             (дерево / "scripts" / имя_файла).write_text("echo ok\n", encoding="utf-8")
@@ -3235,9 +3235,11 @@ def проверить_чтение_секретов() -> tuple[int, int]:
         # пакета, пакет сторож берёт из конфига (HARNESS_STARTER) — иначе канал копии стоит.
         import test_secret_read_layout_trust as layout_stand
         stand = layout_stand.build_stand(pathlib.Path(двор, "raskladka"))
+        паспорт_раскладки = pathlib.Path(двор, "raskladka.conf")
+        паспорт_раскладки.write_text(f'{поля}PROJECT_DIR="{stand.project}"\n', encoding="utf-8")
         путей += 1
         код, _ = _зов_хука("Bash", {"command": f"bash {stand.project}/scripts/tg_send.sh {ф}"},
-                           dict(env, HARNESS_STARTER=str(stand.package)))
+                           dict(env, HARNESS_INSTALL_CONF=str(паспорт_раскладки), HARNESS_STARTER=str(stand.package)))
         плохо += код != 0
         print(f"  {'ок ' if код == 0 else 'ПЛОХО'} ждали=0 получили={код}  чтение секрета Bash: "
               "дверь: файл раскладки без коммита, blob в описи и в коммите пакета")

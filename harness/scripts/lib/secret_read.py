@@ -4,7 +4,8 @@
 оседает и в транскрипте. Поэтому чтение запрещено ВСЕМ сессиям и помощникам, а
 законная дверь одна: механизм — скрипт scripts/, harness/ или каталога продукта из слоя
 копии (secret-doors.yaml), которому передан ПУТЬ к файлу, — он читает секрет сам, в свой
-довод, и в вывод сессии значение не попадает. Механизм — файл (а) закоммиченный и неизменённый или (б)
+довод, и в вывод сессии значение не попадает. Верят только хранилищу этой установки:
+проекту, его рабочим деревьям и пакету (own_repository). Механизм — файл (а) закоммиченный и неизменённый или (б)
 положенный раскладкой пакета без коммита: его blob есть в теле .layout-manifest и в
 дереве коммита из её шапки, а коммит достижим из HEAD отдельного хранилища пакета.
 Без (б) канал и выкат копии стоят всё окно ворот обновления.
@@ -29,7 +30,8 @@ from typing import Callable
 DENIAL = ("Чтение файла секрета (SECRETS_DIR) из сессии запрещено: значение утекает в запросы "
           "и в транскрипт. Дверь — механизм харнеса: закоммиченный неизменённый скрипт scripts/ "
           "или harness/ (или положенный раскладкой: blob в теле .layout-manifest и в коммите "
-          "пакета), которому передан ПУТЬ к файлу, а не значение. Узнать о файле без "
+          "пакета), которому передан ПУТЬ к файлу, а не значение. Скрипт — из этого проекта, его рабочего "
+          "дерева (git worktree) или пакета: клону и постороннему хранилищу веры нет. Узнать о файле без "
           "содержимого можно: ls, stat, test -s. Каталог скриптов своего продукта копия объявляет в "
           "secret-doors.local.yaml каталога COPY_LAYER_DIR; пускают оттуда только закоммиченное.")
 
@@ -201,9 +203,9 @@ def product_dir(name, top: str) -> str:
     return path if path.startswith(top + "/") else ""
 
 
-def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], str],
+def is_mechanism(script: str, secrets: str, cwd: str, project_dir: str, package_dir: Callable[[], str],
                  own_dirs: Callable[[], tuple] = tuple) -> bool:
-    """Файл под scripts/, harness/ или каталогом продукта (own_dirs) дерева git, не в секретах:
+    """Файл под scripts/, harness/ или каталогом продукта (own_dirs) хранилища этой установки, не в секретах:
     (а) закоммиченный и неизменённый или (б) положенный раскладкой пакета."""
     path = os.path.realpath(script if os.path.isabs(script) else os.path.join(cwd, script))
     if inside(path, secrets) or not os.path.isfile(path):
@@ -215,10 +217,12 @@ def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], 
                               capture_output=True, text=True, timeout=5)
 
     try:
-        top = git("rev-parse", "--show-toplevel").stdout.strip()
-        if not top:
+        answer = git("rev-parse", "--show-toplevel", "--absolute-git-dir").stdout.splitlines()
+        if len(answer) != 2:
             return False
-        top = os.path.realpath(top)
+        top, git_dir = map(os.path.realpath, answer)
+        if not own_repository(top, git_dir, project_dir, package_dir):
+            return False
         # Каталоги слоя читаются, только когда своих не хватило: это лишний разбор YAML на команду.
         if (not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/") for d in ("scripts", "harness"))
                 and not any(d and path.startswith(d + "/") for d in (product_dir(n, top) for n in own_dirs()))):
@@ -229,6 +233,45 @@ def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], 
         return laid_by_package(path, top, package_dir)
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def own_repository(top: str, git_dir: str, project_dir: str, package_dir: Callable[[], str]) -> bool:
+    """Хранилище этой установки: проект, его рабочее дерево или пакет.
+
+    Коммит в постороннем хранилище ничего не доказывает: его делает сама сессия одним git init.
+    Сверяется и git_dir: вложенное хранилище через core.worktree называет корнем проект.
+    """
+    if not project_dir:
+        return False        # realpath("") — рабочий каталог процесса, а не проект
+    project = os.path.realpath(project_dir)
+    project_git = git_dir_of(project)
+    if top == project:
+        return git_dir == project_git
+    if is_worktree(top, git_dir, project_git):
+        return True
+    package = package_dir()
+    return top == os.path.realpath(package) and git_dir == package_git_dir(package, project)
+
+
+def git_dir_of(root: str) -> str:
+    """Каталог git корня root; у рабочего дерева .git — файл со ссылкой на него."""
+    dot_git = os.path.join(root, ".git")
+    if os.path.isfile(dot_git):
+        with open(dot_git, encoding="utf-8") as handle:
+            dot_git = os.path.join(root, handle.read().removeprefix("gitdir:").strip())
+    return os.path.realpath(dot_git)
+
+
+def is_worktree(top: str, git_dir: str, project_git: str) -> bool:
+    """top записан в git worktree проекта, и запись указывает на него: файл .git можно и подложить."""
+    registry = os.path.dirname(project_git)
+    if os.path.basename(registry) != "worktrees":       # иначе проект сам — рабочее дерево
+        registry = os.path.join(project_git, "worktrees")
+    if os.path.dirname(git_dir) != registry:
+        return False
+    with open(os.path.join(git_dir, "gitdir"), encoding="utf-8") as handle:
+        recorded = os.path.join(git_dir, handle.read().strip())
+    return os.path.realpath(recorded) == os.path.join(top, ".git")
 
 
 def laid_by_package(path: str, top: str, package_dir: Callable[[], str]) -> bool:
@@ -394,7 +437,7 @@ def body_to_interpreter(bare: str, bodies: list[str], secrets: str) -> bool:
     return False
 
 
-def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str,
+def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str, project_dir: str,
                 package_dir: Callable[[], str] = lambda: "",
                 own_dirs: Callable[[], tuple] = tuple) -> str | None:
     """Причина отказа команде Bash или None. bare — команда без тел heredoc, bodies — их тексты.
@@ -405,7 +448,8 @@ def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str,
     secrets = real_secrets_dir(secrets_dir)
     # Звено «скрипт называет секреты и получает путь в них» судит один файл дважды: без
     # запоминания на команду окно раскладки стоит вдвое больше вызовов git.
-    mechanism = functools.cache(lambda script: is_mechanism(script, secrets, cwd, package_dir, own_dirs))
+    mechanism = functools.cache(lambda script: is_mechanism(script, secrets, cwd, project_dir, package_dir,
+                                                              own_dirs))
     if not secrets:
         return None
     found = reads(bare, secrets, cwd, mechanism)

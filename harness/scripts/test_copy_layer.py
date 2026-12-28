@@ -567,7 +567,8 @@ def probe_secret_doors(stand: Path):
     (project / "root").symlink_to("/")
 
     def verdict(command: str, dirs: tuple) -> bool:
-        return secret_read.bash_denial(command, [], str(secrets), str(project), own_dirs=lambda: dirs) is None
+        return secret_read.bash_denial(command, [], str(secrets), str(project), str(project),
+                                       own_dirs=lambda: dirs) is None
 
     run_sync = f"bash crm/sync.sh {secrets}/x"
     check(not verdict(run_sync, ()), "без слоя скрипт продукта секрет не читает")

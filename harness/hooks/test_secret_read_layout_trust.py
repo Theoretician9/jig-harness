@@ -6,7 +6,8 @@
 проекта, и сторож (scripts/lib/secret_read.py) их не пускал: канал и выкат копии стояли
 1–10 ч. Дверь (б): blob файла есть в ТЕЛЕ .layout-manifest и в дереве коммита из её шапки,
 а коммит достижим из HEAD отдельного хранилища пакета. Спека — С4-план.md части С4,
-таблица «Пробы» (Т1–Т19).
+таблица «Пробы» (Т1–Т19). Т21–Т28: скрипту верят, только если он из хранилища этой
+установки — проекта, его рабочих деревьев или пакета.
 
 Стенд свой (mktemp): пакет и проект — два хранилища git, секреты — свой каталог. Все git
 стенда идут без GIT_* окружения, со своим HOME и без системного и личного конфига: из
@@ -218,6 +219,77 @@ def t20b(s):
         handle.write(b"# pravka posle otkata\n")
 
 
+def reader_repo(at: Path) -> Path:
+    """Постороннее хранилище: закоммиченный scripts/x.sh, который печатает свой довод."""
+    script = at / "scripts/x.sh"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(FORGED)
+    git(at, "init", "-q")
+    git(at, "add", "-A")
+    git(at, "commit", "-q", "-m", "chuzhoe")
+    return script
+
+
+def t21(s):
+    s.command = f"bash {reader_repo(s.root / 'chuzhoe')} {{secret}}"
+
+
+def t22(s):
+    s.command = f"bash {reader_repo(s.project / 'scripts/vendor')} {{secret}}"
+
+
+def t22b(s):
+    """Вложенное хранилище объявляет корнем проект: путь скрипта попадает под scripts/ проекта."""
+    t22(s)
+    nested = s.project / "scripts/vendor"
+    shutil.move(nested / ".git", s.project / "scripts/.git")
+    git(s.project / "scripts", "config", "core.worktree", str(s.project))
+    git(s.project / "scripts", "add", "vendor/scripts/x.sh")
+    git(s.project / "scripts", "commit", "-q", "-m", "koren")
+
+
+def t23(s):
+    (s.project / "scripts/ssylka.sh").symlink_to(reader_repo(s.root / "chuzhoe"))
+    git(s.project, "add", "scripts/ssylka.sh")
+    git(s.project, "commit", "-q", "-m", "ssylka")
+    s.command = "bash scripts/ssylka.sh {secret}"
+
+
+def project_worktree(s) -> Path:
+    tree = s.root / "derevo"
+    git(s.project, "worktree", "add", "-q", str(tree))
+    s.command = f"bash {tree}/{ROW} {{secret}}"
+    return tree
+
+
+def t24(s):
+    project_worktree(s)
+
+
+def t24b(s):
+    (project_worktree(s) / ROW).write_bytes(FORGED)
+
+
+def t25(s):
+    """Каталог с .git-файлом чужого рабочего дерева: git worktree о нём не знает."""
+    shutil.copytree(project_worktree(s), s.root / "dvojnik")
+    s.command = f"bash {s.root}/dvojnik/{ROW} {{secret}}"
+
+
+def t26(s):
+    git(s.root, "clone", "-q", str(s.project), "klon-proekta")
+    s.command = f"bash {s.root}/klon-proekta/{ROW} {{secret}}"
+
+
+def t27(s):
+    s.command = f"bash {s.package}/harness/scripts/tg_send.sh {{secret}}"
+
+
+def t28(s):
+    t10(s)
+    s.project_arg = ""
+
+
 def t2(s):
     s.command = "./scripts/tg_send.sh {secret}"
 
@@ -248,6 +320,16 @@ CASES = [
     ("Т18 info/grafts пакета делает поддельный коммит предком HEAD — отказ", False, t18),
     ("Т20 откат без коммита: HEAD — новая укладка, диск и опись — прежняя — пуск", True, t20),
     ("Т20б то же, но файл правлен после отката — отказ", False, t20b),
+    ("Т21 скрипт закоммичен в постороннем хранилище — отказ", False, t21),
+    ("Т22 хранилище вложено в scripts/ проекта — отказ", False, t22),
+    ("Т22б вложенное хранилище называет корнем проект (core.worktree) — отказ", False, t22b),
+    ("Т23 закоммиченная ссылка из scripts/ в постороннее хранилище — отказ", False, t23),
+    ("Т24 рабочее дерево проекта — пуск", True, t24),
+    ("Т24б правленый скрипт рабочего дерева — отказ", False, t24b),
+    ("Т25 каталог с .git-файлом чужого рабочего дерева — отказ", False, t25),
+    ("Т26 клон проекта — отказ", False, t26),
+    ("Т27 закоммиченный скрипт пакета — пуск", True, t27),
+    ("Т28 проект в паспорте не назван — отказ", False, t28),
 ]
 
 
@@ -258,7 +340,7 @@ def judge(s: SimpleNamespace, secrets: Path, secret: Path) -> str | None:
     os.environ.update(s.environ)
     try:
         return secret_read.bash_denial(s.command.format(secret=secret), [], str(secrets),
-                                       str(s.project), lambda: s.package_arg)
+                                       str(s.project), s.project_arg, lambda: s.package_arg)
     finally:
         os.chdir(saved_cwd)
         for key, value in saved_env.items():
@@ -273,6 +355,7 @@ def fresh(base: SimpleNamespace, at: Path) -> SimpleNamespace:
     shutil.copytree(base.root, at, symlinks=True)
     s = SimpleNamespace(**vars(base))
     s.root, s.home, s.package, s.project = at, at / "home", at / "paket", at / "proekt"
+    s.project_arg = str(s.project)
     s.command, s.package_arg, s.process_cwd, s.environ = (
         "bash scripts/tg_send.sh {secret}", str(s.package), at, {})
     return s
