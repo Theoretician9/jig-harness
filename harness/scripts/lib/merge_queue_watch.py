@@ -85,19 +85,76 @@ def note_round(ctx: Context, reason: str) -> str:
     return reason
 
 
-def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
-    """Карточка не будит владельца, а пачка стоит часами: весть в канал, раз на эпизод.
-    Эпизод — номер пачки в файле; код 1 двери (связь) эпизод не закрывает, повтор на след. обходе."""
-    door, told = ctx.project / "scripts" / "tg_send.sh", ctx.queue_dir / "пачка-тревога"
-    if not door.is_file() or (told.is_file() and told.read_text(encoding="utf-8") == mark["пачка"]):
+def tell_owner(ctx: Context, told: Path, episode: str, text: str) -> None:
+    """Карточка не будит владельца, а очередь стоит часами: весть в канал, раз на эпизод (он записан в
+    told); код 1 двери (связь) эпизод не закрывает, повтор на след. обходе."""
+    door = ctx.project / "scripts" / "tg_send.sh"
+    if not door.is_file() or (told.is_file() and told.read_text(encoding="utf-8") == episode):
         return
-    waiting = sum(len(list_names(ctx.queue_dir / sub)) for sub in ("заявки", "взяты"))
-    text = (f"Очередь слияния: {minutes:.0f} мин без движения, пачка {', '.join(mark['ветки'])}, "
-            f"заявок {waiting}")
     sent = subprocess.run(["bash", str(door), text[:300], "--вид", "авария"], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, env={**os.environ, "HARNESS_SENDER": "scripts/merge-queue.py"})
     if sent.returncode == 0:
-        told.write_text(mark["пачка"], encoding="utf-8")
+        told.write_text(episode, encoding="utf-8")
+
+
+def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
+    waiting = sum(len(list_names(ctx.queue_dir / sub)) for sub in ("заявки", "взяты"))
+    text = (f"Очередь слияния: {minutes:.0f} мин без движения, пачка {', '.join(mark['ветки'])}, "
+            f"заявок {waiting}")
+    tell_owner(ctx, ctx.queue_dir / "пачка-тревога", mark["пачка"], text)
+
+
+def refused_since_merge(ctx: Context) -> tuple[float, dict[str, Counter]]:
+    """(время последнего слияния, {пачка: причины отказов} после него). Отказ соседа по слившейся пачке
+    не в счёт; отказ подачи пачки не имеет. Возвраты итогом не являются."""
+    merged_at, merged_pack, packs = 0.0, "", {}
+    try:
+        lines = (ctx.log_dir / f"{MQ_JOURNAL}.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+            data, moment = row["data"], dt.datetime.fromisoformat(row["ts"]).timestamp()
+            pack, outcome = data["пачка"]["id"], data["итог"]
+        except (ValueError, KeyError, TypeError):    # чужая или оборванная строка, событие без пачки
+            continue
+        if outcome in MERGED_RESULTS:
+            merged_at, merged_pack, packs = moment, pack, {}
+        elif outcome in RESULTS.values() and pack != merged_pack:
+            detail = ", ".join(data.get("красные") or data.get("мешают") or data.get("конфликт") or [])
+            packs.setdefault(pack, Counter())[outcome + (f" ({detail})" if detail else "")] += 1
+    return merged_at, packs
+
+
+def watch_drought(ctx: Context) -> None:
+    """Дежурный: заявки ждут, пачки отказаны, а слияния нет дольше MERGE_QUEUE_DROUGHT_MIN или
+    DROUGHT_PACKS пачек подряд — карточка и одна весть с причинами; первое же слияние гасит. Без отказов
+    долгая пачка — не простой: зависшую видит watch_pack_stall."""
+    if not ctx.drought_minutes or not (ctx.project / "scripts" / "alert-task.py").is_file():
+        return
+    episode = ctx.queue_dir / "простой.json"
+    merged_at, packs = refused_since_merge(ctx)
+    if not packs:
+        if episode.exists():
+            call_alert(ctx, ["--resolve=merge-queue:drought"])
+            (ctx.queue_dir / "простой-весть").unlink(missing_ok=True)
+            episode.unlink()
+        return
+    # Имя заявки начинается с наносекунд подачи; поле «подано» возврат переписывает.
+    waiting = [int(name.split("-")[0]) / 1e9 for sub in ("заявки", "взяты") for name in list_names(ctx.queue_dir / sub)]
+    if not waiting:
+        return
+    minutes = (time.time() - max(merged_at, min(waiting))) / 60
+    if minutes <= ctx.drought_minutes and len(packs) < DROUGHT_PACKS:
+        return
+    causes = sum(list(packs.values())[-DROUGHT_PACKS:], Counter())
+    text = (f"Очередь слияния: {minutes:.0f} мин без слияния, заявок {len(waiting)}, пачек отказано "
+            f"{len(packs)}. Причины: " + "; ".join(f"{cause} ×{count}" for cause, count in causes.most_common()))
+    write_json_atomic(episode, {"с": merged_at})
+    call_alert(ctx, ["--key=merge-queue:drought", "--watcher", "merge-queue-duty", "--title",
+                     "Очередь слияния: пачки отказаны, слияний нет", "--text", text])
+    tell_owner(ctx, ctx.queue_dir / "простой-весть", str(merged_at), text)
 
 
 def last_motion(pid: int) -> float:

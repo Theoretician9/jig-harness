@@ -20,6 +20,28 @@ def unheld(branch: str, reason: str) -> None:
                 data={"ветка": branch, "причина": reason})
 
 
+def blocked_requests(ctx: Context) -> dict[str, dict]:
+    """Заявки, что лежат из-за правок основного дерева: имя → заявка."""
+    found = {name: read_request(ctx, HELD, name) for name in list_names(ctx.queue_dir / HELD)}
+    return {name: request for name, request in found.items() if request and request.get("причина") == BLOCKED}
+
+
+def return_unblocked(ctx: Context) -> None:
+    """Отпавшие кодом 4 — назад в очередь, когда мешавшее ушло: возврат раньше гнал бы ворота впустую.
+    Спор карты судит тот же коммит, что и перед пачкой; журналы задач слияние коммитит само."""
+    blocked = blocked_requests(ctx)
+    by_map = [r["ветка"] for r in blocked.values() if set(r["мешают"]) & set(cards.MAP_FILES)]
+    if by_map:
+        with contextlib.suppress(cards.LockBusy):    # не легла — карта грязна, и заявки по ней лежат дальше
+            commit_dirty_map(ctx, by_map[0])
+    for name, request in blocked.items():
+        paths = [path for path in request["мешают"] if not task_journal(path)]
+        if paths and git_out(ctx.project, "status", "--porcelain", "--", *paths):
+            continue
+        requeue_held(ctx, name, request, by_queue=True)
+        unheld(request["ветка"], "помеха ушла")
+
+
 def rebased_name(branch: str) -> str:
     return REBASED_PREFIX + branch.removeprefix(LEGACY_BRANCH_PREFIX)
 

@@ -2,6 +2,7 @@
 """Очередь слияния: ветки помощников → master основного дерева, пачкой под одним замком.
 
     python3 scripts/merge-queue.py <ветка|путь-дерева> [--json]
+    python3 scripts/merge-queue.py <ветка> --готова [--после <ветка>] [--первой]   # подаст дежурный
     python3 scripts/merge-queue.py --убрать [--json]
 
 Помощник работает в своём дереве `<проект>/.claude/worktrees/agent-*`; сюда он
@@ -54,7 +55,7 @@ LIB_DIR = HERE / "lib"
 # Тело очереди — части lib/merge_queue_<имя>.py. Все прочитаны здесь, до работы: слияние меняет код на
 # диске под идущим процессом, и часть, взятая позже, была бы уже другой версии.
 PARTS = ("context", "trees", "rebase", "gates", "runner", "master", "package", "watch", "requests",
-         "chain", "speculative", "pack", "held", "fast", "serve", "presubmit", "submit")
+         "chain", "speculative", "pack", "held", "fast", "serve", "presubmit", "ready", "submit")
 PART_FILES = tuple(LIB_DIR / f"merge_queue_{part}.py" for part in PARTS)
 RUNNING_CODE = sys._getframe().f_code
 try:
@@ -143,11 +144,22 @@ QUEUED_NOTE = "ждёт заявка очереди тяжёлых прогон�
 IDLE_NOTE = "ещё не простаивает"
 MQ_JOURNAL = "merge-queue"
 HELD = "держатся"
+# Отметки готовности (--готова): ветку с отметкой подаёт дежурный.
+READY = "готовы"
+# Столько отказанных пачек подряд без слияния — простой раньше порога минут.
+DROUGHT_PACKS = 3
+READY_KEY_PREFIX = "merge-queue:ready:"
+# Отметка ждёт зависимость дольше — тревога: ветки, ждущие друг друга, иначе молчали бы вечно.
+READY_WAIT_ALARM_SECONDS = 6 * 3600
+MERGED_RESULTS = {RESULTS[0], RESULTS[9], RESULTS[10]}
 # Причина возврата в очередь → счётчик заявки: по счётчику очередь меняет путь ветки, а не гонит
 # её по кругу.
 RETURN_COUNTERS = {"хвост": "возвратов_хвостом", "выпуск": "уступок_выпуску", "исключение": "падений",
                    "лок-карты": "уступок_локу_карты", "сосед": "уступок_соседу",
-                   "замок-индекса": "отказов_замком_индекса"}
+                   "замок-индекса": "отказов_замком_индекса", "мешают-правки": "отказов_помехой"}
+# Причина возврата, с которой заявка сразу ложится в держатся/, → код итога её подаче.
+BLOCKED = "мешают-правки"
+HELD_AT_ONCE = {"замок-индекса": 6, BLOCKED: 4}
 # Знак «выпуск ждёт замок» кладёт publish.sh: «<pid> <время>».
 RELEASE_SIGN = "выпуск-ждёт"
 WEED_DETAILS = "docs/dev-map-подробности.yaml"
@@ -156,11 +168,11 @@ POLL_SECONDS = 0.5
 # Генератор собранного документа гоняется дважды на конфликтный файл; зависший держал бы слиятеля
 # под замком очереди, поэтому предел с запасом на самый тяжёлый генератор.
 GENERATOR_TIMEOUT_SECONDS = 300
-# Реестры, что не делят пачку: соседей сводит слияние по записям. Карты здесь нет — у её карточек
-# другое устройство, и спор за неё решает перенос ветки.
+# Реестры, что не делят пачку: соседей сводит слияние по записям. Карты здесь нет: спор за неё
+# решает перенос ветки.
 PACK_REGISTRIES = (record_merge.MECHANISMS, record_merge.MUTATIONS)
 # Реестры, чьи конфликты с master очередь снимает сама при переносе ветки.
-UNION_REGISTRIES = ("dev-map.yaml", *PACK_REGISTRIES)
+UNION_REGISTRIES = (*record_merge.CARD_FILES, *PACK_REGISTRIES)
 REBASED_PREFIX = "rb-"
 # Свой сторож у тревог переноса: их бывает десятки, и под общим потолком merge-queue-duty
 # они не пускали в карту тревогу о красном master.
@@ -170,7 +182,8 @@ LEGACY_BRANCH_PREFIX = "worktree-agent-"
 # Итог и отмена живут дольше любого ожидания: оно ограничено пульсом слиятеля.
 RESULT_TTL_SECONDS = 86400
 PAUSE_MAX_SECONDS = 60
-# Слиятель, убитый на заявке дважды, — заявка его роняет: итог 6, а не третий круг.
+# Слиятель, убитый на заявке дважды, — возможно, его роняет она: дальше судится одна, чтобы соседи не
+# гибли с ней. Смерть и на одиночной — итог 6: каждый такой круг в голове очереди — ещё одни ворота.
 ORPHAN_LIMIT = 2
 # Уступок выпуску у одной заявки, после которых очередь зовёт человека: уступка ветку не наказывает,
 # но пять подряд — возвращённое кольцо «выпуск и очередь мешают друг другу». Сторож, а не политика
@@ -210,7 +223,14 @@ def parse(argv: list[str]) -> argparse.Namespace:
                         help="подать без предпроверки (её ошибка); причина — в журнал")
     parser.add_argument("--только-предпроверка", action="store_true", dest="presubmit_only",
                         help="сказать вердикт предпроверки, заявку не ставить")
+    parser.add_argument("--готова", action="store_true", dest="ready",
+                        help="отметить ветку готовой и выйти: предпроверку и подачу сделает дежурный")
+    parser.add_argument("--после", metavar="ВЕТКА", dest="after",
+                        help="с --готова: подать, когда эта ветка слита")
     args = parser.parse_args(argv)
+    if (args.ready or args.after) and (not args.target or not args.ready or args.presubmit_only
+                                       or args.skip_presubmit is not None):
+        parser.error("--готова — только с веткой, --после — только с --готова; предпроверку делает дежурный")
     if (args.skip_presubmit is not None or args.presubmit_only) and not args.target:
         parser.error("--без-предпроверки и --только-предпроверка — только с веткой")
     if [bool(args.target), args.tidy, args.duty, bool(args.deliver)].count(True) != 1:
@@ -239,7 +259,7 @@ def main(argv: list[str]) -> int:
             print("merge-queue: дежурный уже идёт — второй не нужен")
             return 0
         # Свой журнал: run.* дежурного не мешаются в итоги, которые считают commit-friction и отчёт.
-        return events.run(SRC, lambda: serve_orphans(ctx), journal="merge-queue-duty",
+        return events.run(SRC, lambda: serve_orphans(ctx, duty), journal="merge-queue-duty",
                           name="merge-queue-duty", heartbeat="merge-queue")
     if args.deliver:
         refusal = deliver_new_keys(ctx, *args.deliver, Report("-", tidy=True))
@@ -253,6 +273,9 @@ def main(argv: list[str]) -> int:
             run_tidy(ctx, report)
         elif args.presubmit_only:
             check_only(ctx, args.target, report)
+        elif args.ready:
+            mark_ready(ctx, args.target, args.after, args.first)
+            return 0
         else:
             result = submit(ctx, args.target, report, args.first, args.skip_presubmit)
     except Stop as stop:

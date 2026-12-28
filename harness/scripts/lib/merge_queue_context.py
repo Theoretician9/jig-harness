@@ -100,6 +100,8 @@ class Context:
         self.master_memory_ttl = float(values.get("MERGE_QUEUE_MASTER_MEMORY_TTL_H") or 6) * HOUR_SECONDS
         # Минут идущей пачки без итога до тревоги дежурного; "0" — тревога выключена.
         self.stall_minutes = float(values.get("MERGE_QUEUE_STALL_MIN") or 60)
+        # Минут без слияния при отказах и ждущих заявках до тревоги о простое; "0" — выключена.
+        self.drought_minutes = float(values.get("MERGE_QUEUE_DROUGHT_MIN") or 40)
         # Секунд, сколько дежурный ждёт итог alert-task.py; дальше зов доходит сам, без него.
         self.alert_wait = float(values.get("MERGE_QUEUE_ALERT_WAIT_SEC") or 120)
         self.wait_seconds = (float(values.get("MERGE_QUEUE_WAIT_MIN") or 30)

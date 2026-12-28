@@ -128,11 +128,14 @@ def reject_green(entry: Entry, stop: Stop) -> int:
 
 
 def refuse_green(ctx: Context, entry: Entry, stop: Stop, info: dict) -> None:
-    """Зелёная не слита: итог с причиной. Чужой коммит в основном дереве — не её вина: заявка лежит."""
+    """Зелёная не слита: итог с причиной. Чужой коммит или чужие правки в основном дереве — не её вина:
+    заявка лежит. Правки возвращают её сами, когда уйдут (return_unblocked), пока не исчерпан предел."""
     code = reject_green(entry, stop)
     if isinstance(stop, IndexBusy):
         alarm_index_lock(ctx, stop.message)
         send_back(ctx, entry, info, "замок-индекса")
+    elif code == 4 and int(entry.request.get(RETURN_COUNTERS[BLOCKED]) or 0) < ctx.return_limit:
+        send_back(ctx, entry, info, BLOCKED)
     else:
         finish(ctx, entry, code, info)
 

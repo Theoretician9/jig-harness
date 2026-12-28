@@ -4561,10 +4561,10 @@ def case_p25_two_live_submits(tmp: Path) -> None:
 
 
 def case_p26_orphan_kills_merger(tmp: Path) -> None:
-    """Заявка, на которой слиятель умер дважды, получает итог 6 и не роняет каждого следующего
-    (ревью-2 Б2): иначе очередь встаёт целиком."""
-    # Поломка: без счётчика «сирота» третий слиятель берёт заявку снова — итога 6 нет.
-    print("П26) слиятель дважды убит на заявке — итог 6, очередь идёт")
+    """Заявка, на которой слиятель умер дважды, судится одна: роняет его она — соседи целы, убит он
+    не ею — ветка слита без новой подачи."""
+    # Поломка: без счётчика «сирота» заявка идёт с соседями одной пачкой — ворота один раз.
+    print("П26) слиятель дважды убит на заявке — судится одна, очередь идёт")
     s = Stand(tmp / "П26")
     trees = {x: s.tree(x) for x in ("p26x", "p26z", "p26w")}
     for x, rel in (("p26x", "a.txt"), ("p26z", "b.txt"), ("p26w", "c.txt")):
@@ -4582,18 +4582,18 @@ def case_p26_orphan_kills_merger(tmp: Path) -> None:
     check("П26: слиятель дважды встал после забора и убит", 2, kills)
     code_w, _, _ = collect(spawn(s, trees["p26w"][0], "--json"))
     found = results_by_branch(s)
-    check("П26: X — итог 6 без ворот, причина «слиятель умер»", (6, "слиятель умер"),
-          ((found.get(trees["p26x"][0]) or {}).get("код"),
-           (found.get(trees["p26x"][0]) or {}).get("причина")))
+    x = found.get(trees["p26x"][0]) or {}
+    check("П26: X — слита пачкой из одной себя", (0, [trees["p26x"][0]]),
+          (x.get("код"), (x.get("пачка") or {}).get("ветки")))
     check("П26: Z — итог 0, W — код 0", (0, 0), ((found.get(trees["p26z"][0]) or {}).get("код"), code_w))
-    check("П26: ворота один раз (пачка Z, W)", 1, len(s.gate_blocks()))
-    check("П26: правки X нет в master", "a0\n", s.read("a.txt"))
+    check("П26: ворота дважды (X, затем пачка Z, W)", 2, len(s.gate_blocks()))
+    check("П26: правка X в master", "a.txt-p26x\n", s.read("a.txt"))
 
 
 def case_p26b_orphan_by_reboot(tmp: Path) -> None:
     """Слиятель, умерший до последней загрузки системы, убит перезагрузкой, а не заявкой:
     «сирота» не растёт, заявка — назад в заявки/ (17.12: две ветки получили 6 за перезагрузку)."""
-    # Поломка: без сравнения с загрузкой вторая смерть даёт итог 6 и в случае «до загрузки».
+    # Поломка: без сравнения с загрузкой последняя смерть даёт итог 6 и в случае «до загрузки».
     print("П26б) сирота перезагрузки не копит счётчик, сирота после загрузки — итог 6")
     import io
     from types import SimpleNamespace
@@ -4611,14 +4611,14 @@ def case_p26b_orphan_by_reboot(tmp: Path) -> None:
         now = time.time()
         os.environ["MQ_BOOT_TIME"] = str(now - boot_ago)
         mq.write_json_atomic(queue / "взяты" / "1-1.json",
-                             {"ветка": "b", "дерево": str(tmp), "сирота": 1, "слиятель": 5})
+                             {"ветка": "b", "дерево": str(tmp), "сирота": 2, "слиятель": 5})
         os.utime(queue / "взяты" / "1-1.json", (now - taken_ago, now - taken_ago))
         finished.clear()
         mq.resolve_orphans(ctx)
         back = queue / "заявки" / "1-1.json"
         result = (back.is_file(), json.loads(back.read_text()).get("сирота") if back.is_file() else None,
                   list(finished))
-        expected = (True, 1, []) if label == "до-загрузки" else (False, None, [6])
+        expected = (True, 2, []) if label == "до-загрузки" else (False, None, [6])
         check(f"П26б: {label} — (в заявки/, сирота, итоги)", expected, result)
     os.environ.pop("MQ_BOOT_TIME") if saved is None else os.environ.update(MQ_BOOT_TIME=saved)
 

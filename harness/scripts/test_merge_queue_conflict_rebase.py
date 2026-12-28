@@ -13,10 +13,12 @@
   * т5 обе стороны правят одну строку реестра — число записей не сходится, отказ и тревога;
   * т5б обе стороны заменили один элемент списка — то же;
   * т6 реестр вне списка — не трогается, тревога;
-  * т7 rb-ветка уже есть — не затирается, тревога.
+  * т7 rb-ветка уже есть — не затирается, тревога;
+  * т8 master унёс карточку в архив, ветка правит соседнюю — перенос сводит карту по карточкам;
+  * т9 ветка правит саму унесённую карточку — отказ и тревога.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ).
-Прогон: python3 scripts/test_merge_queue_conflict_rebase.py
+Прогон: python3 scripts/test_merge_queue_conflict_rebase.py [--случай <часть имени>]
 """
 from __future__ import annotations
 
@@ -174,15 +176,54 @@ def case_rb_exists(tmp: Path) -> None:
     mq.check("т7: тревога одна", 1, len(alarms(s)))
 
 
+def archived_stand(tmp: Path, name: str, edited: str) -> tuple:
+    """master уносит t2 из карты в архив, ветка переводит карточку edited в test. → (стенд, ветка)."""
+    s = mq.Stand(tmp / name)
+    mq.commit_files(s.proj, {REGISTRY: mq.MAP_TEXT, mq.ARCHIVE: mq.ARCHIVE_TEXT}, "карта и архив")
+    branch, wt = s.tree(name)
+    old, gone = f"- id: {edited}\n    status: plan", "  - id: t2\n    status: plan\n"
+    assert old in mq.MAP_TEXT and gone in mq.MAP_TEXT
+    s.change(wt, REGISTRY, mq.MAP_TEXT.replace(old, old.replace("plan", "test")), "ветка правит карточку")
+    mq.commit_files(s.proj, {REGISTRY: mq.MAP_TEXT.replace(gone, ""),
+                             mq.ARCHIVE: mq.ARCHIVE_TEXT + gone.replace("plan", "done")}, "перенос в архив")
+    return s, branch
+
+
+def case_neighbour_archived(tmp: Path) -> None:
+    # Поломка: карта сводится строками — удаление рядом с правкой читается спором, ветка брошена.
+    print("т8) сосед унесён в архив, ветка правит свою карточку — перенос")
+    s, branch = archived_stand(tmp, "t8", "t1")
+    _, data, _ = s.queue(branch, "--json")
+    target = "rb-" + branch.removeprefix("worktree-agent-")
+    mq.check("т8: итог называет перенос, тревог нет", (target, []), (data.get("перенесено"), alarms(s)))
+    text = mq.git(s.proj, "show", f"{target}:{REGISTRY}")
+    cards = {row["id"]: row["status"] for line in yaml.safe_load(text)["lines"] for row in line["tasks"]}
+    mq.check("т8: правка ветки на месте, унесённой в карте нет", ("test", False), (cards.get("t1"), "t2" in cards))
+
+
+def case_archived_card_edited(tmp: Path) -> None:
+    # Поломка: правка унесённой карточки берётся молча — карточка и в карте, и в архиве.
+    print("т9) ветка правит унесённую карточку — отказ")
+    s, branch = archived_stand(tmp, "t9", "t2")
+    code, _, _ = s.queue(branch, "--json")
+    mq.check("т9: код 1, rb-веток нет, тревога одна", (1, [], 1), (code, rb_branches(s), len(alarms(s))))
+
+
 CASES = (case_added_registry_moved, case_plain_conflict_alarm, case_rb_branch_not_repeated,
-         case_switch_off, case_changed_same_line, case_changed_both_list_item, case_unlisted_registry, case_rb_exists)
+         case_switch_off, case_changed_same_line, case_changed_both_list_item, case_unlisted_registry, case_rb_exists,
+         case_neighbour_archived, case_archived_card_edited)
 
 
 def main() -> int:
+    only = sys.argv[2] if sys.argv[1:2] == ["--случай"] and len(sys.argv) == 3 else ""
+    cases = [case for case in CASES if only in case.__name__]
+    if not cases:
+        print(f"--случай {only}: ни одного случая — провал")
+        return 1
     if not mq.QUEUE.exists():
         print(f"нет {mq.QUEUE}: случаи идут, механизма нет — красные")
     with tempfile.TemporaryDirectory() as raw:
-        for case in CASES:
+        for case in cases:
             try:
                 case(Path(raw))
             except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
@@ -190,7 +231,7 @@ def main() -> int:
                 mq.failed += 1
                 print(f"  ПЛОХО {case.__name__}: исключение {type(exc).__name__}: {exc}")
     print(f"SELFTEST: {'зелёный' if not mq.failed else 'КРАСНЫЙ'} ({mq.checked} проверок, "
-          f"{len(CASES)} случаев, неудач {mq.failed})")
+          f"{len(cases)} случаев, неудач {mq.failed})")
     return 1 if mq.failed else 0
 
 

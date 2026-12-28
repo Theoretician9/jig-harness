@@ -332,6 +332,7 @@ done
 проверка "слияние реестров по записям" python3 scripts/test_record_merge.py
 проверка "очередь везёт соседей по реестру одной пачкой" python3 scripts/test_merge_queue_shared_registries.py
 проверка "предпроверка подачи очереди слияния" python3 scripts/test_merge_queue_presubmit.py
+проверка "очередь сама подаёт, возвращает и говорит о простое" python3 scripts/test_merge_queue_ready.py
 проверка "сторож брошенных веток очереди" python3 scripts/test_merge_queue_abandoned.py
 проверка "первый коммит установщика не мимо карты" bash scripts/test_devmap_selfheal_installer_commit.sh
 проверка "id сессии демона без uuidgen" bash scripts/test_claude_demon_session_id.sh

@@ -96,18 +96,25 @@ def submit(ctx: Context, target: str, report: Report, first: bool = False,
     found = find_request(ctx, tree["branch"])
     if not found or (ctx.queue_dir / HELD / found[0]).exists():
         presubmit(ctx, tree["branch"], report, skip_presubmit)
+    name, request = place_request(ctx, tree, first)
+    return await_result(ctx, name, requested_at(request))
+
+
+def place_request(ctx: Context, tree: dict, first: bool) -> tuple[str, dict]:
+    """Заявка ветки: лежащая в держатся/ возвращается, ждущая остаётся одна, иначе пишется новая."""
+    found = find_request(ctx, tree["branch"])
     if found:
         name, request = found
         if (ctx.queue_dir / HELD / name).exists():
             requeue_held(ctx, name, request)
-    else:
-        name = f"{time.time_ns()}-{os.getpid()}.json"
-        request = {"ветка": tree["branch"], "дерево": str(tree["path"] or ""), "pid": os.getpid(),
-                   "подано": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                   "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
-                   "первой": first}
-        write_json_atomic(ctx.queue_dir / "заявки" / name, request)
-    return await_result(ctx, name, requested_at(request))
+        return name, request
+    name = f"{time.time_ns()}-{os.getpid()}.json"
+    request = {"ветка": tree["branch"], "дерево": str(tree["path"] or ""), "pid": os.getpid(),
+               "подано": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+               "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
+               "первой": first}
+    write_json_atomic(ctx.queue_dir / "заявки" / name, request)
+    return name, request
 
 
 def check_only(ctx: Context, target: str, report: Report) -> None:
@@ -153,26 +160,31 @@ def take_duty(ctx: Context):
     return handle
 
 
-def serve_orphans(ctx: Context) -> int:
+def serve_orphans(ctx: Context, duty) -> int:
     """Дежурный cron: подача — дитя сессии, и с её концом заявки лежат до чужой подачи.
     Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
     # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
     watch_pack_stall(ctx)
+    watch_drought(ctx)
     watch_master_red(ctx)
     rejected = rejected_branches(ctx)
     if rejected is not None:
         settle_rebase_alarms(ctx, rejected)
         watch_abandoned(ctx, rejected)
     watch_index_lock(ctx)
+    submit_ready(ctx)
     watch_queue_alarms(ctx)
     if release_waits(ctx):
         return 0
     handle = try_lock(ctx)
     if handle is None:
         return 0
+    # Дальше дежурный — слиятель на часы, и второго не пустит замок очереди. Свой замок отпускаем:
+    # иначе всё это время некому подавать отмеченные ветки и видеть простой.
+    duty.close()
     try:
         catch_up_package(ctx)
-        if any(list_names(ctx.queue_dir / sub) for sub in ("заявки", "взяты")):
+        if any(list_names(ctx.queue_dir / sub) for sub in ("заявки", "взяты")) or blocked_requests(ctx):
             beat(ctx)
             resolve_orphans(ctx)
             drop_expired(ctx)

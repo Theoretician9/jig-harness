@@ -283,14 +283,15 @@ def send_back(ctx: Context, entry: Entry, info: dict, reason: str) -> dict:
                        уступок_пачки=(int(entry.request.get("уступок_пачки") or 0) if same else 0) + 1)
     target = "заявки"
     held_for = "падение" if request.get("падений", 0) >= ctx.return_limit else \
-        reason if reason == "замок-индекса" else ""
+        reason if reason in HELD_AT_ONCE else ""
     if held_for:
         # Падение вне шагов ветки на каждом круге — кольцо, а занятый индекс уже переждали: в заявках
-        # она снова гоняла бы ворота. Возвращает такую только новая подача или руки по карточке.
+        # она снова гоняла бы ворота. Возвращает такую новая подача или руки по карточке, а
+        # отпавшую из-за правок основного — return_unblocked, когда они ушли.
         # Метки красной master старой пачки сняты: по ним подача этой же заявки держалась бы без
         # ворот, а лежит она не за них.
         request.update({"причина": held_for, "держится_с": request.get("держится_с") or now_iso(),
-                        "сирота": 0})
+                        "сирота": 0, "мешают": entry.report.fields.get("мешают") or []})
         request.pop("красны_на_master", None)
         request.pop("sha_ветки", None)
         target = HELD
@@ -307,7 +308,7 @@ def send_back(ctx: Context, entry: Entry, info: dict, reason: str) -> dict:
         # Итог нужен подаче, которую слиятель не обслуживал: без него она видит «держатся»,
         # берёт свободный замок и кружит до срока держания. Файл держания остаётся.
         entry.report.fields["причина"] = held_for
-        finish(ctx, entry, 6, info)
+        finish(ctx, entry, HELD_AT_ONCE.get(held_for, 6), info)
     return request
 
 
@@ -354,7 +355,7 @@ def boot_time() -> float:
 def resolve_orphans(ctx: Context) -> None:
     """Всё во взяты/ при взятии замка — сироты убитого слиятеля, pid не проверяем (он
     переиспользуется). Итог есть — снять; нет — назад в очередь со счётчиком «сирота»;
-    дважды — заявка роняет слиятеля, ей итог 6. Файл во взяты/ последний раз писан до
+    дважды — заявка судится одна, умер и на одной — ей итог 6. Файл во взяты/ последний раз писан до
     загрузки системы — слиятеля убила перезагрузка, не заявка: счётчик не растёт."""
     booted = boot_time()
     for name in list_names(ctx.queue_dir / "взяты"):
@@ -365,15 +366,16 @@ def resolve_orphans(ctx: Context) -> None:
         request = read_request(ctx, "взяты", name)
         if request is None:
             continue
-        request.update(сирота=int(request.get("сирота") or 0) + (0 if by_reboot else 1), слиятель=None)
+        deaths = int(request.get("сирота") or 0) + (0 if by_reboot else 1)
+        request.update(сирота=deaths, слиятель=None, одна=bool(request.get("одна")) or deaths >= ORPHAN_LIMIT)
         write_json_atomic(ctx.queue_dir / "взяты" / name, request)
-        if request["сирота"] < ORPHAN_LIMIT:
+        if deaths <= ORPHAN_LIMIT:
             os.rename(ctx.queue_dir / "взяты" / name, ctx.queue_dir / "заявки" / name)
             continue
         entry = Entry(ctx, name, request)
         entry.report.fields["причина"] = "слиятель умер"
         with capture(entry.out):
-            say("слиятель дважды умер на этой заявке")
+            say(f"слиятель умер на этой заявке {deaths} раз")
         finish(ctx, entry, 6, lone_info(entry))
 
 
@@ -386,6 +388,7 @@ def prepare_pack(ctx: Context) -> None:
     sweep_before_pack(ctx)
     report_rollbacks(ctx)
     catch_up_package(ctx)
+    return_unblocked(ctx)
 
 
 def reject_own(ctx: Context, own: str, stop: Stop) -> None:

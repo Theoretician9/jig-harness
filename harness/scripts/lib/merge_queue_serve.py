@@ -117,9 +117,10 @@ def watch_abandoned(ctx: Context, rejected: list[dict]) -> None:
     abandoned.watch(ctx.queue_dir, found, lambda argv: call_alert(ctx, argv), emit, rejected)
 
 
-def requeue_held(ctx: Context, name: str, request: dict) -> None:
-    """Лежащая по падению — назад в заявки/ под прежним именем (встанет в голову) по подаче
-    ветки. Старый итог снимается: иначе ждущий новой подачи прочёл бы его."""
+def requeue_held(ctx: Context, name: str, request: dict, by_queue: bool = False) -> None:
+    """Лежащая — назад в заявки/ под прежним именем (встанет в голову) по подаче ветки или самой
+    очередью (by_queue: счёт возвратов помехой идёт дальше). Старый итог снимается: иначе ждущий
+    новой подачи прочёл бы его."""
     # Подача помощника идёт без замка, слиятель — под замком: заявку забирает тот, чей rename
     # успел. Проигравший видит FileNotFoundError и ждёт итог, как при обычной подаче. Временное
     # имя `.tmp-` скрыто от list_names, а файл в держатся/ под прежним именем не пишется.
@@ -133,6 +134,8 @@ def requeue_held(ctx: Context, name: str, request: dict) -> None:
         request.pop("красны_на_master", None)
         request.pop("sha_ветки", None)
     request["падений"] = 0
+    if not by_queue:
+        request.pop(RETURN_COUNTERS[BLOCKED], None)
     request["подано"] = now_iso()
     write_json_atomic(claim, request)
     (ctx.queue_dir / "заявки").mkdir(parents=True, exist_ok=True)

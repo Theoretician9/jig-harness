@@ -18733,7 +18733,7 @@
     - 'П12: хвост осуждён вместе с виновной'
     - 'П14б: ворота_с всех прогонов — в одну строку'
     - 'П18: сирота с итогом прогнана снова, итог перезаписан'
-    - 'П26: заявка, роняющая слиятеля, берётся снова'
+    - 'П26: заявка, роняющая слиятеля, идёт одной пачкой с соседями'
     - 'П13: сироты во взяты/ не разбираются'
     - 'П11: возврат не считает попыток'
     - 'П11: строка возврата несёт число ожидания'
@@ -20584,6 +20584,35 @@
     мутация_случай:
     - 'т12: base = HEAD ветки, а не master'
     - 'т12: base в строке журнала есть'
+  # Очередь сама подаёт отмеченную ветку: сдвиг вершины, зависимость, одна тревога, замок дежурного.
+  scripts/test_merge_queue_ready.py:
+    механизм: [scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_ready.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
+    доказательство: python3 scripts/test_merge_queue_ready.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if tip != mark\["sha"\]:$@    if False:@'
+    - 's@mark.get("после") and not landed(ctx, mark\["после"\], last)@False@'
+    - 's@^    if mark.get("причина") == reason:$@    if False:@'
+    - 's@^    duty.close()$@    pass@'
+    - 's@^    return_unblocked(ctx)$@    pass@'
+    - 's@^        if paths and git_out(ctx.project, "status", "--porcelain", "--", \*paths):$@        if False:@'
+    - 's@^    elif code == 4 and int(.*$@    elif code == 4:@'
+    - 's@^        if deaths <= ORPHAN_LIMIT:$@        if deaths < ORPHAN_LIMIT:@'
+    - 's@^        elif outcome in RESULTS.values() and pack != merged_pack:$@        elif outcome in RESULTS.values():@'
+    - 's@ and len(packs) < DROUGHT_PACKS:$@:@'
+    - 's@^    if minutes <= ctx.drought_minutes and @    if @'
+    мутация_случай:
+    - 'г3: не подана'
+    - 'г2: зависимость не слита — ветка не подана, отметка цела'
+    - 'г3: сказано один раз, ветка названа'
+    - 'п4: второй ход подал отмеченную, пока первый сливает'
+    - 'в1: помеха ушла — слита сама'
+    - 'в1: помеха стоит — ворота зря не идут, чужая правка цела'
+    - 'в2: предел исчерпан — итог 4, ветка нигде не лежит'
+    - 'в3: вторая смерть — не отказ: слиты обе'
+    - 'п3: отказ соседа по слившейся пачке — вести нет'
+    - 'п2: третья — весть'
+    - 'п1: тревога и одна весть'
   # Очередь сама переносит ветку, отказанную конфликтом, в rb-ветку.
   scripts/test_merge_queue_conflict_rebase.py:
     механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_rebase.py]
@@ -20629,6 +20658,15 @@
     - 's@^        elif base.get(name) != before.get(name):$@        elif False:@'
     - 's@^    raced = duplicate_ids(path, merged)$@    raced = set()@'
     - 's@f"{section}/{found.group(2)}"@found.group(2)@'
+    - 's@^    return None if key_repeats(.*$@    return text@'
+    - 's@^        opens = found and len(found.group(1)) == section.depth$@        opens = found@'
+    - 's@^    lost = {name for name in mine | other$@    lost = {name for name in ()@'
+    - 's@^    return sorted(lost | misplaced | {name for name in got if .*$@    return sorted(lost | misplaced)@'
+    - 's@^        items.append(Item((\*kind, seen\[kind\]), text))$@        items.append(Item((*kind, 0 if name else seen[kind]), text))@'
+    - 's@^    return sorted(lost | misplaced | @    return sorted(lost | @'
+    - 's@^    if placed != Counter(.*$@    if False:@'
+    - 's@ and not key\[2\] and (\*key\[:2\], 1) not in keys@@'
+    - 's@ and shut\[1\] != shut\[2\]:$@ and False:@'
     мутация_случай:
     - 'у2: строка блока | — отказ с именем записи'
     - 'у3: одно имя, разный текст — отказ'
@@ -20638,6 +20676,15 @@
     - 'у7: ту же запись правил сам master — не спор'
     - 'у7: запись повторена'
     - 'у9: перенос в пробы против соседа (сосед — наша сторона)'
+    - 'у10: одно новое поле в разных местах карточки — отказ'
+    - 'у10: вложенный id — часть карточки, а не своя запись'
+    - 'у11: пропала из обоих'
+    - 'у11: и в карте, и в архиве'
+    - 'у10: повтор id в базе — оба текста целы'
+    - 'у12: новое направление — карточка под чужим направлением названа'
+    - 'у12: новое направление против карточки в конец списка — отказ'
+    - 'у12: повтор id вставлен выше правленой карточки — отказ, а не правка чужого текста'
+    - 'у11: закрыла наша'
   # Дверь пайплайна одного коммита — его карточкам, а не всей пачке.
   scripts/test_pipeline_queue_parity.py#door-cards:
     механизм: scripts/lib/merge_queue_gates.py
@@ -20663,7 +20710,7 @@
     - 's@rebase_onto(where, top, ctx.pack_registries)@rebase_onto(where, top, UNION_REGISTRIES)@'
     - 's@values.get("MERGE_QUEUE_PACK_REGISTRIES") != "0"@True@'
     - 's@ + spent - _local.inner$@ + 2 * spent@'
-    - 's@(merge_registry if path in PACK_REGISTRIES else union_registry)@(union_registry)@'
+    - 's@(merge_registry if path in PACK_REGISTRIES else merge_cards)@(union_registry)@'
     мутация_случай:
     - 'с1: все три в одной пачке'
     - 'с2: вторая забрана с первой и ушла следующей пачкой: причина «сосед»'
@@ -21074,7 +21121,7 @@
     - 's@"падение" if request.get("падений", 0) >= ctx.return_limit else@"падение" if False else@'
     - 's@        if any(r\["падений"\] >= ctx.return_limit for r in sent):@        if False:@'
     - 's@f"merge-queue:crash:{type(exc).__name__}:{where}"@f"merge-queue:crash:{len(sent)}"@'
-    - 's@^        finish(ctx, entry, 6, info)$@        pass@'
+    - 's@^        finish(ctx, entry, HELD_AT_ONCE.get(held_for, 6), info)$@        pass@'
     - 's@^    request\["падений"\] = 0$@    pass@'
     мутация_случай:
     - '2-п: заявка в держатся/ с причиной «падение», падений 3'

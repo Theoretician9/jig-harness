@@ -5,22 +5,34 @@
 Здесь файл режется на записи и «прокладки» (всё между записями: шапка, заголовки разделов,
 комментарии), записи сливаются по id: добавленная одной стороной берётся, правленая одной
 стороной берётся, одинаковая с двух сторон — одна. Один id, по-разному тронутый обеими
-сторонами, — Conflict без автовыбора.
+сторонами, — Conflict без автовыбора. Карта задач и её архив — тем же порядком, запись там —
+карточка целиком; унесённая в архив против правленой — Conflict. Разные поля одной карточки сводятся:
+суточная приёмка ставит отметки на те же карточки, что правят ветки.
 """
 from __future__ import annotations
 
 import re
+import subprocess
+import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import NamedTuple
 
 import yaml
 
 MUTATIONS = "harness/config/probe-mutations.yaml"
 MECHANISMS = "harness/config/mechanisms.yaml"
+CARDS = "dev-map.yaml"
+CARD_ARCHIVE = "docs/dev-map-archive.yaml"
+CARD_FILES = (CARDS, CARD_ARCHIVE)
 MUTATION_SECTIONS = ("пробы", "без_мутаций")
 
 MECHANISM_LINE = re.compile(r"^(\s*)- файл:\s*(.+?)\s*$")
 PROBE_KEY = re.compile(r"""^  (["']?)([^\s#"'][^:]*?)\1:(?:\s|$)""")
+ID_LINE = re.compile(r"""^( *)- *\{? *id: *["']?([^\s,}"']+)""")
+# Отступ карточек: первая строка списка под первым непустым `tasks:`.
+FIRST_CARD = re.compile(r"^ *tasks:[ \t]*(?:#.*)?\n(?:[ \t]*(?:#.*)?\n)*( *)- ", re.M)
+STATUS = re.compile(r"""\bstatus: *["']?([^\s,}"']+)""")
 SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 SECTION_LINE = re.compile(r"^([^\s#-][^:]*):")
 
@@ -34,7 +46,7 @@ class Conflict(Exception):
 
 
 class Item(NamedTuple):
-    key: tuple          # ("запись", id) или ("прокладка", текст, №повтора)
+    key: tuple          # ("запись", id, №повтора) или ("прокладка", текст, №повтора)
     text: str
 
     @property
@@ -64,9 +76,38 @@ def is_trivia(line: str) -> bool:
     return not line.strip() or line.lstrip().startswith("#")
 
 
-def record_start(path: str, line: str, section: str | None) -> tuple[int, str] | None:
-    """(отступ, id) если строка открывает запись реестра path. Id мутаций несёт раздел: перенос пробы
-    из без_мутаций в пробы — удаление одной записи и добавление другой, а не правка на старом месте."""
+class Direction(NamedTuple):
+    """Раздел карты: направление, в чьём списке карточек идёт разбор."""
+    depth: int          # отступ карточек файла
+    name: str | None    # None — вне lines: там `- id:` не карточки, а вехи и слои
+
+
+def first_section(path: str, text: str):
+    if path not in CARD_FILES:
+        return None
+    found = FIRST_CARD.search(text)
+    return Direction(len(found.group(1)) if found else 0, None)
+
+
+def next_section(path: str, line: str, section):
+    """Раздел после строки, которая не открыла запись."""
+    top = SECTION_LINE.match(line)
+    if path in CARD_FILES:
+        if top:
+            return section._replace(name="" if top.group(1) == "lines" else None)
+        found = ID_LINE.match(line) if section.name is not None else None
+        return section._replace(name=found.group(2)) if found else section
+    return top.group(1).strip() if path == MUTATIONS and top else section
+
+
+def record_start(path: str, line: str, section) -> tuple[int, str] | None:
+    """(отступ, id) если строка открывает запись реестра path. Id мутаций и карточек несёт раздел: перенос
+    пробы из без_мутаций в пробы, карточки в другое направление — удаление одной записи и добавление
+    другой, а не правка на старом месте."""
+    if path in CARD_FILES:
+        found = ID_LINE.match(line) if section.name else None
+        opens = found and len(found.group(1)) == section.depth
+        return (section.depth, f"{section.name}/{found.group(2)}") if opens else None
     if path == MUTATIONS:
         found = PROBE_KEY.match(line) if section in MUTATION_SECTIONS else None
         return (2, f"{section}/{found.group(2)}") if found else None
@@ -83,14 +124,13 @@ def split_records(path: str, text: str) -> list[Item]:
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
     spans: list[tuple[str | None, list[str]]] = []
-    section = None
+    section = first_section(path, text)
     i = 0
     while i < len(lines):
         start = record_start(path, lines[i], section)
         if start is None:
-            if path == MUTATIONS and (found := SECTION_LINE.match(lines[i])):
-                section = found.group(1).strip()
-            spans.append((None, [lines[i]]))
+            opened, section = section, next_section(path, lines[i], section)
+            spans.append((None if section == opened else "", [lines[i]]))
             i += 1
             continue
         depth, name = start
@@ -108,29 +148,30 @@ def split_records(path: str, text: str) -> list[Item]:
         if tail < len(body):
             spans.append((None, body[tail:]))
         i = j
-    return number_fillers(merge_adjacent_fillers(spans))
+    return number_repeats(merge_adjacent_fillers(spans))
 
 
 def merge_adjacent_fillers(spans: list) -> list:
+    """Имя прокладки — None, у заголовка раздела — "": он начинает свою прокладку, иначе удаление последней
+    записи раздела склеило бы его с соседней, и добавленное следом ушло бы под чужой раздел."""
     out: list = []
     for name, chunk in spans:
-        if out and name is None and out[-1][0] is None:
-            out[-1] = (None, out[-1][1] + chunk)
+        if out and name is None and not out[-1][0]:
+            out[-1] = ("", out[-1][1] + chunk)
         else:
             out.append((name, list(chunk)))
     return out
 
 
-def number_fillers(spans: list) -> list[Item]:
+def number_repeats(spans: list) -> list[Item]:
+    """Повтор несёт номер: в архиве карты один id бывает дважды, и без номера второй текст затёр бы первый."""
     seen: Counter = Counter()
     items = []
     for name, chunk in spans:
         text = "".join(chunk)
-        if name is not None:
-            items.append(Item(("запись", name), text))
-            continue
-        items.append(Item(("прокладка", text, seen[text]), text))
-        seen[text] += 1
+        kind = ("прокладка", text) if not name else ("запись", name)
+        items.append(Item((*kind, seen[kind]), text))
+        seen[kind] += 1
     return items
 
 
@@ -145,6 +186,8 @@ def count_records(path: str, doc) -> int:
     """Записи глазами yaml, независимо от разбора текста: сверка счёта."""
     if path == MECHANISMS:
         return sum(1 for row in (doc or {}).get("механизмы") or [] if isinstance(row, dict) and "файл" in row)
+    if path in CARD_FILES:
+        return sum(len(line.get("tasks") or []) for line in (doc or {}).get("lines") or [])
     return sum(len((doc or {}).get(section) or {}) for section in MUTATION_SECTIONS)
 
 
@@ -160,11 +203,35 @@ def anchored_additions(items: list[Item], base_keys: set) -> dict:
     return out
 
 
-def classify(base: dict, ours: dict, theirs: dict) -> tuple[dict, set]:
-    """→ ({ключ: текст оставшейся записи}, id в Conflict). Ключи только записей и прокладок."""
+def join_card(base: str, ours: str, theirs: str) -> str | None:
+    """Карточка, в которой стороны правили разные строки; None — правки спорят или поле вышло дважды."""
+    with tempfile.TemporaryDirectory() as raw:
+        files = [Path(raw) / name for name in ("ours", "base", "theirs")]
+        for file, text in zip(files, (ours, base, theirs)):
+            file.write_bytes(text.encode("utf-8", "surrogateescape"))
+        done = subprocess.run(["git", "merge-file", "-p", *map(str, files)], capture_output=True)
+    if done.returncode:
+        return None
+    text = done.stdout.decode("utf-8", "surrogateescape")
+    return None if key_repeats(yaml.compose(text, Loader=SAFE_LOADER)) else text
+
+
+def key_repeats(node) -> bool:
+    """Ключ дважды в одном словаре на любой глубине: yaml молча оставил бы последний."""
+    if isinstance(node, yaml.MappingNode):
+        names = [key.value for key, _ in node.value]
+        return len(names) != len(set(names)) or any(key_repeats(value) for _, value in node.value)
+    return isinstance(node, yaml.SequenceNode) and any(map(key_repeats, node.value))
+
+
+def classify(base: dict, ours: dict, theirs: dict, join=None) -> tuple[dict, set]:
+    """→ ({ключ: текст оставшейся записи}, id в Conflict). Ключи только записей и прокладок.
+    join сводит запись, которую правили обе стороны; без него такая запись — Conflict. Повтор id не сводится:
+    вставка сдвигает номера, и под одним ключом у сторон лежат разные тексты."""
     resolved: dict = {}
     clashes: set = set()
-    for key in {*base, *ours, *theirs}:
+    keys = {*base, *ours, *theirs}
+    for key in keys:
         b, o, t = base.get(key), ours.get(key), theirs.get(key)
         if b is None:
             sides = {text for text in (o, t) if text is not None}
@@ -179,6 +246,8 @@ def classify(base: dict, ours: dict, theirs: dict) -> tuple[dict, set]:
             kept = t if o == b else o          # трогала одна сторона
             if kept is not None:
                 resolved[key] = kept
+        elif join and None not in (o, t) and not key[2] and (*key[:2], 1) not in keys and (joined := join(b, o, t)) is not None:
+            resolved[key] = joined
         else:
             clashes.add(key)                   # обе тронули по-разному, в том числе удаление против правки
     return resolved, clashes
@@ -231,23 +300,62 @@ def duplicate_ids(path: str, text: str) -> set:
     return {name for name, n in names.items() if n > 1}
 
 
+def card_ids(path: str, text: str) -> Counter:
+    """{id карточки: сколько раз}, без направления."""
+    return Counter(item.key[1].split("/", 1)[1] for item in split_records(path, text) if item.record)
+
+
+def cards_adrift(base: dict, ours: dict, theirs: dict, merged: dict) -> list[str]:
+    """Карточки, которые итог потерял, размножил или поставил под направление, где их не держала ни одна
+    сторона, — по карте и архиву вместе; стороны — {путь: текст}. Каждый файл порознь может сойтись."""
+    was, mine, other, got = (sum((card_ids(path, text) for path, text in side.items()), Counter())
+                             for side in (base, ours, theirs, merged))
+    lost = {name for name in mine | other
+            if not got[name] and (name not in was or (mine[name] and other[name]))}
+    known, placed = ({(path, item.key[1]) for side in sides for path, text in side.items()
+                      for item in split_records(path, text) if item.record} for sides in ((ours, theirs), (merged,)))
+    misplaced = {name.split("/", 1)[1] for _, name in placed - known}
+    return sorted(lost | misplaced | {name for name in got if got[name] > max(mine[name], other[name])})
+
+
+def closed_over_edit(base: dict, ours: dict, theirs: dict, closed: tuple) -> list[str]:
+    """Карточки, которые одна сторона закрыла, а другая правила: вердикт вынесен о прежнем тексте."""
+    found = set()
+    for path in CARD_FILES:
+        was, mine, other = ({item.key: item.text for item in split_records(path, side[path]) if item.record}
+                            for side in (base, ours, theirs))
+        for key in was.keys() & mine.keys() & other.keys():
+            texts = was[key], mine[key], other[key]
+            shut = [bool(status and status.group(1) in closed) for status in map(STATUS.search, texts)]
+            if len(set(texts)) == 3 and not shut[0] and shut[1] != shut[2]:
+                found.add(key[1].split("/", 1)[1])
+    return sorted(found)
+
+
 def merge(path: str, base: str, ours: str, theirs: str) -> str:
     """Слитый текст файла данных path; Conflict — записи, которые решает человек."""
     docs = [load_checked(path, label, text) for label, text in (("база", base), ("наша", ours), ("чужая", theirs))]
     parts = [split_records(path, text) for text in (base, ours, theirs)]
+    if path in CARD_FILES and any(sum(item.record for item in items) != count_records(path, doc)
+                                  for items, doc in zip(parts, docs)):
+        raise Conflict([], f"не все карточки видны построчному разбору ({path})")
     maps = [{item.key: item.text for item in items} for items in parts]
-    resolved, clashes = classify(*maps)
+    resolved, clashes = classify(*maps, join=join_card if path in CARD_FILES else None)
     clashes |= fillers_replaced_twice(*maps) | fillers_raced(*parts)
     if clashes:
         shown = [key[1] if key[0] == "запись" else key[1].strip().splitlines()[0] for key in clashes]
         raise Conflict(shown)
     merged = "".join(item.text for item in order_items(parts[0], parts[1], parts[2], resolved))
 
+    placed = Counter(item.key[1] for item in split_records(path, merged) if item.record)
+    if placed != Counter(key[1] for key in resolved if key[0] == "запись"):
+        raise Conflict([], f"запись попала в чужой раздел ({path})")
+
     base_ids = {k for k in maps[0] if k[0] == "запись"}
     kept_ids = {k for k in resolved if k[0] == "запись"}
     expected = len(base_ids) + len(kept_ids - base_ids) - len(base_ids - kept_ids)
     got_doc = load_checked(path, "итог", merged)
-    got_records = sum(1 for item in split_records(path, merged) if item.record)
+    got_records = sum(placed.values())
     delta = count_records(path, got_doc) - count_records(path, docs[0])
     if got_records != expected or delta != expected - len(base_ids):
         raise Conflict([], f"счёт записей не сошёлся ({path}): ждали {expected}, в тексте {got_records}, "

@@ -114,11 +114,33 @@ def union_registry(where: Path, path: str) -> bool:
     return git(where, "add", "--", path).returncode == 0
 
 
+def cards_kept(where: Path) -> bool:
+    """После сведения карты или архива каждая карточка на месте: не в обоих файлах сразу и не ни в одном,
+    не под чужим направлением и не закрыта поверх чужой правки.
+    Второй файл git мог слить и сам, поэтому итог читается из индекса."""
+    sides = [{path: as_text(git(where, "show", f"{ref}:{path}", binary=True).stdout) for path in record_merge.CARD_FILES}
+             for ref in ("REBASE_HEAD^", "HEAD", "REBASE_HEAD", "")]
+    adrift = record_merge.cards_adrift(*sides)
+    if adrift:
+        say("карта и архив: карточка потеряна, повторена или не в своём направлении: " + ", ".join(adrift))
+    closed = record_merge.closed_over_edit(*sides[:3], cards.CLOSED_STATUSES)
+    if closed:
+        say("карта и архив: одна сторона закрыла карточку, другая её правила: " + ", ".join(closed))
+    return not adrift and not closed
+
+
+def merge_cards(where: Path, path: str) -> bool:
+    """Карта и архив — по карточкам; спор вне карточек или за одну из них решает объединение строк."""
+    return merge_registry(where, path) or union_registry(where, path)
+
+
 def resolve_conflicts(where: Path, onto: str, files: list[str], union: tuple) -> bool:
     """Конфликт шага rebase снимает очередь сама: собранные документы — генератором, реестры из
-    union — слиянием записей, карта — объединением строк. Иное или сбой — False."""
+    union — слиянием записей. Иное или сбой — False."""
     registries = [path for path in files if path in union]
-    if not all((merge_registry if path in PACK_REGISTRIES else union_registry)(where, path) for path in registries):
+    if not all((merge_registry if path in PACK_REGISTRIES else merge_cards)(where, path) for path in registries):
+        return False
+    if not set(registries).isdisjoint(record_merge.CARD_FILES) and not cards_kept(where):
         return False
     rest = [path for path in files if path not in registries]
     return not rest or rebuild_built(where, onto, rest)

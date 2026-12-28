@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Проба: очередь слияния сама подаёт отмеченную ветку, сама возвращает отпавшую не по своей вине
+и сама говорит о простое.
+
+Зачем. Спор карты основного дерева отказывал пачкам кодом 4, хотя ветки ни при чём; подавала их снова
+смена руками, готовую ветку ставила тоже она, а о простое в часы не говорил никто.
+
+  г1 отметка — файл с веткой, вершиной и автором; дежурный подаёт ветку, сливает, отметка снята;
+  г2 зависимость не слита — не подана; слита — подана (вершина зависимости после rebase другая);
+  г3 вершина сдвинулась — не подана, тревога одна на два хода; отметка заново — подана;
+  г4 предпроверка красная — одна тревога с причиной, отметка с причиной; дерева у ветки нет — заводится;
+  г5 каталога нет — дежурный ничего не делает; ветка уже в очереди или слита руками — второй заявки нет;
+  г6 отметку грязного дерева и неизвестной зависимости не принимают;
+  г7 битая отметка не роняет дежурного: соседняя подана, о битой — тревога;
+  г8 две ветки ждут друг друга дольше срока — по одной тревоге на ветку, отметки целы;
+  в1 код 4: помеха стоит — ветка лежит, ворота зря не идут; помеха ушла — возврат и слияние сами;
+  в2 код 4 больше предела возвратов — обычный отказ; красные ворота и конфликт не возвращаются;
+  в3 слиятель дважды умер на заявке — она судится одна; умер и на одной — итог 6;
+  п1 40 минут без слияния при отказах и заявках — одна весть с причиной, слияние прошло — погашена;
+  п2 три пачки подряд без слияния — весть раньше порога;
+  п3 долгая пачка без отказов, пустая очередь, отказ сразу после слияния — вести нет;
+  п4 дежурный, что сливает сам, следующему ходу не мешает.
+
+Стенд — из test_merge_queue.py: свой временный каталог, боевые журналы и канал не трогаются.
+Прогон: python3 scripts/test_merge_queue_ready.py [--случай <часть имени>]
+"""
+import datetime as dt
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_merge_queue as mq  # noqa: E402
+
+READY = "готовы"
+STALL_KEY = "--key=merge-queue:drought"
+STALL_GONE = "--resolve=merge-queue:drought"
+
+
+def stand(tmp: Path, name: str, **keys: str) -> mq.Stand:
+    s = mq.Stand(tmp / name)
+    mq.Stand.write(s.proj, "scripts/alert-task.py", mq.STUB_ALERT)
+    mq.Stand.write(s.proj, "scripts/tg_send.sh", mq.STUB_TG)
+    mq.git(s.proj, "add", "scripts/alert-task.py", "scripts/tg_send.sh")
+    mq.git(s.proj, "commit", "-qm", "двери стенда")
+    with s.conf.open("a", encoding="utf-8") as conf:
+        conf.writelines(f'{key}="{value}"\n' for key, value in keys.items())
+    (s.base / "beats").mkdir()
+    return s
+
+
+def duty(s: mq.Stand, **extra: str) -> int:
+    return s.queue("--дослужить", HEARTBEAT_DIR=str(s.base / "beats"), **extra)[0]
+
+
+def helper(s: mq.Stand, name: str, rel: str) -> tuple[str, Path, str]:
+    branch, where = s.tree(name)
+    return branch, where, s.change(where, rel, f"{rel}-{name}\n", f"правка {name}")
+
+
+def alerts(s: mq.Stand, word: str) -> list:
+    path = s.logs / "alert-calls.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    return [call for call in map(json.loads, lines) if any(word in arg for arg in call)
+            and call[0] != "--settle"]
+
+
+def news(s: mq.Stand) -> list:
+    path = s.logs / "tg-calls.log"
+    return [x for x in path.read_text(encoding="utf-8").split("\0") if x] if path.exists() else []
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def marks(s: mq.Stand) -> list:
+    return [mq.read_json(mq.mq_dir(s, READY) / name) for name in mq.mq_names(s, READY)]
+
+
+def case_ready_submitted(tmp: Path) -> None:
+    print("г1) отмеченная ветка встаёт и сливается без смены")
+    s = stand(tmp, "g1")
+    branch, _, tip = helper(s, "g1", "a.txt")
+    code, _, out = s.queue(branch, "--готова", CLAUDE_CODE_SESSION_ID="сессия-пробы")
+    mark = (marks(s) or [{}])[0]
+    mq.check("г1: отметка принята, заявки ещё нет", (0, []), (code, mq.mq_names(s, "заявки")))
+    mq.check("г1: в отметке ветка, вершина, кто", (branch, tip, "сессия-пробы"),
+             (mark.get("ветка"), mark.get("sha"), mark.get("кто")))
+    mq.check("г1: дежурный — код 0", 0, duty(s))
+    mq.check("г1: правка в master, отметка снята", (f"a.txt-g1\n", []), (s.read("a.txt"), marks(s)))
+    mq.check("г1: ворота один раз — подана одна заявка", 1, len(s.gate_blocks()))
+
+
+def case_ready_after(tmp: Path) -> None:
+    print("г2) ветка ждёт зависимость и встаёт после её слияния")
+    s = stand(tmp, "g2")
+    first, _, first_tip = helper(s, "g2a", "a.txt")
+    second, _, _ = helper(s, "g2b", "b.txt")
+    s.queue(second, "--готова", "--после", first)
+    duty(s)
+    mq.check("г2: зависимость не слита — ветка не подана, отметка цела", ("b0\n", 1, []),
+             (s.read("b.txt"), len(marks(s)), mq.mq_names(s, "заявки")))
+    s.change(s.proj, "c.txt", "сдвиг\n", "master ушёл")
+    s.queue(first)
+    mq.check("г2: вершина зависимости после rebase в master не та, что была", False, mq.in_master(s, first_tip))
+    duty(s)
+    mq.check("г2: зависимость слита — ветка слита, отметки нет", ("b.txt-g2b\n", []),
+             (s.read("b.txt"), marks(s)))
+
+
+def case_ready_moved(tmp: Path) -> None:
+    print("г3) вершина сдвинулась после отметки")
+    s = stand(tmp, "g3")
+    branch, where, _ = helper(s, "g3", "a.txt")
+    s.queue(branch, "--готова")
+    s.change(where, "b.txt", "позже\n", "правка после отметки")
+    duty(s)
+    s.change(where, "b.txt", "ещё позже\n", "вторая правка после отметки")
+    duty(s)
+    said = alerts(s, "--key=merge-queue:ready:")
+    mq.check("г3: не подана", ("a0\n", 1), (s.read("a.txt"), len(marks(s))))
+    mq.check("г3: сказано один раз, ветка названа", (1, True), (len(said), branch in " ".join(sum(said, []))))
+    s.queue(branch, "--готова")
+    duty(s)
+    mq.check("г3: отмечена заново — слита", "ещё позже\n", s.read("b.txt"))
+
+
+def case_ready_red(tmp: Path) -> None:
+    print("г4) красная предпроверка — одна тревога; ветка без дерева")
+    s = stand(tmp, "g4", MERGE_QUEUE_PRESUBMIT="1")
+    branch, _, _ = helper(s, "g4", "c.txt")
+    s.queue(branch, "--готова")
+    s.change(s.proj, "c.txt", "master\n", "спорная правка")
+    duty(s)
+    duty(s)
+    said = alerts(s, "--key=merge-queue:ready:")
+    mq.check("г4: одна тревога с веткой и файлом спора", (1, True, True),
+             (len(said), branch in " ".join(sum(said, [])), "c.txt" in " ".join(sum(said, []))))
+    mark = (marks(s) or [{}])[0]
+    mq.check("г4: отметка осталась с причиной, заявки нет", (True, []),
+             ("c.txt" in str(mark.get("причина")), mq.mq_names(s, "заявки")))
+
+    s = stand(tmp, "g4b")
+    branch, where, _ = helper(s, "g4b", "a.txt")
+    s.queue(branch, "--готова")
+    mq.git(s.proj, "worktree", "remove", "--force", str(where))
+    trees = s.base / "trees.log"
+    mq.git(s.proj, "config", "core.hooksPath", str(s.base / "hooks"))
+    mq.Stand.write(s.base, "hooks/post-checkout", f'#!/bin/sh\npwd >> "{trees}"\n')
+    (s.base / "hooks/post-checkout").chmod(0o755)
+    duty(s)
+    seen = trees.read_text(encoding="utf-8") if trees.exists() else ""
+    mq.check("г4: ветка без дерева слита, дерево заведено службой", ("a.txt-g4b\n", True),
+             (s.read("a.txt"), "/q-g4b" in seen))
+
+
+def case_ready_idle(tmp: Path) -> None:
+    print("г5) отметок нет — бездействие; ветка уже в очереди — не дважды")
+    s = stand(tmp, "g5")
+    branch, where, _ = helper(s, "g5", "a.txt")
+    code = duty(s)
+    mq.check("г5: без отметок ветка не тронута", (0, "a0\n", False),
+             (code, s.read("a.txt"), mq.mq_dir(s, READY).exists()))
+    s.queue(branch, "--готова")
+    mq.write_request(s, "заявки", branch, where)
+    with mq.HeldLock(s):
+        duty(s)
+    mq.check("г5: заявка одна, отметка снята", (1, []), (len(mq.mq_names(s, "заявки")), marks(s)))
+
+    s = stand(tmp, "g5b")
+    branch, _, _ = helper(s, "g5b", "a.txt")
+    s.queue(branch, "--готова")
+    s.queue(branch)
+    duty(s)
+    mq.check("г5: слита руками мимо отметки — отметка снята, тревоги нет", ([], []),
+             (marks(s), alerts(s, "--key=merge-queue:ready:")))
+
+
+def case_ready_refused(tmp: Path) -> None:
+    print("г6) чего отметка не принимает")
+    s = stand(tmp, "g6")
+    branch, where, _ = helper(s, "g6", "a.txt")
+    unknown, _, _ = s.queue(branch, "--готова", "--после", "нет-такой")
+    itself, _, _ = s.queue(branch, "--готова", "--после", branch)
+    s.write(where, "b.txt", "не закоммичено\n")
+    dirty, _, _ = s.queue(branch, "--готова")
+    mq.check("г6: неизвестная зависимость 2, сама себя 2, грязное дерево 5, отметок нет",
+             (2, 2, 5, []), (unknown, itself, dirty, marks(s)))
+
+
+def case_ready_poisoned(tmp: Path) -> None:
+    print("г7) битая отметка не останавливает очередь")
+    s = stand(tmp, "g7")
+    branch, _, _ = helper(s, "g7", "a.txt")
+    s.queue(branch, "--готова")
+    write_json(mq.mq_dir(s, READY) / "битая.json", {"ветка": "битая", "когда": "2020-01-01T00:00:00+05:00"})
+    code = duty(s)
+    mq.check("г7: дежурный цел, соседняя слита", (0, "a.txt-g7\n"), (code, s.read("a.txt")))
+    duty(s)
+    mq.check("г7: о битой — одна тревога", 1, len(alerts(s, "--key=merge-queue:ready:")))
+
+
+def case_ready_deadlock(tmp: Path) -> None:
+    print("г8) ветки ждут друг друга")
+    s = stand(tmp, "g8")
+    one, _, _ = helper(s, "g8a", "a.txt")
+    two, _, _ = helper(s, "g8b", "b.txt")
+    s.queue(one, "--готова", "--после", two)
+    s.queue(two, "--готова", "--после", one)
+    duty(s)
+    mq.check("г8: свежие ждут молча", 0, len(alerts(s, "--key=merge-queue:ready:")))
+    long_ago = (dt.datetime.now().astimezone() - dt.timedelta(hours=7)).isoformat(timespec="seconds")
+    for name, mark in zip(mq.mq_names(s, READY), marks(s)):
+        write_json(mq.mq_dir(s, READY) / name, {**mark, "когда": long_ago})
+    duty(s)
+    duty(s)
+    mq.check("г8: дольше срока — по одной тревоге, отметки ждут дальше", (2, [None, None]),
+             (len(alerts(s, "--key=merge-queue:ready:")), [mark.get("причина") for mark in marks(s)]))
+
+
+def case_blocked_returns(tmp: Path) -> None:
+    print("в1) код 4: возврат, когда помеха ушла")
+    s = stand(tmp, "v1")
+    branch, _, _ = helper(s, "v1", "e.txt")
+    s.write(s.proj, "e.txt", "чужая правка\n")
+    code, data, _ = s.queue(branch, "--json")
+    mq.check("в1: подаче — код 4 и мешающий файл, как раньше", (4, ["e.txt"]), (code, data.get("мешают")))
+    rounds = len(s.gate_blocks())
+    duty(s)
+    mq.check("в1: помеха стоит — ворота зря не идут, чужая правка цела", (rounds, "чужая правка\n"),
+             (len(s.gate_blocks()), s.read("e.txt")))
+    s.write(s.proj, "e.txt", "e0\n")
+    duty(s)
+    mq.check("в1: помеха ушла — слита сама", ("e.txt-v1\n", []), (s.read("e.txt"), mq.mq_names(s, "держатся")))
+
+    s, branch = mq.map_stand(tmp, "v1map")
+    (s.base / "beats").mkdir()
+    s.write(s.proj, "dev-map.yaml", mq.MAP_TEXT + "  - id: [t4\n")
+    code, data, _ = s.queue(branch, "--json")
+    mq.check("в1: спор карты — код 4", (4, ["dev-map.yaml"]), (code, data.get("мешают")))
+    s.write(s.proj, "dev-map.yaml", mq.git(s.proj, "show", "HEAD:dev-map.yaml"))
+    duty(s)
+    mq.check("в1: карта исправна — итог ветки «слито»", "слито",
+             (mq.results_by_branch(s).get(branch) or {}).get("итог"))
+
+
+def case_blocked_limits(tmp: Path) -> None:
+    print("в2) предел возвратов; вина ветки не возвращается")
+    s = stand(tmp, "v2", MERGE_QUEUE_RETURN_LIMIT="1")
+    branch, where, _ = helper(s, "v2", "e.txt")
+    s.write(s.proj, "e.txt", "чужая правка\n")
+    mq.write_request(s, "заявки", branch, where, отказов_помехой=1)
+    duty(s)
+    mq.check("в2: предел исчерпан — итог 4, ветка нигде не лежит", (4, [], []),
+             ((mq.results_by_branch(s).get(branch) or {}).get("код"),
+              mq.mq_names(s, "держатся"), mq.mq_names(s, "заявки")))
+    for name, rel, text, want in (("v2r", "GATE_RED", "1\n", 3), ("v2c", "c.txt", "спор\n", 1)):
+        s = stand(tmp, name)
+        branch, where = s.tree(name)
+        s.change(where, rel, text)
+        s.change(s.proj, "c.txt", "master\n", "master ушёл")
+        code, _, _ = s.queue(branch)
+        rounds = len(s.gate_blocks())
+        duty(s)
+        mq.check(f"в2: код {want} — не возвращена", (want, rounds, [], []),
+                 (code, len(s.gate_blocks()), mq.mq_names(s, "держатся"), mq.mq_names(s, "заявки")))
+
+
+def case_orphan_returns(tmp: Path) -> None:
+    print("в3) слиятель умер на заявке")
+    s = stand(tmp, "v3")
+    lone, where, _ = helper(s, "v3a", "a.txt")
+    mq.write_request(s, "взяты", lone, where, сирота=1)
+    other, other_tree, _ = helper(s, "v3b", "b.txt")
+    mq.write_request(s, "заявки", other, other_tree)
+    duty(s)
+    found = mq.results_by_branch(s)
+    mq.check("в3: вторая смерть — не отказ: слиты обе", (0, 0),
+             tuple((found.get(b) or {}).get("код") for b in (lone, other)))
+    mq.check("в3: пострадавшая судилась одна", [lone], ((found.get(lone) or {}).get("пачка") or {}).get("ветки"))
+    dead, where, _ = helper(s, "v3c", "c.txt")
+    mq.write_request(s, "взяты", dead, where, сирота=2, одна=True)
+    duty(s)
+    row = mq.results_by_branch(s).get(dead) or {}
+    mq.check("в3: третья смерть, уже в одиночку, — итог 6 «слиятель умер»", (6, "слиятель умер"), (row.get("код"), row.get("причина")))
+
+
+def journal(s: mq.Stand, *rows: tuple) -> None:
+    """Строки журнала очереди: (минут назад, итог, пачка, красные)."""
+    now = dt.datetime.now().astimezone()
+    with (s.logs / "merge-queue.jsonl").open("a", encoding="utf-8") as out:
+        for ago, outcome, pack, red in rows:
+            out.write(json.dumps({
+                "ts": (now - dt.timedelta(minutes=ago)).isoformat(timespec="seconds"), "event": f"mq.{outcome}",
+                "data": {"ветка": f"ветка-{pack}", "итог": outcome, "красные": red, "пачка": {"id": pack}}},
+                ensure_ascii=False) + "\n")
+
+
+def waiting(s: mq.Stand, minutes: float) -> None:
+    where = mq.mq_dir(s, "заявки")
+    where.mkdir(parents=True, exist_ok=True)
+    name = f"{time.time_ns() - int(minutes * 60e9)}-1.json"
+    (where / name).write_text(json.dumps({"ветка": "ждёт", "дерево": ""}), encoding="utf-8")
+
+
+def drought(s: mq.Stand) -> tuple:
+    """Ход дежурного под чужим замком очереди: (тревог, гашений, вестей) за всё время стенда."""
+    with mq.HeldLock(s):
+        duty(s)
+    return len(alerts(s, STALL_KEY)), len(alerts(s, STALL_GONE)), len(news(s))
+
+
+def case_drought(tmp: Path) -> None:
+    print("п1) 40 минут без слияния")
+    s = stand(tmp, "p1")
+    journal(s, (120, "слито", "п0", []), (30, "ворота", "п1", ["журналы: диск"]))
+    waiting(s, 45)
+    mq.check("п1: тревога и одна весть", (1, 0, 1), drought(s))
+    said = " ".join(news(s))
+    mq.check("п1: в вести минуты и причина", (True, True), ("45 мин" in said, "журналы: диск" in said))
+    mq.check("п1: второй ход — новой вести нет", 1, drought(s)[2])
+    journal(s, (0, "слито", "п2", []))
+    mq.check("п1: слияние прошло — погашена", (1, 1), drought(s)[1:])
+    mq.check("п1: гасится один раз", (1, 1), drought(s)[1:])
+
+
+def case_drought_packs(tmp: Path) -> None:
+    print("п2) три пачки подряд")
+    s = stand(tmp, "p2")
+    journal(s, (20, "слито", "п0", []), (15, "ворота", "п1", ["а"]), (10, "мешают-правки", "п2", []))
+    waiting(s, 18)
+    mq.check("п2: две пачки — молчит", (0, 0, 0), drought(s))
+    journal(s, (1, "мешают-правки", "п3", []))
+    mq.check("п2: третья — весть", (1, 0, 1), drought(s))
+
+
+def case_no_drought(tmp: Path) -> None:
+    print("п3) не простой")
+    rows = {"долгая пачка без отказов": ([(300, "слито", "п0", [])], 200),
+            "отказ соседа по слившейся пачке": ([(90, "слито", "п0", []), (90, "грязное-дерево", "п0", [])], 80),
+            "заявка пришла недавно": ([(300, "слито", "п0", []), (5, "ворота", "п1", ["а"])], 6),
+            "очередь пуста": ([(300, "слито", "п0", []), (200, "ворота", "п1", ["а"])], None)}
+    for number, (label, (history, since)) in enumerate(rows.items()):
+        s = stand(tmp, f"p3-{number}")
+        journal(s, *history)
+        if since is not None:
+            waiting(s, since)
+        mq.check(f"п3: {label} — вести нет", (0, 0, 0), drought(s))
+    s = stand(tmp, "p3-off", MERGE_QUEUE_DROUGHT_MIN="0")
+    journal(s, (300, "слито", "п0", []), (60, "ворота", "п1", ["а"]))
+    waiting(s, 200)
+    mq.check("п3: порог 0 — выключено", (0, 0, 0), drought(s))
+
+
+def case_duty_free_while_merging(tmp: Path) -> None:
+    print("п4) дежурный сливает — следующий ход работает")
+    s = stand(tmp, "p4")
+    branch, where, _ = helper(s, "p4", "a.txt")
+    mq.write_request(s, "заявки", branch, where)
+    slow = subprocess.Popen(s.argv("--дослужить"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            cwd=s.base, env=s.env(HEARTBEAT_DIR=str(s.base / "beats"), MQ_STUB_SLEEP="15"))
+    mq.check("п4: первый дежурный дошёл до ворот", True, mq.wait_for(lambda: s.gate_blocks(), 60, (slow,)))
+    second, _, _ = helper(s, "p4b", "b.txt")
+    s.queue(second, "--готова")
+    _, _, out = s.queue("--дослужить", HEARTBEAT_DIR=str(s.base / "beats"))
+    mq.check("п4: второй ход подал отмеченную, пока первый сливает", (False, [], None),
+             ("уже идёт" in out, marks(s), slow.poll()))
+    slow.wait(timeout=120)
+    mq.check("п4: первый слил обе", ("a.txt-p4\n", "b.txt-p4b\n"), (s.read("a.txt"), s.read("b.txt")))
+
+
+CASES = (case_ready_submitted, case_ready_after, case_ready_moved, case_ready_red, case_ready_idle,
+         case_ready_refused, case_ready_poisoned, case_ready_deadlock,
+         case_blocked_returns, case_blocked_limits, case_orphan_returns,
+         case_drought, case_drought_packs, case_no_drought, case_duty_free_while_merging)
+
+
+def main() -> int:
+    only = sys.argv[2] if sys.argv[1:2] == ["--случай"] and len(sys.argv) == 3 else ""
+    cases = [case for case in CASES if only in case.__name__]
+    if not cases:
+        print(f"--случай {only}: ни одного случая — провал")
+        return 1
+    with tempfile.TemporaryDirectory() as raw:
+        for case in cases:
+            try:
+                case(Path(raw))
+            except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
+                mq.checked += 1
+                mq.failed += 1
+                print(f"  ПЛОХО {case.__name__}: исключение {type(exc).__name__}: {exc}")
+    print(f"SELFTEST: {'зелёный' if not mq.failed else 'КРАСНЫЙ'} ({mq.checked} проверок, "
+          f"{len(cases)} случаев, неудач {mq.failed})")
+    return 1 if mq.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
