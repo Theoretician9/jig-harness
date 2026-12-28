@@ -35,6 +35,11 @@
 прежнему обязательна (нет метки — код 2), образцы, паспорт, дерево и история
 судятся как обычно. Без флага поведение гейта прежнее.
 
+Довод --память <файл>: повторный суд того же хода. Чистый суд кладёт туда хэши судимых файлов, коммиты
+истории и их следы; следующий судит узорами только файлы с иным содержимым, а историю — только при новых коммитах.
+Дерево судимо целиком: каждый файл прочитан и либо сверен с судимым байт в байт, либо судится. Другие
+образцы, карточки или код судьи — память не годна. Файл живёт один ход publish.sh.
+
 Режим --обезличить: текст со stdin → stdout, каждый образец и id карточки заменён его ИМЕНЕМ в
 угловых скобках. Им чистит свой отчёт обновлятор: второй список образцов у него отстал бы от этого.
 Имена копий сети остаются — письма сети адресованы по ним.
@@ -48,7 +53,10 @@
 это устройство сети, а не след установки. Прочие образцы судятся как обычно;
 публичная сборка судится без флага.
 """
+import contextlib
 import functools
+import hashlib
+import json
 import os
 import re
 import socket
@@ -238,11 +246,14 @@ def паспорт_прочитан(паспорт: dict) -> bool:
                for к in ("PROJECT_NAME", "PROJECT_DIR", "AGENT_USER"))
 
 
+def judged_paths(build: Path, files: list | None = None) -> list:
+    return [path for path in (sorted(build.rglob("*")) if files is None else [build / f for f in sorted(files)])
+            if path.is_file() and ".git" not in path.parts and path.suffix.lower() not in ДВОИЧНЫЕ]
+
+
 def tree_texts(build: Path, files: list | None = None):
     """Пары «путь от корня, текст» судимых файлов. `files` — судить только этот список."""
-    for path in sorted(build.rglob("*")) if files is None else [build / f for f in sorted(files)]:
-        if not path.is_file() or ".git" in path.parts or path.suffix.lower() in ДВОИЧНЫЕ:
-            continue
+    for path in judged_paths(build, files):
         try:
             yield path.relative_to(build), path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -264,7 +275,7 @@ def odd_case_chars(values: str) -> list:
                    if char.lower() != letter.lower() or char == "Σ"})
 
 
-def найти_в_дереве(сборка: Path, пары: list) -> list:
+def найти_в_дереве(сборка: Path, пары: list, файлы: list | None = None) -> list:
     """Строки дерева с образцом; у строки называется первый по порядку пар.
 
     Образец ищется БЕЗ оглядки на регистр: имя проекта, написанное в комментарии
@@ -275,7 +286,7 @@ def найти_в_дереве(сборка: Path, пары: list) -> list:
     узоры = [(совпадение(значение, имя), имя, значение.lower()) for значение, имя in пары]
     odd_chars = odd_case_chars("".join(значение for значение, _ in пары))
     находки = []
-    for путь, текст in tree_texts(сборка):
+    for путь, текст in tree_texts(сборка, файлы):
         lowered = текст.lower()
         # Знак особого регистра в файле — подстрока не судья, решает сам узор.
         odd = any(char in текст for char in odd_chars)
@@ -634,10 +645,52 @@ def найти_карточки_в_дереве(сборка: Path, карточ
     return находки
 
 
-def проверить(сборка: Path, пары: list, карточки: frozenset = frozenset(), с_историей: bool = True) -> list:
-    return (найти_в_дереве(сборка, пары) + записи_живой_проверки(сборка)
-            + (найти_карточки_в_дереве(сборка, карточки) if карточки else [])
-            + (найти_в_истории(сборка, пары) if с_историей else []))
+def file_hashes(build: Path) -> dict:
+    """Путь → хэш байтов судимого файла; нечитаемый не назван — памяти о нём не бывает."""
+    hashes = {}
+    for path in judged_paths(build):
+        with contextlib.suppress(OSError):
+            hashes[str(path.relative_to(build))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def read_memory(memory: Path, key: str) -> dict:
+    """Память прошлого суда хода; нет её, битая или о других образцах — пусто: судится всё."""
+    try:
+        data = json.loads(memory.read_text(encoding="utf-8"))
+        if data["ключ"] == key and isinstance(data["файлы"], dict) and isinstance(data["следы"], list):
+            return data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"ключ": key, "файлы": {}, "коммиты": None, "следы": []}
+
+
+def проверить(сборка: Path, пары: list, карточки: frozenset = frozenset(), с_историей: bool = True,
+              memory: Path | None = None) -> list:
+    if memory is None:
+        return (_judge_tree(сборка, пары, карточки) + (найти_в_истории(сборка, пары) if с_историей else []))
+    key = hashlib.sha256(repr((Path(__file__).read_bytes(), пары, sorted(карточки))).encode()).hexdigest()
+    known, hashes = read_memory(memory, key), file_hashes(сборка)
+    names = [str(path.relative_to(сборка)) for path in judged_paths(сборка)]
+    changed = [name for name in names if name not in hashes or known["файлы"].get(name) != hashes[name]]
+    found = _judge_tree(сборка, пары, карточки, changed)
+    commits = _git(сборка, "rev-list", "--all") if с_историей and (сборка / ".git").exists() else None
+    if с_историей:
+        # Коммиты неизменны: следы тех же коммитов те же, и повторный суд называет их снова.
+        if commits is None or known["коммиты"] != commits:
+            known.update(коммиты=commits, следы=найти_в_истории(сборка, пары))
+        found += known["следы"]
+    if not any(not line.startswith("история ") for line in found):
+        # Файл, изменённый во время суда, не запоминается: судили не те байты, чей хэш снят раньше.
+        after = file_hashes(сборка)
+        known["файлы"] = {name: digest for name, digest in hashes.items() if after.get(name) == digest}
+        memory.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+    return found
+
+
+def _judge_tree(build: Path, pairs: list, cards: frozenset, files: list | None = None) -> list:
+    return (найти_в_дереве(build, pairs, files) + записи_живой_проверки(build)
+            + (найти_карточки_в_дереве(build, cards, files) if cards else []))
 
 
 def printable(line: str) -> str:
@@ -752,7 +805,8 @@ def main() -> int:
         print(f"[чистота] {отказ} — судить нечем", file=sys.stderr)
         return 2
     try:
-        находки = проверить(сборка, пары, frozenset(карточки), "--без-истории" not in sys.argv)
+        находки = проверить(сборка, пары, frozenset(карточки), "--без-истории" not in sys.argv,
+                            Path(довод("--память")) if довод("--память") else None)
     except ОтказGit as отказ:
         # Молчание git не имеет права выглядеть чистотой: «судить нечем» —
         # это код 2, его же читает publish.sh как отказ публикации.
@@ -800,7 +854,6 @@ def _вердикт(сборка: Path, паспорт: dict, корень: Path
     репозиторий. Отказ подделывается ИМЕННО сломанной командой, а не правкой
     кода гейта: иначе случай судил бы свою же выдумку.
     """
-    import contextlib
     import io
 
     прежний_путь = os.environ.get("PATH", "")

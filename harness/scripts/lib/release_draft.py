@@ -3,7 +3,7 @@
 Запись пишет поезд, когда смена не успела: замок 6в публикации отказывает, пока сверху файла
 запись, которая уже выходила. Текст собирается из карточек карты, вошедших в выпуск: починка —
 в «Исправлено», разработка — в «Добавлено»; неразобранные письма копий и названия со
-словарём смены не пускаются пунктами — их считает одна строка.
+словарём смены не пускаются пунктами — о них говорит одна строка.
 """
 from __future__ import annotations
 
@@ -23,7 +23,22 @@ RAW_LETTER = re.compile(r"\S+ от \S+: \S+")
 FINISHED = frozenset({"test", "done", "принято"})
 NOTHING_TO_DO = "Ничего делать не нужно."
 NO_NEWS = "Внутренняя работа: законченных новинок в этом выпуске нет."
+INNER_WORK = "внутренняя работа над самой системой"
 ALERT_ORIGIN = "alert-task.py"
+# Заголовок карточки — текст тревоги или слова владельца: читателю выпуска это не новость.
+RAW_ORIGINS = (ALERT_ORIGIN, "map-from-message.py")
+# Шифр раздела плана в начале названия и ссылка на разбор в конце понятны только смене.
+PLAN_CODE = re.compile(r"^[A-ZА-ЯЁ]\d+(?:-[A-ZА-ЯЁ]?\d*)?:\s+")
+PLAN_REFERENCE = re.compile(r"\s*\((?:разбор|слово владельца)[^)]*\)\s*$")
+SUMMARY_TITLES = 2
+# Так механизмы и смена подписывают служебные коммиты и тревоги о них: сохранение памяти, карта, передача дел.
+SERVICE_SUBJECT = re.compile(r"(?:Не )?сохранил в git|Карта: |Состояние на ", re.IGNORECASE)
+# Предложение-отчёт в готовой части: чем проверено, а не что изменилось.
+WORK_REPORT = re.compile(r"(?:Повторное |Независимое )?(?:пробы|проба|ревью|вердикт|замер|остаток)(?![а-яё])", re.IGNORECASE)
+FILE_NAME = re.compile(r"[\w-]\.[a-z]{2,5}(?![\w.])|(?:^|\s)(?:\.[a-z]+|/[\w.-]+)/")
+# Метка плана внутри фразы («П9о», «С12-E») и ссылка на случай или раздел по номеру.
+PLAN_MARK = re.compile(r"(?<![\w-])(?:[А-ЯЁ]-?\d+[а-яё]?|[A-Z]\d+-[A-Z])(?!\w)"
+                       r"|(?<!\w)(?i:случа|замк|замок|раздел|этап|фаз)\w*\s+\w?\d")
 # Карточка закрыта уборкой карты, а не работой: дубль или снята с причиной.
 WEEDED = ("closed_reason", "дубль_из")
 
@@ -153,6 +168,41 @@ def sections(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[
     return fixed, added, service
 
 
+def raw_title(task: dict | None) -> bool:
+    """Название не писали для читателя: его взяли из тревоги или сообщения, оно не по-русски,
+    с путём или меткой плана внутри. Исследование новостью не бывает: у пользователя ничего не изменилось."""
+    if not task:
+        return False
+    title = PLAN_REFERENCE.sub("", PLAN_CODE.sub("", str(task["title"])))
+    depth = task.get("глубина")
+    return (isinstance(depth, dict) and depth.get("характер") == "исследование"
+            or FILE_NAME.search(title) is not None or PLAN_MARK.search(title) is not None
+            or str(task.get("завёл") or "").endswith(RAW_ORIGINS) or SERVICE_SUBJECT.match(title) is not None
+            or len(re.findall(r"[a-z]", title, re.IGNORECASE)) > len(re.findall(r"[а-яё]", title, re.IGNORECASE)))
+
+
+def for_reader(title: str) -> str:
+    text = PLAN_REFERENCE.sub("", PLAN_CODE.sub("", title)).rstrip(". ")
+    return text[:1].upper() + text[1:]
+
+
+def parts_for_reader(parts: list[str]) -> list[str]:
+    """Готовые части без отчётов о проверке и меток плана; часть с именем файла и часть, от которой
+    ничего не осталось, не идут."""
+    told = (" ".join(sentence for sentence in re.split(r"(?<=[.!?])\s+", part)
+                     if not (WORK_REPORT.match(sentence) or PLAN_MARK.search(sentence)))
+            for part in parts if not FILE_NAME.search(part))
+    return list(dict.fromkeys(for_reader(text) for text in told if text))
+
+
+def news(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[str], int]:
+    """(исправлено, добавлено, внутренних) словами для читателя выпуска. Владельцу непроверенное
+    называет waiting: там его собственные слова узнаваемы и остаются."""
+    readable = [task_id for task_id in ids if not raw_title(tasks.get(task_id))]
+    fixed, added, service = sections(readable, tasks, traces)
+    return [*map(for_reader, fixed)], [*map(for_reader, added)], service + len(ids) - len(readable)
+
+
 def waiting(ids: list[str], tasks: dict, shown: int) -> str:
     """«N — название; название и ещё K»: чем владельцу называть непроверенные карточки. K — названия,
     не поместившиеся в shown, и служебные (названия у них нет); одинаковые названия — одно."""
@@ -166,15 +216,17 @@ def waiting(ids: list[str], tasks: dict, shown: int) -> str:
 
 
 def entry(date: str, version: str, fixed: list[str], added: list[str], service: int) -> str:
-    """Текст записи: три подраздела; общая фраза «для вас» — по числу правок, строка служебных
-    считает свои правки, а не себя одну. Новостей нет — запись говорит это прямо: пустую замок 6в не пустит."""
-    count = len(fixed) + len(added) + service
-    if service:
-        added = [*added, f"Ещё служебных правок: {service} (внутренняя работа и письма копий)."]
-    summary = f"Выпуск собран поездом: {count} правок, перечисленных выше."
-    if not count:
-        added = [NO_NEWS]
-        summary = NOTHING_TO_DO
+    """Текст записи: три подраздела; «для вас» называет первые задачи выпуска. Новостей нет —
+    запись говорит это прямо: пустую замок 6в не пустит."""
+    titles = [title.rstrip(". ") for title in (*fixed, *added)]
+    if titles:
+        summary = f"Главное в выпуске: {'; '.join(titles[:SUMMARY_TITLES])}."
+        added = [*added, f"Кроме этого — {INNER_WORK}."] if service else added
+    elif service:
+        summary = f"Этот выпуск — {INNER_WORK}."
+        added = [f"{INNER_WORK.capitalize()}."]
+    else:
+        summary, added = NOTHING_TO_DO, [NO_NEWS]
     parts = [f"## {date} — Выпуск {version}", ""]
     for name, items in (("Исправлено", fixed), ("Добавлено", added)):
         if items:
@@ -213,11 +265,16 @@ def written_refusal(entry: str, version: str, traces, source: str = "") -> str:
     if card:
         return f"id карточки «{card.group(0)}»"
     if quote is not None:
-        return "цитата в «»"
-    if traces and traces.search(entry):
-        return "след установки"
+        return f"цитата в «»: {quote}"
+    if traces and (trace := traces.search(entry)):
+        return f"след установки: {trace.group(0)}"
     if top_number(entry) != version:
         return f"номер в заголовке не {version}"
+    title = top_title(entry) or ""
+    if jargon := release_notes.жаргон_в(title):
+        return f"жаргон в заголовке: {jargon}"
+    if errand := release_notes.поручение_в(title.partition(f"Выпуск {version} — ")[2]):
+        return f"поручение человеку в заголовке: {errand}"
     return "; ".join(release_notes.отказы(entry, set()))
 
 

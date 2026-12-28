@@ -290,7 +290,7 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
     guilty = result.guilty + held_guilty if ctx.speculative else None
     result = GateResult(result.green, result.rest + held, result.runs, guilty)
     write_json_atomic(batch_size_file(ctx),
-                      {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_max)})
+                      {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_min, ctx.batch_max)})
     for entry in pack:
         entry.report.fields["повторов"] = retries
     if result.green and stop is None:

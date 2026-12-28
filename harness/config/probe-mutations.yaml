@@ -205,6 +205,16 @@
     мутация_случай:
     - 'очередь слияния: сумма случаев шардов = полному — первый случай потерян'
     - 'очередь слияния: --шард 0/4 и 5/4 — отказ кодом 2, а не пустой список'
+  scripts/test_check_shards.py#train:
+    механизм: scripts/test_release_train.py
+    доказательство: python3 scripts/test_check_shards.py
+    подмена: SHARDS_SUITE_TRAIN
+    мутация:
+    - 's@        if lightest + 1 == int(left):@        if lightest == int(left):@'
+    - 's@ and 1 <= int(left) <= int(right)):@):@'
+    мутация_случай:
+    - 'поезд выпусков: сумма случаев шардов = полному'
+    - 'поезд выпусков: --шард 0/4 — отказ кодом 2'
   scripts/test_check_shards.py#lib:
     механизм: scripts/lib/gates_check.sh
     доказательство: python3 scripts/test_check_shards.py
@@ -2880,7 +2890,7 @@
     мутация:
     - 's/^    parts = finished_parts(ctx, prev\["срез_проекта"\], project_head, ids)$/    parts = []/'
     мутация_случай:
-    - 'новость-части: весть считает готовую часть, «0 задач» в ней нет'
+    - 'новость-части: журнал — задач 0, частей 1, весть есть'
   # Перепроверка открытых master-red после выпуска: на нынешнем master, без замка хода, по пять, одна разом.
   scripts/test_release_train.py#recheck_quenches:
     механизм: scripts/release-train.py
@@ -2985,6 +2995,67 @@
     мутация_случай:
     - 'новость-закрыта-позже: названа одна карточка — с кодом'
     - 'новость-закрыта-позже: названа одна карточка — с кодом'
+  # Весть о выпуске несёт опубликованную запись, а не память хода.
+  scripts/test_release_train.py#release_message_published:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай release_message_published
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^        notes = released_notes(ctx, first, notes)$/        pass/'
+    - 's/released_notes(ctx, second, notes), ids,/notes, ids,/'
+    мутация_случай:
+    - 'весть-тег (свежий): владельцу — опубликованная запись, а не память хода'
+    - 'весть-тег (зелёный): владельцу — опубликованная запись, а не память хода'
+  # Имя копии сети не проходит ни по-русски, ни в падеже.
+  scripts/test_release_train.py#notes_copy_names:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай notes_copy_names
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/ or len(name) >= COPY_STEM_MIN and latin.startswith(name) for/ for/'
+    мутация_случай:
+    - 'заметки-имена-копий: ни по-русски, ни латиницей; прочее название цело'
+  # Отвергнутый ответ модели переспрошен с причиной, отказ двери — другой моделью.
+  scripts/test_release_train.py#notes_model_retry:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай notes_model_retry
+    подмена: из-копии
+    мутация:
+    - 's/^NOTES_ATTEMPTS = 3$/NOTES_ATTEMPTS = 1/'
+    - 's/ask_for_notes(ctx, text + fix, kind, left)/ask_for_notes(ctx, text, kind, left)/'
+    - 's/^            kind = \["--вид", NOTES_SPARE_KIND\]$/            kind = []/'
+    - 's/^        if code == ASK_CEILING_CODE:$/        if False:/'
+    мутация_случай:
+    - 'заметки-повтор (суд): путь записи и число вопросов'
+    - 'заметки-повтор (суд): повтор называет, что исправить, модель прежняя'
+    - 'заметки-повтор (сбой): после отказа двери — другая модель'
+    - 'заметки-повтор (потолок): путь записи и число вопросов'
+  # Все попытки спросить модель вместе не дольше прежнего срока поезда.
+  scripts/test_release_train.py#notes_model_deadline:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай notes_model_deadline
+    подмена: из-копии
+    мутация:
+    - 's/^        left = min(NOTES_ATTEMPT_SEC, int(deadline - time.monotonic()))$/        left = NOTES_ATTEMPT_SEC/'
+    мутация_случай:
+    - 'заметки-срок: молчащую модель переспросили, все попытки вместе не дольше 300 с'
+  # Запасная запись — слова для читателя: без тревог, сообщений владельца и шифров плана.
+  scripts/test_release_train.py#notes_draft_human:
+    механизм: scripts/lib/release_draft.py
+    доказательство: python3 scripts/test_release_train.py --случай notes_draft_human
+    подмена: из-копии
+    мутация:
+    - 's/^RAW_ORIGINS = .*$/RAW_ORIGINS = (ALERT_ORIGIN,)/'
+    - 's/PLAN_CODE.sub("", title)/title/'
+    - 's/ or SERVICE_SUBJECT.match(title) is not None$//'
+    - 's/if not (WORK_REPORT.match(sentence) or PLAN/if not (PLAN/'
+    - 's/(WORK_REPORT.match(sentence) or PLAN_MARK.search(sentence))/WORK_REPORT.match(sentence)/'
+    мутация_случай:
+    - 'черновик-человеку: шифр и ссылка на разбор сняты, чужие слова — во внутренней работе'
+    - 'черновик-человеку: шифр и ссылка на разбор сняты, чужие слова — во внутренней работе'
+    - 'черновик-человеку: служебная запись названием не идёт, кто бы её ни завёл'
+    - 'черновик-человеку: у готовой части снят отчёт о пробах и ревью, обрывок с именем файла не идёт'
+    - 'черновик-человеку: шифр плана и путь внутри названия или части — не для читателя'
   # Разобранная карточка сети названа в записи, неразобранное письмо копии — нет.
   scripts/test_release_train.py#notes_network_card:
     механизм: scripts/lib/release_draft.py
@@ -2996,7 +3067,7 @@
     - 's/ or (traces and traces.search(title)):$/:/'
     мутация_случай:
     - 'заметки-карточка-сети: разобранная названа в «Исправлено»'
-    - 'заметки-карточка-сети: неразобранные и названная именем копии — счётом 3'
+    - 'заметки-карточка-сети: неразобранные и названная именем копии — строкой о внутренней работе'
     - 'заметки-карточка-сети: имени копии в записи нет'
   # На слово «перезапусти поезд» ответ идёт и без новостей.
   scripts/test_release_train.py#news_restart:
@@ -3004,7 +3075,7 @@
     доказательство: python3 scripts/test_release_train.py --случай news_restart_answered
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
-    - 's/ or prefix.startswith(RESTARTED))$/)/'
+    - 's/ or base\["ход"\] == RESTARTED)$/)/'
     мутация_случай:
     - 'новость-перезапуск: на слово владельца ответ есть и без новостей'
   # Запись, написанная сменой, доходит и без законченных карточек.
@@ -4555,7 +4626,7 @@
     - 's@^    до: 50$@    до: 500@'
     мутация_случай:
     - 'боевой реестр: перечень RUNNER_SHADOW = ровно ['''', ''ворота''] · боевая строка RUNNER_SHADOW=''мутации'' → код 3'
-    - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''ворота мутации пробы'', ''ворота мутации пробы master'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
+    - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''ворота мутации пробы'', ''ворота мутации пробы master'', ''ворота мутации пробы master типовая'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
     - 'боевая строка RUNNER_KNOWN_HOSTS=''/home/user/x'' → код 3 — путь вне .ssh'
     - 'боевая строка REMOTE_RUNNER=''root@999.1.1.1'' → код 3 — октет больше 255'
     - 'боевой реестр: ATTACHMENT_MAX_MB=51 → код 3 — выше потолка Bot API'
@@ -10192,7 +10263,8 @@
     - 's@ gate.flake ok @ gate.flakeX ok @'
     - 's@\[ "${count:-0}" -ge 2 \]@[ "${count:-0}" -ge 99 ]@'
     - 's@timedelta(days=7)@timedelta(days=30)@'
-    - 's@ && \[\[ "|${HARNESS_GATES_NO_RECHECK:-}|" != \*"|$GATES_BASE|"\* \]\]; then$@; then@'
+    - 's@ && \[\[ "|${HARNESS_GATES_NO_RECHECK:-}|" != \*"|$GATES_BASE|"\* .*\]\]; then$@; then@'
+    - 's@ && "|${HARNESS_GATES_NO_RECHECK:-}|" != \*"|$name|"\* \]\]; then$@ ]]; then@'
     мутация_случай:
     - 'последовательно: счёт — зелёных 1, красных 1 (только настоящая), флейков 1'
     - 'последовательно: красная и соло названа «ПЛОХО · красная (код 3)» с выводом'
@@ -10200,6 +10272,7 @@
     - 'второй флейк той же проверки за неделю — «флейк 2 раз за 7 дней — починить»'
     - 'флейк старше 7 дней и флейк другой проверки не в счёт — «1 раз»'
     - 'HARNESS_GATES_NO_RECHECK: названная красная — без соло, флейк — с соло'
+    - 'HARNESS_GATES_NO_RECHECK «долгая 1/2»: запусков шардов 1/2 и 2/2 — (1, 2)'
   scripts/test_train_flake_retry.py:
     # Флейк выбора поезда: имя в записи хода и в «замок 1»; повтор — у обёртки (test_gates_flake_recheck).
     механизм: scripts/judge-slice.sh
@@ -16260,7 +16333,7 @@
     доказательство: python3 scripts/test_public_clean_map_ids.py
     подмена: из-копии
     мутация:
-    - 's@^            + (найти_карточки_в_дереве(сборка, карточки) if карточки else \[\])$@            + []@'
+    - 's@^            + (найти_карточки_в_дереве(build, cards, files) if cards else \[\]))$@            + [])@'
     - 's@^                ид -= _id_карточек(заготовка)$@                pass@'
     - 's@ + r")(?!\[\\w-\])")$@ + r")")@'
     - 's@^        raise ОтказКарты(f"карта проекта не прочитана ({отказ})") from отказ$@        return set()@'
@@ -18001,6 +18074,8 @@
     - 's@{path for status, path in changes if status == "A"}@set()@'
     - 's@^    found += missing_findings(\[name for name in by_inputs if name not in declared\],$@    found += missing_findings([],@'
     - 's@^        rebuild_for_checks(ctx, folder / "tree", tree, lists\[REBUILT_KEY\])$@        pass@'
+    - 's@^    return found + size_findings(ctx, master, tip, tree, index)$@    return found@'
+    - 's@ if task_id not in behind_door\]$@]@'
     мутация_случай:
     - 'п1: причина — предпроверка'
     - 'п2: код 0, отказов нет'
@@ -18045,6 +18120,8 @@
     - 'п34: новый файл ветки — сверка звалась — новый файл ветки дешёвым правилам не передан'
     - 'п34: имени сверки нет в gates.sh — отказ с именем — пропавшая сверка молча не зовётся'
     - 'п35: документ отстал в дереве слияния — пересобран, чисто — сверка судит отставший собранный документ'
+    - 'п37: крупная без spec: — карточка и цена'
+    - 'п37: дверь коммита — чисто'
   # Очередь слияния гонит выбранную тяжёлую пробу: --всё по разбору gates.sh, не по второму списку.
   scripts/test_merge_queue.py#heavy-all:
     механизм: scripts/lib/merge_queue_gates.py
@@ -19183,9 +19260,9 @@
     подмена: из-копии
     мутация:
     - 's/^    wait "\$runner_pid"; runner_rc=\$?$/    wait "$runner_pid"; runner_rc=$?; rc=$runner_rc/'
-    - 's/^        \[ "\$rc" = 11 \] && .*$/        [ "$rc" = 11 ] \&\& rc=10/'
+    - 's/^    if \[ "\$rc" = 11 \]; then$/    [ "$rc" != 11 ] || rc=10; if false; then/'
     - 's/^    TYPICAL_BG_PID=\$!$/    wait $!; TYPICAL_BG_PID=$$/'
-    - 's/^    if runner_has_typical "\${RUNNER_KINDS:-}"; then$/    if false; then/'
+    - 's/^    runner_has_typical "\${RUNNER_KINDS:-}" && { typical_two_machines .*$/    :/'
     - 's/^    typical_background_join || {/    typical_background_join; true || {/'
     - 's/^    \[ -z "\${TYPICAL_BG_PID:-}" \] || typical_background_stop$/    :/'
     - 's/ MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW TRAIN_TAKE_MASTER_GATES$/ MERGE_QUEUE_WAIT_MIN/'
@@ -19204,8 +19281,8 @@
     # Путь пробы и механизма один: «из-копии» подставил бы копию дважды.
     подмена: '-'
     мутация:
-    - 's@^            + (найти_в_истории(сборка, пары) if с_историей else \[\]))$@            + найти_в_истории(сборка, пары))@'
-    - 's@, "--без-истории" not in sys\.argv)$@, True)@'
+    - 's@ + (найти_в_истории(сборка, пары) if с_историей else \[\]))$@ + найти_в_истории(сборка, пары))@'
+    - 's@, "--без-истории" not in sys\.argv,$@, True,@'
     мутация_случай:
     - '--без-истории: след в истории не ищется и не называется'
     - '--без-истории: след в истории не ищется и не называется'
@@ -20799,6 +20876,10 @@
     - 's@дверь_открыта(id_задачи, чьё=\[чья for чья, _ in пары\])@дверь_открыта(id_задачи)@'
     - 's@"крупная работа без названной задачи", named)@"крупная работа без названной задачи")@'
     - 's@^        if not subjects:$@        if False:@'
+    - 's@^        if entry\["путь"\] in built:$@        if False:@'
+    - 's@^    built = built_at(git_range.partition("..")\[0\])$@    built = built_at(git_range.partition("..")[2])@'
+    - 's@^    orphans = sum(not ids and any(.*$@    orphans = sum(not ids for ids, _added in commits)@'
+    - 's@{record_merge.MECHANISMS}"), whole=True)$@{record_merge.MECHANISMS}"))@'
     мутация_случай:
     - 'А-1 отказ называет карточку и статус: «карточка hr.p в статусе plan»'
     - 'Б-2 ветка: два мелких коммита hr.w2 (вместе крупная) — commit-msg 1 про spec:'
@@ -20825,11 +20906,15 @@
     - 'В2-7 то же закрытие рядом с крупной работой hr.w1, дверь hr.w1 — код 1'
     - 'В2-5 дверь hr.p, она же крупная в plan, — код 0'
     - 'В3-1 итог крупный, крупных карточек нет: код 0 и предупреждение с обеими'
+    - 'П-1 ничей коммит из одних собранных документов: hr.w2 — код 0'
+    - 'П-5 ветка сама объявила свой код собранным — код 1'
+    - 'П-1 вменённым он не назван'
+    - 'П-6 350 строк руками в частично собранном документе — в цене, код 1'
   scripts/test_pipeline_queue_parity.py#price:
     механизм: scripts/pipeline.py
     доказательство: python3 scripts/test_pipeline_queue_parity.py
     подмена: PIPELINE_PRICE_UNDER_TEST
-    мутация: 's@    против = \[база\] if база else \[\]@    против = []@'
+    мутация: 's@\["--cached", \*(\[база\] if база else \[\])\] if@["--cached"] if@'
     мутация_случай: 'Б-2 ветка: два мелких коммита hr.w2 (вместе крупная) — commit-msg 1 про spec:'
   scripts/test_pipeline_queue_parity.py#queue:
     механизм: scripts/lib/merge_queue_gates.py
@@ -23594,10 +23679,10 @@
     доказательство: python3 scripts/test_remote_run_typical.py
     подмена: HARNESS_TYPICAL_SANDBOX
     мутация:
-    - 's@"--update-head-ok", @@'
-    - 's@:refs/tags/\*"@:refs/heads/tags/*"@'
-    - 's@:refs/remotes/\*"@:refs/heads/remotes/*"@'
-    - 's@^    if has_ref(f"refs/runs/{run}/копии"):$@    if False:@'
+    - 's@"refs/heads/master" if ref == "head"@"refs/heads/other" if ref == "head"@'
+    - 's@        if name.startswith("сборка/"):$@        if name.startswith("сборка/") and "/tags/" not in name:@'
+    - 's@        if name.startswith("сборка/"):$@        if name.startswith("сборка/") and "/remotes/" not in name:@'
+    - 's@^    if "копии" in versions:$@    if False:@'
     - 's@^    return subprocess.run(argv).returncode$@    return subprocess.run(argv).returncode and 0@'
     мутация_случай:
     - '(к1) код судьи — код тела коробки'
@@ -24664,7 +24749,7 @@
     - 's@"\$2/\.публичная-сборка" 2> /dev/null | head -1)@"$1/.публичная-сборка" 2> /dev/null | head -1)@'
     - 's@^        typical_taken "\$proshloe" "\$sborka" && { rm -rf "\$proshloe"; return 0; }$@        :@'
     - 's@^    key=\$(typical_key "\$proshloe" "\$CHECKLIST_BUILD")@    : > "$CHECKLIST_BUILD/.demon"; key=$(typical_key "$proshloe" "$CHECKLIST_BUILD")@'
-    - 's@здесь не перегоняется"; return 11; }@здесь не перегоняется"; return 1; }@'
+    - 's@здесь не перегоняется"; return 11$@здесь не перегоняется"; return 1@'
     - 's@^if \[ "\$TRAIN" = 1 \] \&\& \[ -n "\$TRAIN_ARG" \]; then$@if false; then@'
     мутация_случай:
     - 'г4) ключ паспорта 0 — 6г гонится'

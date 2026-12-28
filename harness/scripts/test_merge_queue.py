@@ -1511,6 +1511,90 @@ def case_t9_editor_between_read_and_write(tmp: Path) -> None:
           (1 < len(edits) < 100, "карта не закоммичена" in (refusal or ""), all(e in text for e in edits)))
 
 
+DONE_CARDS = "".join(f"  - id: d{n}\n    status: done\n" for n in range(12))
+
+
+def map_after_archive_move(tmp: Path, name: str, old: str, head: str, written: str) -> tuple:
+    """(отказ onto_head, карта на диске): в master карта old, затем head; писатель кладёт written,
+    перенеся карточки DONE_CARDS в архив, и ничего не коммитит."""
+    s = Stand(tmp / name)
+    s.change(s.proj, ARCHIVE, ARCHIVE_TEXT, "архив")
+    s.change(s.proj, "dev-map.yaml", old, "карта")
+    s.change(s.proj, "dev-map.yaml", head, "карта ушла вперёд")
+    s.write(s.proj, "dev-map.yaml", written.replace(DONE_CARDS, ""))
+    s.write(s.proj, ARCHIVE, ARCHIVE_TEXT + DONE_CARDS)
+    return load_queue(f"merge_queue_{name}").onto_head(s.proj, "dev-map.yaml"), s.read("dev-map.yaml")
+
+
+def case_t10_archive_move_from_head(tmp: Path) -> None:
+    # Поломка: перенесённые в архив карточки считаются отличием от HEAD, и базой писателя выходит
+    # старая ревизия, где их ещё не было, — ложный спор держит очередь кодом 4.
+    print("т10) писатель от HEAD перенёс много карточек в архив — записи ложатся без спора")
+    with_newcomer = MAP_TEXT + "  - id: new\n    status: plan\n    title: новичок\n    summary: пришёл после\n"
+    head = with_newcomer + DONE_CARDS
+    by_writer = ("t3\n    status: plan", "t3\n    status: wip")
+    refusal, text = map_after_archive_move(tmp, "t10", MAP_TEXT, head, head.replace(*by_writer))
+    check("т10: отказа нет", None, refusal)
+    check("т10: новичок и запись писателя на месте, перенесённые в карте не воскресли",
+          with_newcomer.replace(*by_writer), text)
+    # Последний коммит карты правил лишь карточку, которую затем перенесли: спорить не о чем.
+    old = head.replace("d5\n    status: done\n", "d5\n    status: wip\n    note: x\n")
+    refusal, text = map_after_archive_move(tmp, "t10b", old, head, head.replace(*by_writer))
+    check("т10: ревизии разнятся только перенесённой карточкой — отказа нет, запись легла",
+          (None, with_newcomer.replace(*by_writer)), (refusal, text))
+
+
+def case_t11_stale_snapshot_with_archive_move(tmp: Path) -> None:
+    # Поломка: перенос в архив объявляет писателя пишущим от HEAD — его старый снимок откатывает
+    # коммит карты, легший в master после чтения.
+    print("т11) старый снимок и перенос в архив — коммит master не откачен")
+    old = MAP_TEXT + DONE_CARDS
+    in_master = ("t2\n    status: plan", "t2\n    status: test")
+    by_writer = ("t3\n    status: plan", "t3\n    status: wip")
+    refusal, text = map_after_archive_move(tmp, "t11", old, old.replace(*in_master), old.replace(*by_writer))
+    check("т11: t2 test (master) и t3 wip (писатель) целы, перенесённые ушли",
+          (None, MAP_TEXT.replace(*in_master).replace(*by_writer)), (refusal, text))
+    # Снимок старше самих перенесённых карточек: в архив их унёс другой писатель, прочитавший HEAD.
+    refusal, text = map_after_archive_move(tmp, "t11b", MAP_TEXT, MAP_TEXT.replace(*in_master) + DONE_CARDS,
+                                           MAP_TEXT.replace(*by_writer))
+    check("т11: снимок без перенесённых карточек — t2 test цел, они в карте не воскресли",
+          (None, MAP_TEXT.replace(*in_master).replace(*by_writer)), (refusal, text))
+
+
+def case_t12_archive_move_keeps_head_edit(tmp: Path) -> None:
+    # Поломка: HEAD и прочитанная ревизия разнятся только перенесённой карточкой, и её правка в master
+    # молча уступает версии из архива; карточка, возвращённая из архива в карту, пропадает из обоих мест.
+    print("т12) карточку правили или вернули в master, писатель по старому снимку держит её в архиве")
+    in_master = ("d5\n    status: done\n", "d5\n    status: wip\n    note: вернули\n")
+    old = MAP_TEXT + DONE_CARDS
+    refusal, _ = map_after_archive_move(tmp, "t12", old, old.replace(*in_master), old)
+    check("т12: правка d5 в master не уступает архиву молча — отказ", True, "карта не закоммичена" in (refusal or ""))
+    # Снимок старше самой карточки: в архив её унёс другой писатель, а master правил после.
+    s = Stand(tmp / "t12c")
+    first = MAP_TEXT.replace("  - id: t1\n", "  - id: d5\n    status: done\n  - id: t1\n").replace(
+        "t1\n    status: plan", "t1\n    status: test")
+    for text in (MAP_TEXT, first, first.replace(*in_master)):
+        s.change(s.proj, "dev-map.yaml", text, "карта")
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+    s.write(s.proj, ARCHIVE, ARCHIVE_TEXT + "  - id: d5\n    status: done\n")
+    refusal = load_queue("merge_queue_t12c").onto_head(s.proj, "dev-map.yaml")
+    check("т12: снимок без d5, правка d5 в master не уступает архиву — отказ называет d5", True, "d5" in (refusal or ""))
+    s = Stand(tmp / "t12b")
+    returned = "  - id: d5\n    status: done\n"
+    rest = "".join(f"  - id: z{n}\n    status: done\n" for n in range(4))
+    s.change(s.proj, "dev-map.yaml", MAP_TEXT, "карта")
+    s.change(s.proj, ARCHIVE, ARCHIVE_TEXT + returned + rest, "архив")
+    s.change(s.proj, ARCHIVE, ARCHIVE_TEXT + rest, "d5 ушла из архива")
+    s.change(s.proj, "dev-map.yaml", MAP_TEXT.replace("  - id: t1\n", returned + "  - id: t1\n"), "d5 вернулась в карту")
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+    s.write(s.proj, ARCHIVE, ARCHIVE_TEXT + returned + rest + "  - id: z9\n    status: done\n")
+    mq = load_queue("merge_queue_t12b")
+    refusals = [mq.onto_head(s.proj, path) for path in ("dev-map.yaml", ARCHIVE)]
+    check("т12: возвращённая d5 — в карте и не в архиве, записи писателя целы", ([None, None], 1, 0, True, True),
+          (refusals, s.read("dev-map.yaml").count("id: d5\n"), s.read(ARCHIVE).count("id: d5\n"),
+           "t3\n    status: wip" in s.read("dev-map.yaml"), "id: z9\n" in s.read(ARCHIVE)))
+
+
 def devmap_checks(s: Stand) -> list:
     path = s.logs / "stub-devmap.log"
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -3876,7 +3960,7 @@ def case_p37_adaptive_batch_size(tmp: Path) -> None:
     # без потолка — 5 при потолке 4; размер не читается из файла — пачка из 5 одним блоком.
     print("П37) размер пачки: +2 за зелёную, вдвое за красную, потолок, файл состояния")
     s = Stand(tmp / "П37")
-    set_conf(s, MERGE_QUEUE_BATCH_MAX="12")
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="12", MERGE_QUEUE_BATCH_MIN="1")
     put_batch_size(s, 3)
     trees = [s.tree(f"p37{x}") for x in "abcde"]
     for (_, wt), name in zip(trees, "abcef"):
@@ -3910,6 +3994,38 @@ def case_p37_adaptive_batch_size(tmp: Path) -> None:
     res = submit_batch(s, "П37 снижен", [b for b, _ in low])
     sizes = {len((res[b][1].get("пачка") or {}).get("ветки") or []) for b, _ in low}
     check("П37: потолок 2 при размере 9 в файле — пачки не больше 2", 2, max(sizes))
+
+
+def case_p37c_batch_floor(tmp: Path) -> None:
+    """Размер не падает ниже MERGE_QUEUE_BATCH_MIN: на размере 1 каждый прогон ворот берёт
+    одну ветку при полной очереди."""
+    # Поломка: предел только при записи — прежний файл с 1 даёт пачку из одной; предел выше
+    # потолка — потолок 2 не держит.
+    print("П37в) нижний предел размера: умолчание 4, ключ, не выше потолка")
+    s = Stand(tmp / "П37в")
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="12")
+    put_batch_size(s, 1)
+    trees = [s.tree(f"p37v{x}") for x in "abcd"]
+    for (_, wt), name in zip(trees, ("a.txt", "b.txt", "c.txt", "d.txt")):
+        s.change(wt, name, f"{name}-p37v\n")
+    res = submit_batch(s, "П37в", [b for b, _ in trees])
+    first = (res[trees[0][0]][1].get("пачка") or {}).get("ветки") or []
+    check("П37в: в файле размер 1 — взята пачка из 4", 4, len(first))
+    put_batch_size(s, 4)
+    branch, wt = s.tree("p37vr")
+    s.change(wt, "GATE_RED", "красная\n")
+    code = submit_batch(s, "П37в красная", [branch])[branch][0]
+    check("П37в: красная пачка — код 3, размер 4, не 2", (3, 4), (code, batch_size_state(s)))
+    mq = load_queue("merge_queue_floor")
+    red = types.SimpleNamespace(guilty=("e",), green=[], rest=[])
+    sizes = {}
+    for floor, ceiling in ((None, 12), (6, 12), (4, 2)):
+        ctx = types.SimpleNamespace(queue_dir=s.logs / "merge-queue", batch_max=ceiling,
+                                    batch_min=mq.batch_floor({"MERGE_QUEUE_BATCH_MIN": floor}, ceiling))
+        put_batch_size(s, 1)
+        sizes[floor, ceiling] = (mq.batch_size(ctx), mq.next_batch_size(8, red, None, ctx.batch_min, ceiling))
+    check("П37в: умолчание 4, ключ 6, предел 4 при потолке 2 — 2",
+          {(None, 12): (4, 4), (6, 12): (6, 6), (4, 2): (2, 2)}, sizes)
 
 
 def case_p37b_size_kept_without_branch_fault(tmp: Path) -> None:
@@ -4675,6 +4791,9 @@ def case_queue_keys_in_sample(tmp: Path) -> None:
     batch = next((i for i, l in enumerate(lines) if re.fullmatch(r'MERGE_QUEUE_BATCH_MAX="?4"?', l)), -1)
     check("К: потолок 4 в образце, над ним комментарий о потолке", (True, True),
           (batch > 0, batch > 0 and "потолок" in lines[batch - 1]))
+    floor = next((i for i, l in enumerate(lines) if re.fullmatch(r'MERGE_QUEUE_BATCH_MIN="?4"?', l)), -1)
+    check("К: нижний предел 4 в образце, над ним комментарий о пределе", (True, True),
+          (floor > 0, floor > 0 and "предел" in lines[floor - 1]))
     check("К: ключа MERGE_QUEUE_BISECT_MAX в образце нет", False,
           any(l.startswith("MERGE_QUEUE_BISECT_MAX=") for l in lines))
 
@@ -5804,8 +5923,7 @@ def tail_limit(tmp: Path, label: str, limit: int, **conf: str) -> None:
     с именем раньше B и размер пачки 2 (красная пачка режет его вдвое). После limit хвостов
     A_{limit+1} кладётся ПОСЛЕ B: без «одна» пачка [B, A] слила бы B зелёным префиксом."""
     s = Stand(tmp / label)
-    if conf:
-        set_conf(s, **conf)
+    set_conf(s, MERGE_QUEUE_BATCH_MIN="2", **conf)
     guilty = [s.tree(f"{label}-a{k}") for k in range(1, limit + 2)]
     for _, wt in guilty:
         s.change(wt, "GATE_RED", "красная\n")
@@ -6046,6 +6164,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_t3_map_weeded,
          # старый снимок карты писателя откатывал master (2e72b0bac 13.12): красный до кода
          case_t4_stale_map_snapshot, case_t5_stale_map_conflict, case_t9_editor_between_read_and_write,
+         case_t10_archive_move_from_head, case_t11_stale_snapshot_with_archive_move,
+         case_t12_archive_move_keeps_head_edit,
          case_t7_merge_waits_map_writer, case_t8_fast_lane_map_lock_busy,
          case_u_broken_map, case_tj_dirty_task_journal,
          # сбой после сдвига master (С14, 23.12): красные до кода
@@ -6085,7 +6205,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_p39_notes_shift_no_gates,
          case_p39c_shift_data_no_gates,
          # размер пачки по обстановке (владелец 29.11): красные до кода
-         case_p37_adaptive_batch_size, case_p37b_size_kept_without_branch_fault,
+         case_p37_adaptive_batch_size, case_p37c_batch_floor, case_p37b_size_kept_without_branch_fault,
          # дежурный по расписанию дослуживает сирот ушедших сессий
          case_duty_serves_orphans,
          # дежурный уступает выпуску (06.12: петля «взял → вернул» держала замок, поезд стоял)

@@ -8,17 +8,7 @@ def built_files(where: Path, onto: str) -> dict[str, str]:
     """{собранный документ: его генератор} — записи реестра с полем `собирает:`, как их находит
     update.py. Реестр читается из onto, а не из дерева посреди rebase: там он сам может быть
     в конфликте."""
-    raw = blob(where, onto, "harness/config/mechanisms.yaml")
-    try:
-        records = (load_yaml(raw) or {}).get("механизмы", []) if raw else []
-    except yaml.YAMLError:
-        # Сломанный реестр в master не повод валить подачу исключением: собранных документов
-        # не узнать, а красный реестр скажут ворота.
-        return {}
-    # `собирает:` — строка или список: один генератор может собирать несколько документов
-    # (build-docs.py). Строку оборачиваем в список, дальше одна форма.
-    return {doc: item["файл"] for item in records if item.get("собирает")
-            for doc in ([item["собирает"]] if isinstance(item["собирает"], str) else item["собирает"])}
+    return record_merge.built_docs(blob(where, onto, record_merge.MECHANISMS))
 
 
 def run_generator(where: Path, generator: str, *args: str) -> bool:

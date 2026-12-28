@@ -39,10 +39,12 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "harness/config/check-shards.yaml"
 ROLLBACK = "обновление: откат укладки"
 QUESTION = "обновление: вопрос о прежних файлах"
+TRAIN = "поезд выпусков"
 SUITES = {
     ROLLBACK: os.environ.get("SHARDS_SUITE_UPDATE") or str(ROOT / "scripts/test_update_layout_rollback.py"),
     QUESTION: str(ROOT / "scripts/test_update_stale_question.py"),
     "очередь слияния": os.environ.get("SHARDS_SUITE_QUEUE") or str(ROOT / "scripts/test_merge_queue.py"),
+    TRAIN: os.environ.get("SHARDS_SUITE_TRAIN") or str(ROOT / "scripts/test_release_train.py"),
 }
 SELECT = os.environ.get("SHARDS_SELECT") or str(ROOT / "scripts/select-checks.py")
 LIB = os.environ.get("GATES_CHECK_LIB") or str(ROOT / "scripts/lib/gates_check.sh")
@@ -121,7 +123,7 @@ def write_data(tmp: Path, data: dict, count: int) -> Path:
 
 def judge_selection(data: dict, tmp: Path) -> None:
     files = {ROLLBACK: "scripts/test_update_layout_rollback.py", QUESTION: "scripts/test_update_stale_question.py",
-             "очередь слияния": "scripts/test_merge_queue.py"}
+             "очередь слияния": "scripts/test_merge_queue.py", TRAIN: "scripts/test_release_train.py"}
     for count in (4, 3):
         data_path = write_data(tmp, data, count)
         for check, path in files.items():
@@ -193,7 +195,7 @@ def judge_gates(data: dict, tmp: Path) -> None:
 def main() -> int:
     data = yaml.safe_load(DATA.read_text(encoding="utf-8")) or {}
     entries = {s.get("проверка"): s.get("число") for s in data.get("шарды") or []}
-    want = {ROLLBACK: 5, QUESTION: 2, "очередь слияния": 4}
+    want = {ROLLBACK: 5, QUESTION: 2, "очередь слияния": 4, TRAIN: 6}
     case(f"данные: шарды {want}, образец имени есть", entries == want
          and "{i}" in str(data.get("имя", "")) and "{проверка}" in str(data.get("имя", "")),
          f"{DATA}: {data}")

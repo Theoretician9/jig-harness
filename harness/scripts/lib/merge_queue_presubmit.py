@@ -162,11 +162,27 @@ def card_index(node, found: dict | None = None) -> dict:
     return found
 
 
-def pipeline_findings(trailers: str, map_raw: bytes | None) -> list[Finding]:
+def size_findings(ctx: Context, master: str, tip: str, tree: str, index: dict) -> list[Finding]:
+    """Крупная карточка без spec: — той же меркой, что у ворот. Пересборки документов после rebase здесь
+    ещё нет: целиком собранные документы цены не добавляют и там, а собранный частично она меняет на строки."""
+    env = gate_env(ctx.project, master, tip)
+    if pipeline_gate is None or ("HARNESS_PIPELINE_FORCE" in env and "HARNESS_PIPELINE_DOOR_CARDS" not in env):
+        return []
+    behind_door = env.get("HARNESS_PIPELINE_DOOR_CARDS", "").split()
+    named = [task_id for task_id in env["HARNESS_PIPELINE_DEV_MAP"].split() if task_id not in behind_door]
+    large = pipeline_gate.large_without_spec(ctx.project, master, tree, tip, index, named)
+    if large is None:
+        return [Finding(NO_VERDICT, "пайплайн", "git не отдал состав ветки: цену карточек считать не из чего")]
+    return [Finding("пайплайн", task_id, f"работа крупная (цена {value}), а поля spec: в карточке нет: привязать "
+                    "спеку или открыть честную дверь на коммите") for task_id, value in large.items()]
+
+
+def pipeline_findings(ctx: Context, master: str, tip: str, tree: str, map_raw: bytes | None) -> list[Finding]:
     """Трейлер Dev-Map ветки против карты ветки поверх master — та часть суда гейта пайплайна
-    (scripts/check-pipeline.py: tasks_to_judge, проверить_взятие), на которой отказали 13 из 16 «пайплайнов»
-    13.12: карточка есть в карте, она не в plan и не в беклоге, глубина не заготовка автомата. Целый
-    check-pipeline.py на дереве — минуты; полный суд остаётся у ворот очереди."""
+    (scripts/check-pipeline.py: tasks_to_judge, проверить_взятие), дающая больше всего отказов
+    «пайплайн»: карточка есть в карте, она не в plan и не в беклоге, глубина не заготовка автомата, — и цена
+    работы (size_findings). Целый check-pipeline.py на дереве — минуты: бумаги и закрытие судят ворота."""
+    trailers = branch_trailers(ctx.project, tip, master)
     if not trailers:
         return []
     try:
@@ -186,7 +202,7 @@ def pipeline_findings(trailers: str, map_raw: bytes | None) -> list[Finding]:
         else:
             continue
         found.append(Finding("пайплайн", task_id, todo))
-    return found
+    return found + size_findings(ctx, master, tip, tree, index)
 
 
 def table_entries(raw: bytes | None, key: str) -> dict | None:
@@ -451,7 +467,7 @@ def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
         found += untracked_findings(ctx, tree, changes)
         if any(table.branch for table in tables):
             jobs.append(pool.submit(text_findings, ctx, master, tree, tables, env, folder))
-        jobs.append(pool.submit(pipeline_findings, branch_trailers(ctx.project, tip, master), map_raw))
+        jobs.append(pool.submit(pipeline_findings, ctx, master, tip, tree, map_raw))
         return [finding for job in jobs for finding in job.result()] + found
 
 

@@ -75,7 +75,7 @@ test_consent_buttons.py): окружение судье не хозяин. Teleg
 не сказал иного (say(real=False) — подложная строка журнала входящих).
 Механизм — рядом или HARNESS_RELEASE_TRAIN (дверь для мутаций копии).
 
-Прогон: python3 scripts/test_release_train.py [--случай <имя>]
+Прогон: python3 scripts/test_release_train.py [--случай <имя>] [--шард i/N] [--список]
 (и `python3 scripts/release-train.py --selftest` — тот же прогон).
 """
 from __future__ import annotations
@@ -83,6 +83,7 @@ from __future__ import annotations
 import datetime as dt
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -91,6 +92,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -218,6 +220,13 @@ if "без_строки" in step:
     print(step.get("вывод") or "ОТКАЗ")
     sys.exit(int(step["без_строки"]))
 time.sleep(float(step.pop("сон", 0)))
+published = step.pop("опубликовал", None)  # {сборка, файл, текст}: в тег ложится не то, что дал ход
+if published:
+    git = ["git", "-C", published["сборка"], "-c", "user.name=t", "-c", "user.email=t@t"]
+    with open(os.path.join(published["сборка"], published["файл"]), "w", encoding="utf-8") as fh:
+        fh.write(published["текст"])
+    for command in (["add", "-A"], ["commit", "-qm", "выпуск"], ["tag", step["тег"]]):
+        subprocess.run([*git, *command], check=True, capture_output=True)
 print(step.pop("печать", ""), flush=True)
 sys.stdout.buffer.write(bytes.fromhex(step.pop("байты", "")))
 sys.stdout.buffer.flush()
@@ -727,8 +736,8 @@ def case_state2_green(root: Path) -> None:
     msgs = [m for m in s.messages() if "Выпуск" in m]
     check("сост2: владельцу одна весть — итог выпуска", 1, len(s.messages()))
     # Оглашение замка 3: непроверенное едет и названо (И-4), состав — числом.
-    check("сост2: сообщение — тег, «2 задач», «Ждут твоей проверки: 1 — непроверенная», без hr.", True,
-          len(msgs) == 1 and has(msgs[0], "v0.2.0", "2 задач", "Ждут твоей проверки: 1 — непроверенная")
+    check("сост2: сообщение — тег, «Закончено задач: 2», «Ждут твоей проверки: 1 — непроверенная», без hr.", True,
+          len(msgs) == 1 and has(msgs[0], "v0.2.0", "Закончено задач: 2.", "Ждут твоей проверки: 1 — непроверенная")
           and "hr." not in msgs[0])
     check("сост2: «на» строки — логическое время хода", at("12:05"), day.get("на"))
 
@@ -764,8 +773,9 @@ def case_state3_previous_green(root: Path) -> None:
     check("сост3: тег v0.2.0", "v0.2.0", day.get("тег"))
     msgs = s.said()
     check("сост3: владельцу одно сообщение", 1, len(msgs))
-    check("сост3: сообщение — «прошл…» срез и имя красной", True,
-          bool(msgs) and has(msgs[0], "прошл", "проба-икс"))
+    check("сост3: владельцу — что вышло; срез и имя красной — в журнале", (True, False, False, "проба-икс"),
+          (bool(msgs) and msgs[0].startswith("Выпуск v0.2.0 вышел."), "срез" in "".join(msgs),
+           "проба-икс" in "".join(msgs), day.get("красные_свежего")))
     keys = [a[a.index("--key") + 1] for a in s.alerts(1) if "--key" in a]
     check("сост3: карточка на красную проверку — ключ release-train:red-<sha1 имени>",
           [red_key("проба-икс")], keys)
@@ -850,9 +860,9 @@ def case_departure_message(root: Path) -> None:
     s.go()
     msgs = s.messages()
     # Весть одна — итог хода: «ушёл» до publish.sh при отказе чек-листа шла парой с «не ушёл».
-    check("весть-выхода: одна весть — итог «Выпуск v0.2.0: 2 задач», «Ждут твоей проверки: 1 — непроверенная», без hr.", True,
-          len(msgs) == 1 and msgs[0].startswith("Выпуск v0.2.0:")
-          and has(msgs[0], "2 задач", "Ждут твоей проверки: 1 — непроверенная") and "hr." not in msgs[0])
+    check("весть-выхода: одна весть — итог «Выпуск v0.2.0 вышел», «Ждут твоей проверки: 1 — непроверенная», без hr.", True,
+          len(msgs) == 1 and msgs[0].startswith("Выпуск v0.2.0 вышел.")
+          and has(msgs[0], "Ждут твоей проверки: 1 — непроверенная") and "hr." not in msgs[0])
     check("весть-выхода: ни вопроса, ни просьбы ответить", False,
           any(word in m for m in msgs for word in ("ответь", "?", "перезапусти", "Стоп")))
     long = Stand(root, "весть-длинная")
@@ -1375,8 +1385,8 @@ def case_restart_after_stop(root: Path) -> None:
     check("перезапуск: train.day — выпуск, состояние 2, срез P2", (2, p3),
           (s.day().get("состояние"), s.day().get("срез_пакета")))
     said = s.messages()[mark:]
-    check("перезапуск: владельцу — срез (P2) и состав («задач»)", True,
-          any(has(m, p3[:7], "задач") for m in said))
+    check("перезапуск: владельцу — выпуск и состав, без номера среза; в журнале — перезапуск", (True, False, "перезапуск"),
+          (any(has(m, "вышел.", "Закончено задач: ") for m in said), any(p3[:7] in m for m in said), s.day().get("ход")))
     s.train("--ход", "--на", at("14:05"))
     check("перезапуск: слово действует один раз — ход 14:05 не едет", 1, len(s.published_args()))
 
@@ -2472,7 +2482,9 @@ def case_reds_held_green_rides(root: Path) -> None:
     check("зелёный-ждёт: временный отказ прошёл — едет зелёный, свежий красный не гонится",
           ([["--поезд", s.p2], ["--поезд", s.p1], ["--поезд", s.p1]], "прошлый зелёный", "v0.2.0"),
           (s.published_args(), s.day().get("решение"), s.day().get("тег")))
-    check("зелёный-ждёт: одна весть, красная названа", [True], ["проба-икс" in m for m in s.said()])
+    check("зелёный-ждёт: одна весть — о выпуске; красная свежего среза — в журнале", ([True], [False], "проба-икс"),
+          ([m.startswith("Выпуск v0.2.0 вышел.") for m in s.said()], ["проба-икс" in m for m in s.said()],
+           s.day().get("красные_свежего")))
     k, _, _ = reds_retry(root, "зелёный-снова", ("проба-икс",), green={"состояние": "чек-лист"})
     k.plan({k.p1: {"состояние": "чек-лист"}})
     k.train("--ход", "--на", at("12:10"))
@@ -3076,8 +3088,9 @@ def case_retry_red_no_wait(root: Path) -> None:
     s.train("--ход", "--на", at("12:10"))
     check("повтор-сразу: отказ до ворот после красного, новый срез, очередь занята — повтор едет сразу на P3", [["--поезд", s.p2], ["--поезд", p3]],
           s.published_args())
-    check("повтор-сразу: весть итога называет повтор после красных", True,
-          any(m.startswith("Выпуск") and "повтор после красных" in m for m in s.messages()[s.mark:]))
+    said = [m for m in s.messages()[s.mark:] if m.startswith("Выпуск")]
+    check("повтор-сразу: весть итога — без слов о повторе и срезе, повтор — в журнале", (1, [], "повтор после красных"),
+          (len(said), [w for w in ("повтор", "красн", "срез") if w in "".join(said)], s.day().get("ход")))
 
 
 def case_checklist_one_message(root: Path) -> None:
@@ -3148,7 +3161,7 @@ def case_cars_cut_at_n(root: Path) -> None:
     check("прицепы-срез: выпущена пара 20-го прицепа, состав — 20 задач",
           (2, cars[19][0], cars[19][1], 20), (d.get("состояние"), d.get("срез_проекта"), d.get("срез_пакета"),
                                               d.get("задач")))
-    check("прицепы-срез: весть выпуска — 20 задач", True, any(m.startswith("Выпуск v0.2.20: 20 задач") for m in s.said()))
+    check("прицепы-срез: весть выпуска — одна, без счёта задач", True, any(m.startswith("Выпуск v0.2.20 вышел.") for m in s.said()))
     s.train("--ход", "--на", at("12:10"))
     check("прицепы-срез: следующий ход — 40-й прицеп (остальные ждали)", ["--поезд", cars[39][1]],
           (s.published_args() or [[]])[-1])
@@ -3230,29 +3243,34 @@ def case_cars_live_code(root: Path) -> None:
     # Страж: правка поезда едет в master сразу, идущий ход работает кодом, загруженным на заходе.
     # Поломка, которую ловит: ход перечитывает свой файл или библиотеку после зова publish.sh
     # (перезапуск себя, ленивый импорт, зов соседнего скрипта поезда) — правка вступила бы посреди хода.
-    s = Stand(root, "живой-код")
-    s.plan({s.p2: {**RELEASED, "сон": 3}})
-    code = s.yard / "code"
-    shutil.copytree(TRAIN.parent / "lib", code / "lib", ignore=shutil.ignore_patterns("__pycache__"))
-    for name in (TRAIN.name, "vitrina_status.py", "version.py"):
-        if (TRAIN.parent / name).exists():
-            shutil.copy2(TRAIN.parent / name, code / name)
-    s.mark_said()
-    proc = s.start("--ход", "--на", at("12:05"), code=code / TRAIN.name)
-    deadline = time.monotonic() + 30
-    while not s.publish_calls() and time.monotonic() < deadline and proc.poll() is None:
-        time.sleep(0.1)
-    for path in code.rglob("*.py"):
-        path.write_text('raise SystemExit("ход прочёл живой файл поезда")\n', encoding="utf-8")
-    try:
-        out = proc.communicate(timeout=RUN_CAP_SEC)[0]
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out = "предел времени"
-    check("живой-код: правка файлов поезда во время хода — ход доехал своим кодом",
-          (0, "выпуск", True, False),
-          (proc.returncode, s.day().get("решение"), any(m.startswith("Выпуск") for m in s.said()),
-           "живой файл" in out))
+    for name, publishes in (("свежий срез", 1), ("прошлый зелёный", 2)):
+        s = Stand(root, f"живой-код-{publishes}", dev_map=DEV_MAP.replace("status: done", "status: test"))
+        slow = {**RELEASED, "сон": 3}
+        s.plan({s.p2: slow})
+        if publishes == 2:
+            s.green_slice(s.p1, s.s1)
+            s.plan({s.p2: RED, s.p1: slow})
+        code = s.yard / "code"
+        shutil.copytree(TRAIN.parent / "lib", code / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        for part in (TRAIN.name, "vitrina_status.py", "version.py", "transliterate.py"):
+            shutil.copy2(TRAIN.parent / part, code / part)
+        s.mark_said()
+        proc = s.start("--ход", "--на", at("12:05"), code=code / TRAIN.name)
+        deadline = time.monotonic() + 60
+        while len(s.publish_calls()) < publishes and time.monotonic() < deadline and proc.poll() is None:
+            time.sleep(0.1)
+        for path in code.rglob("*.py"):
+            path.write_text('raise SystemExit("ход прочёл живой файл поезда")\n', encoding="utf-8")
+        try:
+            out = proc.communicate(timeout=RUN_CAP_SEC)[0]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out = "предел времени"
+        said = "".join(s.said())
+        check(f"живой-код ({name}): правка файлов поезда во время хода — ход доехал своим кодом",
+              (0, "v0.2.0", True, True, False),
+              (proc.returncode, s.day().get("тег"), said.startswith("Выпуск"), "Ждут твоей проверки" in said,
+               "живой файл" in out))
 
 
 def cuts(s: Stand) -> list[dict]:
@@ -3691,9 +3709,11 @@ def case_notes_drafted(root: Path) -> None:
     added = next((p for p in sections if p.startswith("Добавлено")), "")
     check("заметки-черновик: починка — в «Исправлено», разработка — в «Добавлено»", (True, True),
           ("Панель не теряет кнопку режима" in fixed, "Поезд сам пишет запись о выпуске" in added))
-    check("заметки-черновик: письмо копии и жаргон — не пунктами, а счётом «2» одной строкой",
-          (False, False, True), ("? от sample-35" in top, "dev-map" in top,
-                                 any("2" in line and "служебн" in line for line in top.splitlines())))
+    check("заметки-черновик: письмо копии и жаргон — не пунктами, а одной строкой о внутренней работе",
+          (False, False, 1), ("? от sample-35" in top, "dev-map" in top, top.count("внутренняя работа")))
+    check("заметки-черновик: «для вас» называет задачи выпуска, а не их число", (True, None),
+          ("- Главное в выпуске: Панель не теряет кнопку режима; Поезд сам пишет запись о выпуске." in top,
+           re.search(r"\d+ правок|собран поездом|служебных правок", top)))
     check("заметки-черновик: прошлая запись цела под новой", True, "## 2026-11-17 — Выпуск 0.1.0" in text)
 
 
@@ -3805,8 +3825,8 @@ def case_news_only_finished(root: Path) -> None:
           tuple(has(t, "Панель не теряет кнопку режима", "Поезд сам пишет запись о выпуске") for t in (notes, text)))
     check("новость-законченное: plan и wip не названы ни в записи, ни в вести", [],
           [w for w in ("Лимиты мерить живьём", "Половина кода уехала") for t in (notes, text) if w in t])
-    check("новость-законченное: и не сосчитаны — служебных нет, ждут проверки 2, в вести 2 задач", (False, True, True),
-          ("служебн" in notes + text, "Ждут твоей проверки: 2 — " in text, "Выпуск v0.2.0: 2 задач" in text))
+    check("новость-законченное: и не сосчитаны — служебных нет, ждут проверки 2, в журнале 2 задачи", (False, True, 2),
+          ("внутренняя работа" in notes + text, "Ждут твоей проверки: 2 — " in text, s.day().get("задач")))
 
 
 def case_news_nothing_finished(root: Path) -> None:
@@ -3847,8 +3867,8 @@ def case_news_parts(root: Path) -> None:
     s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
     s.go()
     notes, text = sent_notes(s), (s.said() or [""])[0]
-    check("новость-части: весть считает готовую часть, «0 задач» в ней нет", (True, False),
-          (text.startswith("Выпуск v0.2.0: готовых частей начатых задач: 1 "), "0 задач" in text))
+    check("новость-части: весть о готовой части идёт, счёта задач и частей в ней нет", (True, None),
+          (text.startswith("Выпуск v0.2.0 вышел."), re.search(r"\d+ задач|частей", text)))
     check("новость-части: часть названа в записи и в вести", (True, True),
           tuple("Ночная починка карты не возвращает старые статусы" in t for t in (notes, text)))
     check("новость-части: прежняя часть и пункт без слов для человека не названы", [],
@@ -3885,7 +3905,7 @@ def case_news_closed_later(root: Path) -> None:
     s.go(day="2026-11-19")
     text = (s.said() or [""])[0]
     check("новость-закрыта-позже: названа одна карточка — с кодом", (True, True, []),
-          (text.startswith("Выпуск v0.3.0: 1 задач"), "Помощник не отправляет код сам" in text,
+          (text.startswith("Выпуск v0.3.0 вышел."), "Помощник не отправляет код сам" in text,
            [w for w in ("Письмо без кода", "Дубль другой", "Погасшая тревога") if w in text]))
 
 
@@ -3898,7 +3918,7 @@ def case_news_restart_answered(root: Path) -> None:
     mark = len(s.messages())
     s.train("--ход", "--на", at("14:00"))
     check("новость-перезапуск: на слово владельца ответ есть и без новостей", True,
-          any(has(m, "Выпуск v0.2.0", "перезапуск", "0 задач") for m in s.messages()[mark:]))
+          any(m.startswith("Выпуск v0.2.0 вышел.") for m in s.messages()[mark:]))
 
 
 def case_news_shift_unfinished(root: Path) -> None:
@@ -4004,6 +4024,48 @@ def published_stand(root: Path, name: str, package_notes: str, published: str) -
     git(build, "tag", "v0.1.0")
     s.knobs["PUBLIC_BUILD_DIR"] = str(build)
     return s
+
+
+def case_release_message_published(root: Path) -> None:
+    # Выпуск v0.27.0: запись исправили, пока шли ворота, опубликовали исправленную, а владельцу ушёл
+    # черновик из памяти хода. Поломка, которую ловит: весть не из опубликованного тега — на свежем
+    # срезе или на прошлом зелёном; без новостей в опубликованной записи весть всё равно идёт по памяти.
+    fixed = TRAIN_ENTRY_PUBLISHED.replace("Выпуск 0.1.0", "Выпуск 0.2.0")
+    line = "Исправленная после хода строка."
+    text = "# Что нового\n\n" + re.sub(r"(?m)^- .*$", f"- {line}", fixed)
+    for name, green in (("свежий", False), ("зелёный", True)):
+        s = published_stand(root, f"весть-тег-{name}", PUBLISHED_OLDER, PUBLISHED_OLDER)
+        head = git(s.pkg, "rev-parse", "HEAD")
+        out = {**RELEASED, "тег": "v0.2.0", "опубликовал": {"сборка": s.knobs["PUBLIC_BUILD_DIR"], "файл": NOTES, "текст": text}}
+        if green:
+            green_head = git(s.pkg, "rev-parse", "HEAD~1")
+            s.green_slice(green_head, json.loads((s.logs / "stub-slices.json").read_text(encoding="utf-8"))[green_head])
+            s.plan({head: RED, green_head: out})
+        else:
+            s.plan({head: out})
+        s.go()
+        said = "".join(s.said()).partition("Ждут твоей проверки")[0]
+        check(f"весть-тег ({name}): владельцу — опубликованная запись, а не память хода", (True, False),
+              (line in said, "Панель не теряет кнопку режима" in said))
+
+
+def case_notes_copy_names(root: Path) -> None:
+    # Поломка, которую ловит: имя чужой установки, записанное по-русски, в другом порядке слов и в
+    # падеже, проходит в публичную запись — образец знает только «имя-копии» латиницей.
+    dev_map = NOTES_DEV_MAP + (
+        '      - {id: hr.n1, status: test, title: "Письма от Верблюда доходят", завёл: смена}\n'
+        '      - {id: hr.n2, status: test, title: "Выкат verblud-crm не виснет", завёл: смена}\n'
+        '      - {id: hr.n3, status: test, title: "Сервер видит обновление", завёл: смена}\n')
+    s = notes_stand(root, "заметки-имена-копий", dev_map=dev_map, tasks=(*NOTES_TASKS, "hr.n1", "hr.n2", "hr.n3"))
+    servers = s.yard / "net" / "серверы"
+    servers.mkdir(parents=True)
+    (servers / "verblud-crm.md").write_text("копия\n", encoding="utf-8")
+    with open(s.harness, "a", encoding="utf-8") as fh:
+        fh.write(f'EVOLUTION_DIR="{servers.parent}"\n')
+    s.go()
+    text = sent_notes(s)
+    check("заметки-имена-копий: ни по-русски, ни латиницей; прочее название цело", (False, False, True),
+          ("Верблюд" in text, "verblud" in text, "Сервер видит обновление" in text))
 
 
 def case_notes_published_history_kept(root: Path) -> None:
@@ -4429,6 +4491,9 @@ question = open(args[args.index("--вопрос-файл") + 1], encoding="utf-8
 with open(os.path.join(LOG, "stub-model.log"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps({{"доводы": args, "вопрос": question}}, ensure_ascii=False) + "\n")
 plan = json.load(open(os.path.join(LOG, "stub-model.json"), encoding="utf-8"))
+if "подряд" in plan:  # свой ответ на каждый зов, последний повторяется
+    asked = len(open(os.path.join(LOG, "stub-model.log"), encoding="utf-8").read().splitlines())
+    plan = plan["подряд"][min(asked, len(plan["подряд"])) - 1]
 if plan.get("код"):
     print(plan.get("ошибка", ""), file=sys.stderr)
     sys.exit(plan["код"])
@@ -4467,6 +4532,11 @@ def case_notes_model_writes(root: Path) -> None:
     # Поломка, которую ловит: запись по-прежнему из названий карточек; модель зовётся не дверью
     # харнеса (не тем поводом); в вопрос не попали заголовки пакета, summary карточек, новые файлы.
     s = model_stand(root, "заметки-модель", {"ответ": GOOD_ANSWER})
+    pair = json.loads((s.logs / "stub-slices.json").read_text(encoding="utf-8"))
+    (s.pkg / "память.md").write_text("запись\n", encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    memory = commit(s.pkg, "Сохранил в git файлы памяти: указания владельца")
+    s.write_json("stub-slices.json", {**pair, memory: git(s.proj, "rev-parse", "HEAD")})
     s.go()
     text = sent_notes(s)
     top = text.split("\n## ")[1] if "\n## " in text else ""
@@ -4477,6 +4547,7 @@ def case_notes_model_writes(root: Path) -> None:
     check("заметки-модель: в вопросе заголовки пакета, summary карточки, новый файл", (True, True, True),
           ("пакет hr.fix" in question, "пропадала с панели после перезагрузки" in question,
            "новый-механизм.md" in question))
+    check("заметки-модель: служебных коммитов в вопросе нет", False, "Сохранил в git" in question)
     check("заметки-модель: заголовок — дата, номер и главное", True,
           top.startswith("2026-11-18 — Выпуск 0.1.1 — кнопка режима на месте"))
     check("заметки-модель: пункты модели в записи, названий карточек нет", (True, True, False),
@@ -4517,14 +4588,14 @@ def case_notes_draft_trace(root: Path) -> None:
     text = sent_notes(s)
     top = text.split("\n## ")[1].split("\n## ")[0] if "\n## " in text else ""
     check("заметки-след-черновика: название со следом — служебной строкой, поезд едет", (1, False, True),
-          (len(notes_calls(s)), "режима" in top.casefold(), "Ещё служебных правок" in top))
+          (len(notes_calls(s)), "режима" in top.casefold(), "внутренняя работа" in top))
 
 
 NETWORK_DEV_MAP = """lines:
   - id: harness
     tasks:
       - {id: hr.evo-raw, status: test, title: "? от kopiya-odin: raw-letter", завёл: scripts/evolution-net.py}
-      - {id: hr.evo-kind, status: test, title: "косяк от ?: red-gates-on-install", завёл: scripts/evolution-net.py}
+      - {id: hr.evo-kind, status: test, title: "косяк от ?: установка-падает-на-проверках", завёл: scripts/evolution-net.py}
       - {id: hr.evo-named, status: test, title: "Итог проверок после обновления читается", завёл: scripts/evolution-net.py,
          глубина: {характер: починка}}
       - {id: hr.evo-trace, status: test, title: "Счётчик писем у kopiya-odin завышал", завёл: scripts/evolution-net.py}
@@ -4552,8 +4623,8 @@ def case_notes_network_card(root: Path) -> None:
           "- Итог проверок после обновления читается" in top.split("### Добавлено")[0])
     check("заметки-карточка-сети: сделанный пункт карточки в работе назван", True,
           "- Готовая часть голосового приходит" in top)
-    check("заметки-карточка-сети: неразобранные и названная именем копии — счётом 3", (True, False, False),
-          ("Ещё служебных правок: 3 " in top, "raw-letter" in top, "red-gates" in top))
+    check("заметки-карточка-сети: неразобранные и названная именем копии — строкой о внутренней работе",
+          (True, False, False), ("внутренняя работа" in top, "raw-letter" in top, "установка-падает" in top))
     check("заметки-карточка-сети: имени копии в записи нет", (True, False), (bool(top), "kopiya-odin" in text))
 
 
@@ -4666,6 +4737,100 @@ def case_notes_model_down(root: Path) -> None:
           (len(notes_calls(s)), "Панель не теряет кнопку режима" in top, judged(text, RELEASED_NOTES)))
     check("заметки-модель-упала: train.notes «черновик», причина — отказ модели", ("черновик", True),
           (rows[-1].get("путь") if rows else None, bool(rows) and "недоступна" in str(rows[-1].get("причина", ""))))
+
+
+def case_notes_model_retry(root: Path) -> None:
+    # Выпуск v0.26.5: одно слово в одном пункте — и весь рассказ модели заменён шаблоном. Поломка,
+    # которую ловит: отвергнутый ответ не переспрошен; в повторе не сказано, что исправить; отказ
+    # двери повторён той же моделью; исчерпанный потолок переспрашивают впустую.
+    bad = {"ответ": {**GOOD_ANSWER, "исправлено": ["Починили hr.fix-panel: кнопка на месте."]}}
+    good, down = {"ответ": GOOD_ANSWER}, {"код": 2, "ошибка": "отказ: модель недоступна"}
+    ceiling = {"код": 3, "ошибка": "отказ: уже спрашивали при потолке"}
+    for name, plans, want in (("суд", [bad, good], ("модель", 2)), ("сбой", [down, good], ("модель", 2)),
+                              ("потолок", [ceiling, good], ("черновик", 1)), ("предел", [bad], ("черновик", 3))):
+        s = model_stand(root, f"заметки-повтор-{name}", {"подряд": plans})
+        s.go()
+        rows, calls = notes_rows(s), model_calls(s)
+        check(f"заметки-повтор ({name}): путь записи и число вопросов", want,
+              (rows[-1].get("путь") if rows else None, len(calls)))
+        if name == "суд":
+            check("заметки-повтор (суд): повтор называет, что исправить, модель прежняя", (True, False),
+                  ("hr.fix-panel" in calls[-1]["вопрос"], "--вид" in calls[-1]["доводы"]))
+        if name == "сбой":
+            check("заметки-повтор (сбой): после отказа двери — другая модель", (False, True),
+                  tuple("--вид" in call["доводы"] for call in calls))
+
+
+def case_notes_model_deadline(root: Path) -> None:
+    # Поломка, которую ловит: повторы складывают сроки, и поезд ждёт запись дольше прежних 300 с.
+    sys.path.insert(0, str(LIB))
+    spec = importlib.util.spec_from_file_location("train_deadline", TRAIN)
+    train = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = train
+    spec.loader.exec_module(train)
+    clock, limits = [0.0], []
+
+    def hang(args, timeout, **_):
+        limits.append((timeout, int(args[args.index("--таймаут") + 1])))
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    train.model_question = lambda *_: "вопрос"
+    train.traces_of = lambda _: None
+    train.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+    train.subprocess = types.SimpleNamespace(run=hang, TimeoutExpired=subprocess.TimeoutExpired)
+    root.mkdir(parents=True, exist_ok=True)
+    ctx = types.SimpleNamespace(log=root, project=root)
+    written, why = train.written_by_model(ctx, {}, {}, "0.1.1", [], {}, [])
+    check("заметки-срок: молчащую модель переспросили, все попытки вместе не дольше 300 с", (True, True, ""),
+          (len(limits) > 1, clock[0] <= 300, written))
+    check("заметки-срок: дверь сдаётся раньше поезда, причина названа", (True, True),
+          (bool(limits) and all(0 < door < outer for outer, door in limits), "не ответила" in why))
+
+
+def case_notes_draft_human(root: Path) -> None:
+    # Поломка, которую ловит: запасная запись печатает «N правок», тревоги машины, дословные слова
+    # владельца, шифры разделов и английские названия вместо рассказа о выпуске.
+    sys.path.insert(0, str(LIB))
+    import release_draft
+    tasks = {name: {"id": name, "title": title, "завёл": maker, "глубина": {"характер": kind}}
+             for name, title, maker, kind in (
+                 ("hr.a", "С12-E: рабочие копии больше не копятся (разбор 12.12 P2)", "смена", "починка"),
+                 ("hr.b", "красная проверка в поезде: писатель тревог", "scripts/alert-task.py", "починка"),
+                 ("hr.c", "Бери в первую очередь все что ускоряет", "scripts/map-from-message.py", "разработка"),
+                 ("hr.d", "Выкаты: rollback live digest (разбор 12.12 P15)", "смена", "разработка"),
+                 ("hr.e", "Обновление ставится быстрее.", "смена", "разработка"))}
+    news = release_draft.news(list(tasks), tasks)
+    check("черновик-человеку: шифр и ссылка на разбор сняты, чужие слова — во внутренней работе",
+          (["Рабочие копии больше не копятся"], ["Обновление ставится быстрее"], 3), news)
+    marks = ("Случай П9о закрыт", "Случаи П9к–П9м проверены", "Правки по С7 вошли в выпуск", "Случай м3 зелёный",
+             "Отказ видит УКАЗАНИЯ.md", "Рабочие копии в /var/tmp убираются")
+    check("черновик-человеку: шифр плана и путь внутри названия или части — не для читателя",
+          (([], [], len(marks)), ["Очередь не стоит"]),
+          (release_draft.news(list(marks), {t: {"id": t, "title": t, "завёл": "смена"} for t in marks}),
+           release_draft.parts_for_reader([*marks, "Очередь не стоит. Случай П9о закрыт."])))
+    study = {"hr.s": {"id": "hr.s", "title": "Находки копий: разбор", "глубина": {"характер": "исследование"}}}
+    check("черновик-человеку: исследование — не новость", ([], [], 1), release_draft.news(["hr.s"], study))
+    for main, why in (("Проверьте порог", "поручение"), ("правка в scripts/a.py", "жаргон")):
+        entry = release_draft.written_entry("2026-12-28", "9.9.9", {**GOOD_ANSWER, "главное": main})
+        check(f"черновик-человеку: «главное» судится как пункты ({why})", True,
+              why in release_draft.written_refusal(entry, "9.9.9", None))
+    # Выпуск v0.27.0: в запись попали тревога о несохранённой памяти и отчётные хвосты готовых частей.
+    service = ("Не сохранил в git файлы памяти: отметки разбора", "Сохранил в git файлы памяти: указания",
+               "Карта: семь задач — в test", "Состояние на 21:36: поезд ждёт")
+    check("черновик-человеку: служебная запись названием не идёт, кто бы её ни завёл", ([], [], 4),
+          release_draft.news(list(service), {t: {"id": t, "title": t, "завёл": "смена"} for t in service}))
+    check("черновик-человеку: у готовой части снят отчёт о пробах и ревью, обрывок с именем файла не идёт",
+          ["Виджет получает проценты каждого аккаунта", "Перед Новым годом недельное окно не теряется"],
+          release_draft.parts_for_reader([
+              "Виджет получает проценты каждого аккаунта. Пробы 27.12: замер 142 случая, упало 0.",
+              "Перед Новым годом недельное окно не теряется. Ревью этой правки — сливать.",
+              "глава, выгрузка и скил; в standards.md такого совета нет", "Повторное ревью пройдено."]))
+    text = release_draft.entry("2026-12-28", "9.9.9", *news)
+    check("черновик-человеку: ни счёта правок, ни поезда", None, re.search(r"\d+ правок|поездом|служебных", text))
+    inner = release_draft.entry("2026-12-28", "9.9.9", [], [], 3)
+    check("черновик-человеку: замок 6в пускает обе записи", ([], []),
+          (judged(text, RELEASED_NOTES), judged(inner, RELEASED_NOTES)))
 
 
 def case_notes_no_file_untouched(root: Path) -> None:
@@ -4810,14 +4975,52 @@ CASES = (case_stand_alive,
          case_notes_shift_after_train,
          case_notes_model_writes, case_notes_model_judged, case_notes_draft_trace, case_notes_network_card,
          case_notes_model_title_ok,
+         case_release_message_published, case_notes_copy_names, case_notes_model_retry, case_notes_model_deadline, case_notes_draft_human,
          case_notes_model_down, case_notes_model_nothing_to_do, case_notes_errand_words, case_notes_model_errand,
          case_notes_no_file_untouched)
+
+
+# Секунды долгих случаев на втором сервере — веса деления на шарды; прочие весят USUAL_SEC. Устаревший
+# вес только перекашивает доли: случай из набора не выпадает.
+USUAL_SEC = 5
+SLOW_SEC = {
+    "case_recheck_slow_tree": 68, "case_release_keeps_quarantined_alert": 44, "case_red_only_in_turn": 40,
+    "case_reds_first_limit": 37, "case_reds_judge_call": 34, "case_recheck_not_finished": 29,
+    "case_release_resolves_train_alerts": 28, "case_cars_overload_once": 27, "case_judge_text_is_grant": 27,
+    "case_red_direct_commit_not_taken": 26, "case_restart_word_forged": 24,
+    "case_retry_quarantined_red_releases_cut": 23, "case_red_fixed_by_settings": 23,
+    "case_retry_red_hold_expires": 21, "case_red_news_once": 20}
+
+
+def shard_of(cases: list, spec: str) -> list:
+    """Доля `i/N` набора: случаи от долгих к коротким ложатся в самый лёгкий шард — части кончаются вместе.
+    Довод вне 1…N или не «i/N» — ValueError."""
+    left, sep, right = spec.partition("/")
+    if not (sep and left.isdigit() and right.isdigit() and 1 <= int(left) <= int(right)):
+        raise ValueError(spec)
+    loads, mine = [0.0] * int(right), set()
+    for case in sorted(cases, key=lambda c: -SLOW_SEC.get(c.__name__, USUAL_SEC)):
+        lightest = loads.index(min(loads))
+        loads[lightest] += SLOW_SEC.get(case.__name__, USUAL_SEC)
+        if lightest + 1 == int(left):
+            mine.add(case)
+    return [case for case in cases if case in mine]
 
 
 def main(argv: list[str]) -> int:
     global checked, failed
     only = argv[argv.index("--случай") + 1] if "--случай" in argv else None
     chosen = [c for c in CASES if only is None or c.__name__ == f"case_{only}" or c.__name__ == only]
+    if "--шард" in argv:
+        spec = "".join(argv[argv.index("--шард") + 1:][:1])
+        try:
+            chosen = shard_of(chosen, spec)
+        except ValueError:
+            print(f"--шард {spec}: нужен вид i/N, 1 <= i <= N", file=sys.stderr)
+            return 2
+    if "--список" in argv:
+        print("\n".join(case.__name__ for case in chosen))
+        return 0
     if not chosen:
         print(f"нет случая «{only}» — разбор пуст, это провал")
         return 1
@@ -4826,6 +5029,7 @@ def main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="проба-поезда-") as raw:
         for case in chosen:
             print(f"— {case.__name__}")
+            started = time.monotonic()
             try:
                 case(Path(raw))
             except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
@@ -4837,6 +5041,7 @@ def main(argv: list[str]) -> int:
                 # всех стендов прогона не помещаются в предел памяти (ulimit -v).
                 while STUBS:
                     STUBS.pop().close()
+            print(f"  секунд {time.monotonic() - started:.1f} · {case.__name__}")
     print(f"SELFTEST: {'зелёный' if not failed else 'КРАСНЫЙ'} ({checked} проверок, "
           f"{len(chosen)} случаев, неудач {failed})")
     return 1 if failed else 0

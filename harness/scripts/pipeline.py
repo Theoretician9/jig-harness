@@ -183,11 +183,12 @@ def признаки_ветки(главная="master", корень=None):
     return None if staged is None else признаки_коммита(staged)
 
 
-def _индекс(корень=None, база=None):
+def _индекс(корень=None, база=None, дерево=None):
     """Записи индекса git: путь, добавленные строки, признак нового файла.
 
     база — коммит, от которого мерить (по умолчанию HEAD): от merge-base с
     master индекс показывает всю ветку, как её видят ворота очереди.
+    дерево — судить его вместо индекса: предпроверка подачи меряет ещё не взятое слияние.
 
     `core.quotepath=false` обязателен: иначе git отдаёт кириллические пути
     экранированными восьмеричными байтами («\\321\\205...»), и признаки по
@@ -195,13 +196,13 @@ def _индекс(корень=None, база=None):
     прогоном 11.09: правка сторожей не дала признака «сторож_или_гейт».
     """
     общее = ["git", "-C", str(корень or КОРЕНЬ), "-c", "core.quotepath=false"]
-    против = [база] if база else []
+    против = ["--cached", *([база] if база else [])] if дерево is None else [база, дерево]
     try:
         считано = subprocess.run(
-            общее + ["diff", "--cached", "--numstat", *против],
+            общее + ["diff", "--numstat", *против],
             capture_output=True, text=True, timeout=30)
         добавленные = subprocess.run(
-            общее + ["diff", "--cached", "--name-only", "--diff-filter=A", *против],
+            общее + ["diff", "--name-only", "--diff-filter=A", *против],
             capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None

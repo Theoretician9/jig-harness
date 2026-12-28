@@ -71,6 +71,11 @@ class PackageAt(NamedTuple):
     sha: str = ""
 
 
+def batch_floor(values: dict, ceiling: int) -> int:
+    """Нижний предел размера пачки; ключ выше потолка — потолок."""
+    return min(int(values.get("MERGE_QUEUE_BATCH_MIN") or 4), ceiling)
+
+
 class Context:
     """Корни и ключи из конфига, не из cwd: копия скрипта в дереве помощника или в пакете
     иначе слила бы в чужой проект."""
@@ -82,6 +87,7 @@ class Context:
         values = config.конфиг(config.путь_harness_conf())
         self.retries = int(values.get("MERGE_QUEUE_RETRIES") or 3)
         self.batch_max = int(values.get("MERGE_QUEUE_BATCH_MAX") or 12)
+        self.batch_min = batch_floor(values, self.batch_max)
         # Лок карты держат и демоны (строитель проверок — агента до 15 мин), и писатели на время
         # своей правки; ожидание — то же, что у обёртки коммита за замком дерева.
         self.map_lock_wait = float(values.get("COMMIT_LOCK_WAIT_SEC") or 300)

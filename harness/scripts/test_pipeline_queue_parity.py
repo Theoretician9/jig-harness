@@ -28,14 +28,17 @@
     трейлерами — каждой целиком. commit-msg меряет ветку так же. id, которого нет в
     карте, — не карточка: коммит ничей. Переименование объёма не переносит, дверь с
     HARNESS_PIPELINE_DOOR_CARDS открыта только этим карточкам, а крупный итог без
-    единой крупной карточки — предупреждение с именами.
+    единой крупной карточки — предупреждение с именами;
+  * П. Собранный документ (`собирает:` реестра на основании диапазона) цены карточке не
+    добавляет, чей бы коммит его ни принёс; собранный лишь частично (`собирает_частично:`) — в цене. Код рядом с ним в ничьём коммите, коммит с темой
+    очереди и документ, который собранным объявила сама ветка, вменяются как прежде.
 
 Окружение своё: git-репозиторий во временном каталоге с копией scripts/.
 Двери мутаций: PIPELINE_GATE_UNDER_TEST (check-pipeline.py), PIPELINE_PRICE_UNDER_TEST
 (pipeline.py), MERGE_QUEUE_UNDER_TEST (merge-queue.py, рядом нужен lib/),
 GIT_COMMIT_LOCKED_UNDER_TEST (git-commit-locked.sh).
 
-    python3 scripts/test_pipeline_queue_parity.py
+    python3 scripts/test_pipeline_queue_parity.py [--случай собранные]
 """
 import importlib.util
 import json
@@ -301,7 +304,7 @@ def write_prod(name, lines, mark="x"):
     git("add", str(path.relative_to(REPO)))
 
 
-def judge_batch(name, commits, env=None, extra=None):
+def judge_batch(name, commits, env=None, extra=None, subject="шаг"):
     """Суд пачки, как у ворот очереди: HEAD — основание, в индексе — вершина ветки.
 
     commits — [(карточки, файл, строк, метка)], строка вместо числа — новое имя файла;
@@ -313,7 +316,7 @@ def judge_batch(name, commits, env=None, extra=None):
             git("mv", f"app/{file_name}", f"app/{lines}")
         else:
             write_prod(file_name, lines, mark)
-        git("commit", "-qm", "шаг\n\n" + "".join(f"Dev-Map: {i}\n" for i in ids), "--no-verify")
+        git("commit", "-qm", f"{subject}\n\n" + "".join(f"Dev-Map: {i}\n" for i in ids), "--no-verify")
     tip = git("rev-parse", "HEAD").stdout.strip()
     git("checkout", "-q", "master")
     git("read-tree", "-u", "-m", "HEAD", tip)
@@ -450,6 +453,45 @@ def door_cards_cases():
     git("checkout", "-q", "master")
 
 
+def built_docs_cases():
+    """Пересборка очереди: коммит без трейлера, в нём одни собранные документы."""
+    registry = REPO / "harness" / "config" / "mechanisms.yaml"
+    registry.write_text("механизмы:\n- файл: scripts/build-doc.py\n  собирает: [docs/built.md, app/built.py]\n"
+                        "- файл: scripts/build-page.py\n  собирает: app/page.py\n  собирает_частично: true\n",
+                        encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "реестр", "--no-verify")
+    small = (["hr.w2"], "small.py", 20, "s")
+    rebuilt = ([], "built.py", 350, "b")
+    code, out = judge_batch("p1", [small, rebuilt])
+    cases.check("П-1 ничей коммит из одних собранных документов: hr.w2 — код 0", 0, code)
+    cases.check("П-1 вменённым он не назван", False, "вменены каждой карточке" in out)
+    code, out = judge_batch("p2", [small, rebuilt, ([], "nobody.py", 350, "n")])
+    cases.check("П-2 рядом ничей коммит с кодом — вменён, код 1", (1, True),
+                (code, "Dev-Map на карточку карты: 1 — вменены каждой карточке: hr.w2" in out))
+    code, _ = judge_batch("p3", [small, ([], "forged.py", 350, "n")],
+                          subject="Очередь слияния: пересборка собранных документов после rebase")
+    cases.check("П-3 подделанная тема очереди работы не прячет — код 1", 1, code)
+    code, _ = judge_batch("p4", [small, (["hr.w2"], "built.py", 350, "b")])
+    cases.check("П-4 собранный документ в коммите самой карточки — цены не добавил, код 0", 0, code)
+
+    code, out = judge_batch("p6", [small, (["hr.w2"], "page.py", 350, "h")])
+    cases.check("П-6 350 строк руками в частично собранном документе — в цене, код 1", (1, True),
+                (code, "hr.w2: задача крупная" in out))
+
+    git("checkout", "-qb", "p5", "master")
+    registry.write_text("механизмы:\n- файл: scripts/build-doc.py\n  собирает: app/hidden.py\n", encoding="utf-8")
+    write_prod("hidden.py", 350)
+    git("add", "-A")
+    git("commit", "-qm", "прячу\n\nDev-Map: hr.w2\n", "--no-verify")
+    tip = git("rev-parse", "HEAD").stdout.strip()
+    git("checkout", "-q", "master")
+    git("read-tree", "-u", "-m", "HEAD", tip)
+    code, _ = stage([], {"HARNESS_PIPELINE_DEV_MAP": "hr.w2", "HARNESS_GATE_RANGE": f"master..{tip}"})
+    git("reset", "-q", "--hard", "master")
+    cases.check("П-5 ветка сама объявила свой код собранным — код 1", 1, code)
+
+
 def split_warning_cases():
     parts = [([task_id], "split.py", 190 * i, "w") for i, task_id in enumerate(["hr.w2", "hr.w3"], 1)]
     code, out = judge_batch("s1", parts)
@@ -485,6 +527,9 @@ def amend_cases():
 def main():
     try:
         build_repo()
+        if sys.argv[1:] == ["--случай", "собранные"]:
+            built_docs_cases()
+            return 0 if cases.ok else 1
         honest_text_cases()
         branch_price_cases()
         plan_hint_cases()
@@ -494,6 +539,7 @@ def main():
         own_work_cases()
         door_cards_cases()
         split_warning_cases()
+        built_docs_cases()
         amend_cases()
         queue_cases()
     finally:

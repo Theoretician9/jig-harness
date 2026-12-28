@@ -174,19 +174,20 @@ def batch_size(ctx: Context) -> int:
         size = json.loads(batch_size_file(ctx).read_text(encoding="utf-8"))["размер"]
     except FileNotFoundError:
         size = ctx.batch_max
-    return min(size, ctx.batch_max)
+    return max(ctx.batch_min, min(size, ctx.batch_max))
 
 
-def next_batch_size(size: int, result: "GateResult", stop: "Stop | None", ceiling: int) -> int:
+def next_batch_size(size: int, result: "GateResult", stop: "Stop | None", floor: int, ceiling: int) -> int:
     """Размер по обстановке (владелец 29.11): вина ветки — вдвое меньше; ворота пачки зелёные и
     слито — на 2 больше; прочее — прежний. Отказы не ворот (выпали при сборке, отказ слияния) о
-    размере ничего не говорят: резать за них — размер сидел на 3. Ключ MERGE_QUEUE_BATCH_MAX —
-    только потолок."""
+    размере ничего не говорят: резать за них — размер сидел на 3. Ключи
+    MERGE_QUEUE_BATCH_MIN и MERGE_QUEUE_BATCH_MAX — только пределы: разделить красную пачку из
+    четырёх дешевле, чем судить четыре ветки по одной."""
     if result.guilty:
         size //= 2
     elif result.green and not result.rest and stop is None:
         size += 2
-    return max(1, min(ceiling, size))
+    return max(floor, min(ceiling, size))
 
 
 def union_paths(ctx: Context, paths: set[str]) -> set[str]:

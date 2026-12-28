@@ -10,7 +10,9 @@
 3. список находок «файл:строка» на следах каждого рода равен ответу прежнего способа
    «каждый узор по каждой строке» — он написан здесь и судью не зовёт;
 4. каждый след из таблицы PLANTED действительно назван: равенство двух слепых — не ответ;
-5. git не уложился в предел — «судить нечем», и значений образцов в отказе нет.
+5. git не уложился в предел — «судить нечем», и значений образцов в отказе нет;
+6. второй суд того же хода (`--память`) читает узорами только изменённые файлы, а след, добавленный
+   между двумя судами в любой файл или коммит, пойман; другие образцы, чужая или битая память — суд целиком.
 
 Дверь мутаций: PUBLIC_CLEAN_UNDER_TEST — путь к копии check-public-clean.py.
 
@@ -18,6 +20,7 @@
 Код возврата: 0 — все случаи прошли, 1 — есть упавший.
 """
 import importlib.util
+import inspect
 import os
 import re
 import sys
@@ -108,6 +111,69 @@ def reference(build: Path) -> list:
     return by_sample + by_card
 
 
+def memory_cases(judge, case, tmp: Path) -> None:
+    """Два суда одного хода: второй судит только разницу, и след между ними не проходит."""
+    build, memory = tmp / "два-суда", tmp / "память.json"
+    (build / "harness").mkdir(parents=True)
+    texts = {"harness/a.py": "x = 1\n", "harness/b.py": "y = 2\n", "CHANGELOG.md": "# журнал\n"}
+    for name, text in texts.items():
+        (build / name).write_text(text, encoding="utf-8")
+    git = git_with(config=("user.name=t", "user.email=t@t"))
+    git(build, "init", "-q", "-b", "master")
+    git(build, "add", "-A")
+    git(build, "commit", "-qm", "выпуск")
+    read, real_texts, history, real_history = [], judge.tree_texts, [], judge.найти_в_истории
+
+    def spy_texts(where, files=None):
+        for path, text in real_texts(where, files):
+            read.append(str(path))
+            yield path, text
+
+    def court(samples=SAMPLES, cards=CARDS, with_history=True) -> list:
+        read.clear()
+        history.clear()
+        return judge.проверить(build, samples, frozenset(cards), with_history, memory)
+
+    judge.tree_texts = spy_texts
+    judge.найти_в_истории = lambda *args: history.append(1) or real_history(*args)
+    try:
+        first = court()
+        case(first == [] and set(read) == set(texts) and history == [1], f"первый суд — целиком: {sorted(set(read))}")
+        (build / "CHANGELOG.md").write_text("# журнал\n## 0.1.1\n", encoding="utf-8")
+        (build / "VERSION").write_text("0.1.1\n", encoding="utf-8")
+        case(court() == [] and set(read) == {"CHANGELOG.md", "VERSION"} and not history,
+             f"БОЛЬНОЙ СЛУЧАЙ: второй суд — только разница: {sorted(set(read))}, историй {len(history)}")
+        for name in ("harness/a.py", "harness/новый.py", "CHANGELOG.md"):
+            before = (build / name).read_text(encoding="utf-8") if (build / name).exists() else None
+            stat = (build / name).stat() if before is not None else None
+            (build / name).write_text("9876543\u200b21\n987654321\n", encoding="utf-8")
+            if stat:
+                os.utime(build / name, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            case(court() == [f"{name}:2: образец=TG_CHAT_ID"] and court() != [],
+                 f"след между двумя судами пойман, и повтор его не забыл: {name}")
+            (build / name).write_text(before, encoding="utf-8") if before is not None else (build / name).unlink()
+        case(court(samples=[*SAMPLES, ("x = 1", "запретное слово")], with_history=False) == ["harness/a.py:1: образец=запретное слово"],
+             "новый образец — прежняя чистота не в счёт")
+        (build / "harness" / "b.py").write_text("zz.novaya\n", encoding="utf-8")
+        court()
+        case(court(cards={*CARDS, "zz.novaya"}) == ["harness/b.py:1: карточка=zz.novaya"],
+             "новая карточка — прежняя чистота не в счёт")
+        court()
+        (build / "harness" / "c.txt").write_text("987654321\n", encoding="utf-8")
+        git(build, "add", "-A")
+        git(build, "commit", "-qm", "след")
+        (build / "harness" / "c.txt").unlink()
+        case(any(f.startswith("история ") for f in court()), "след в новом коммите между судами назван")
+        case(any(f.startswith("история ") for f in court()) and not history,
+             "БОЛЬНОЙ СЛУЧАЙ: старый след истории назван и вторым судом, а история заново не судится")
+        memory.write_text("{битая", encoding="utf-8")
+        case(court(with_history=False) == [] and set(texts) <= set(read), "битая память — суд целиком")
+        court(with_history=True)
+        case(history == [1], "суд без истории чистоту истории не обещает")
+    finally:
+        judge.tree_texts, judge.найти_в_истории = real_texts, real_history
+
+
 def main() -> int:
     judge = load(JUDGE)
     os.environ.update(host_isolated_env())
@@ -182,6 +248,11 @@ def main() -> int:
             told = f"{type(error).__name__}: {error}"
         case(told.startswith("ОтказGit") and "987654321" not in told,
              f"предел времени git — «судить нечем» без значений образцов: {told.split(':')[0]}")
+
+        if len(inspect.signature(judge.проверить).parameters) == 5:
+            memory_cases(judge, case, Path(tmp))
+        else:
+            case(False, "БОЛЬНОЙ СЛУЧАЙ: второй суд хода судит всё дерево и всю историю заново")
 
     print(f"ПРОБА ПРОВАЛЕНА: неудач {failures}" if failures else "ПРОБА ПРОЙДЕНА")
     return 1 if failures else 0

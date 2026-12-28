@@ -226,6 +226,8 @@ class Yard:
               + "(d / 'звали').open('a').write('типовая ' + ' '.join(sys.argv[1:]) + '\\n')\n"
               "if '--ключ' in sys.argv:\n"
               "    import hashlib; print(hashlib.sha256(' '.join(sys.argv[2:]).encode()).hexdigest()); sys.exit(0)\n"
+              "if '--из-кэша' in sys.argv: sys.exit(3)\n"
+              "if '--запомнить' in sys.argv: sys.exit(0)\n"
               "if '--повтор-красных' in sys.argv:\n"
               "    rc = int((d / 'повтор-код').read_text()) if (d / 'повтор-код').exists() else 0\n"
               "    print('типовая копия: ещё красная «устройство»' if rc else 'типовая копия: красных прошлого отказа нет')\n"
@@ -944,7 +946,28 @@ def case_runner_fight_verdict(root):
     assert rc == 1 and findings(out) == 1, f"бой: красный runner — не находка (код {rc}):\n{out}"
     assert "на runner" in finding_list(out), f"находка не с runner:\n{out}"
     assert not re.search(r"^типовая --старое ", y.called(), re.M), f"бой: здешний стенд строился:\n{y.called()}"
+    # Игрушке нужен docker, на runner его нет: без здешней половины выкат продукта не судил бы никто.
+    assert re.search(r"^типовая --игрушка только --старое ", y.called(), re.M), f"бой: игрушку не судили:\n{y.called()}"
+    assert re.search(r"^типовая --запомнить 1 --старое ", y.called(), re.M), f"вердикт не в кэше судьи:\n{y.called()}"
     assert not y.shadow_pairs(), "бой записал пару тени"
+
+
+def case_runner_fight_box_trouble(root):
+    # Бой: код 2 — стенд в коробке не собрался; это беда коробки, судит здешний, а не отказ выпуску.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=2)
+    rc, out, _ = y.run("--чек-лист")
+    assert len(re.findall(r"^типовая --старое ", y.called(), re.M)) == 1, f"код 2: здешний не судил:\n{y.called()}"
+    assert findings(out) == 0, f"код 2 коробки стал отказом (код {rc}):\n{out}"
+
+
+def case_runner_fight_toy_red(root):
+    # Бой: runner зелёный, здешняя игрушка красная — отказ.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=0)
+    y.spoil_typical()
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 1 and findings(out) == 1, f"бой: красная игрушка при зелёном runner прошла (код {rc}):\n{out}"
 
 
 def case_runner_fight_unavailable(root):
@@ -1245,6 +1268,8 @@ CASES = [
     ("я2) тень 6г: здешняя красная решает, пара записана", case_runner_shadow_red),
     ("я3) бой 6г: вердикт с runner, здешний стенд не строится", case_runner_fight_verdict),
     ("я4) бой 6г: код 10 — судит здешний, вслух", case_runner_fight_unavailable),
+    ("я4в) бой 6г: код 2 коробки — судит здешний, не отказ", case_runner_fight_box_trouble),
+    ("я4б) бой 6г: runner зелёный, здешняя игрушка красная — отказ", case_runner_fight_toy_red),
     ("я5) бой 6г: код 11 — отказ без перегона здесь", case_runner_fight_ceiling),
     ("я6) бой поезда: 6г фоном, ворота сразу, итог ждёт обоих, два ts", case_runner_parallel),
     ("я7) бой поезда: ворота зелёные, 6г красна — ход стоит отказом 6г", case_runner_parallel_typical_red),

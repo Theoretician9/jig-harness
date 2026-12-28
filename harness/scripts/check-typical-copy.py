@@ -77,6 +77,9 @@ update.py звал бы НАШИ службы), канал владельца н
 новом выпуске: `--план` — выход 0 и названная цепочка; `--проверка` — если docker и образ базы
 есть (база — TYPICAL_COPY_TOY_IMAGE, умолчание alpine:3.20), иначе «пропущено: нет docker/образа».
 Провал — красная «выкат продукта-игрушки». Контейнеры, образы и сети стенда убираются.
+Две машины. На втором сервере docker нет: там идёт стенд обновления (`--игрушка нет`), здесь рядом —
+игрушка (`--игрушка только`). Кэш вердиктов держит эта машина: `--из-кэша` отвечает зелёным вердиктом
+пары или кодом 3, `--запомнить КОД` кладёт общий вывод двух половин (stdin) под тот же ключ.
 Дерево — корень сборки (в нём каталог harness/). Карантин — умолчанием наш
 harness/config/gates-quarantine.yaml. Коды: 0 — новых красных харнеса нет,
 1 — есть или update.py не поставил (названы), 2 — стенд не собрался.
@@ -916,6 +919,9 @@ def toy_product_lines(new: Path, sample_conf: Path, base_image: str) -> list:
         shutil.rmtree(work, ignore_errors=True)
 
 
+NOT_CACHED = 3  # код --из-кэша, когда зелёного вердикта пары нет: 0, 1 и 2 — коды суда
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--старое", type=Path)
@@ -930,6 +936,10 @@ def main() -> int:
     ap.add_argument("--классы", action="store_true",
                     help="план классов красных последнего вердикта кэша на сборке --новое, JSON")
     ap.add_argument("--ключ", action="store_true", help="напечатать ключ вердикта пары и выйти")
+    ap.add_argument("--игрушка", choices=("вместе", "нет", "только"), default="вместе",
+                    help="половина суда на своей машине: нет — без продукта-игрушки, только — лишь он; кэш не читается и не пишется")
+    ap.add_argument("--из-кэша", action="store_true", help=f"зелёный вердикт пары из кэша; нет его — код {NOT_CACHED}")
+    ap.add_argument("--запомнить", type=int, choices=(0, 1, 2), help="вердикт двух половин в кэш: код — довод, вывод — stdin")
     args = ap.parse_args()
     if args.классы:
         print(json.dumps(red_classes(last_said(Path(config.log_dir()) / VERDICTS_DIR), args.новое.resolve()),
@@ -946,7 +956,13 @@ def main() -> int:
     if args.ключ:
         print(key)
         return 0
+    if args.игрушка != "вместе":
+        with tempfile.TemporaryDirectory(prefix="proba-typical-copy-", ignore_cleanup_errors=True) as base:
+            return judge_timed(previous, new, args.карантин, servers, Path(base), args.основа, depth, args.игрушка)
     store = Path(config.log_dir()) / VERDICTS_DIR / f"{key}.json"
+    if args.запомнить is not None:
+        remember_verdict(store, key, args.запомнить, sys.stdin.read())
+        return 0
     saved = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else {}
     # Красный из кэша не берётся: случайная красная держала поезд до смены ключа (17.12 18:08, 18:44).
     # Пишется он по-прежнему — из него повтор с красных и план классов.
@@ -954,6 +970,8 @@ def main() -> int:
         print(f"типовая копия: из кэша, вердикт от {saved['время']} (ключ {key}) — стенд не строился")
         print(saved["вывод"], end="")
         return saved["код"]
+    if args.из_кэша:
+        return NOT_CACHED
     print(f"типовая копия: ключ кэша {key}")
     said = io.StringIO()
     base = Path(tempfile.mkdtemp(prefix="proba-typical-copy-"))
@@ -964,15 +982,21 @@ def main() -> int:
                 print("\n".join(class_lines(red_classes(said.getvalue(), new))))
     finally:
         shutil.rmtree(base, ignore_errors=True)
-    if reproducible(code, said.getvalue()):
-        store.parent.mkdir(parents=True, exist_ok=True)
-        # Секунды шагов — свойство этого прогона, а не входа: из кэша они не повторяются тревогой.
-        kept = "".join(line for line in said.getvalue().splitlines(keepends=True)
-                       if not line.startswith((STEP_LINE, OVERRUN_LINE, PULSE_LINE)))
-        store.write_text(json.dumps({"код": code, "вывод": kept, "ключ": key,
-                                     "время": datetime.datetime.now().astimezone().isoformat(timespec="seconds")},
-                                    ensure_ascii=False), encoding="utf-8")
+    remember_verdict(store, key, code, said.getvalue())
     return code
+
+
+def remember_verdict(store: Path, key: str, code: int, said: str) -> None:
+    """Вердикт в кэш, если он о входе, а не о случае машины."""
+    if not reproducible(code, said):
+        return
+    store.parent.mkdir(parents=True, exist_ok=True)
+    # Секунды шагов — свойство этого прогона, а не входа: из кэша они не повторяются тревогой.
+    kept = "".join(line for line in said.splitlines(keepends=True)
+                   if not line.startswith((STEP_LINE, OVERRUN_LINE, PULSE_LINE)))
+    store.write_text(json.dumps({"код": code, "вывод": kept, "ключ": key,
+                                 "время": datetime.datetime.now().astimezone().isoformat(timespec="seconds")},
+                                ensure_ascii=False), encoding="utf-8")
 
 
 NEW_RED = re.compile(r"^типовая копия: новая красная «([^»]+)»", re.M)
@@ -1253,17 +1277,19 @@ def layout_selftest(new: Path, base: Path) -> str:
 
 
 def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path,
-          base_mode: str = "нет", depth: str = "полный") -> int:
+          base_mode: str = "нет", depth: str = "полный", toy: str = "вместе") -> int:
     """Стенд обновления и рядом — самопроверка раскладчика: красная любого — отказ."""
+    if toy == "только":
+        return judge_toy(previous, new, servers, base)
     digest = layout_digest(new)
     green = layout_greens()[1].get(digest)
     if green:
         print(f"типовая копия: самопроверка раскладчика: входы прежние, зелёная выпуска {green['выпуск']} "
               f"от {green['время']} — не гонится")
-        return judge_update(previous, new, quarantine, servers, base, base_mode, depth)
+        return judge_update(previous, new, quarantine, servers, base, base_mode, depth, toy)
     with concurrent.futures.ThreadPoolExecutor(1) as beside:
         layout = beside.submit(layout_selftest, new, base)
-        code = judge_update(previous, new, quarantine, servers, base, base_mode, depth)
+        code = judge_update(previous, new, quarantine, servers, base, base_mode, depth, toy)
         try:
             with step("самопроверка раскладчика (остаток после стенда)"):
                 reason = layout.result()
@@ -1278,8 +1304,30 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
     return code
 
 
+def toy_lines(new: Path, old: Path) -> list:
+    return toy_product_lines(new, old / "harness" / "config" / "harness.conf",
+                             os.environ.get("TYPICAL_COPY_TOY_IMAGE") or TOY_BASE)
+
+
+def judge_toy(previous: Path, new: Path, servers: Path | None, base: Path) -> int:
+    """Только игрушка: старое дерево выбирает та же установка, что у стенда обновления, — образец конфига тот же."""
+    try:
+        with step("игрушка: выбор прошлого выпуска"):
+            old = installed_stand(previous, new, servers, base)[1]
+    except (RuntimeError, OSError, subprocess.SubprocessError) as trouble:
+        print(f"типовая копия: стенд не собрался — {trouble}")
+        return 2
+    if old is None:
+        print("типовая копия: стенд не собрался — ни один старый выпуск не ставится")
+        return 2
+    with step("продукт-игрушка"):
+        lines = toy_lines(new, old)
+    print("\n".join(lines))
+    return int(any("новая красная" in line for line in lines))
+
+
 def judge_update(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path,
-                 base_mode: str, depth: str) -> int:
+                 base_mode: str, depth: str, toy_mode: str = "вместе") -> int:
     try:
         checks, data_checks = checks_of(new, quarantine, depth)
         converge = convergence_checks(new)
@@ -1346,9 +1394,11 @@ def judge_update(previous: Path, new: Path, quarantine: Path, servers: Path | No
     else:
         print(f"типовая копия: свой код копии цел: коммит проекта {stand.own_commit[:7]}, строка crontab "
               f"typical-backup, {OWN_SCRIPT}, {OWN_TMUX}, {OWN_PRODUCT}")
-    with step("продукт-игрушка"):
-        toy = toy_product_lines(new, old / "harness" / "config" / "harness.conf",
-                                os.environ.get("TYPICAL_COPY_TOY_IMAGE") or TOY_BASE)
+    if toy_mode == "нет":
+        toy = [f"{TOY_LINE}судится отдельным зовом, на машине с docker"]
+    else:
+        with step("продукт-игрушка"):
+            toy = toy_lines(new, old)
     print("\n".join(toy))
     if not installed or fresh or gaps or channel or any("новая красная" in line for line in toy):
         return 1

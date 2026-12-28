@@ -6,7 +6,7 @@
 
 Помощник работает в своём дереве `<проект>/.claude/worktrees/agent-*`; сюда он
 приходит с готовой веткой и встаёт заявкой в `$LOG_DIR/merge-queue/заявки/`. Слиятель —
-тот, кто держит замок: берёт до MERGE_QUEUE_BATCH_MAX заявок, складывает их цепочкой
+тот, кто держит замок: берёт от MERGE_QUEUE_BATCH_MIN до MERGE_QUEUE_BATCH_MAX заявок, складывает их цепочкой
 во временном дереве, гонит ворота на префиксах цепочки (красные — бисекция), сверяет
 пакет, `merge --ff-only` по sha, пишет файлы харнеса в пакет, снимает деревья и раскладывает
 итог каждой ветке в `итоги/`. Основное дерево трогает одна команда — ff-слияние: git сам
@@ -98,12 +98,14 @@ compare = _load_beside("compare_with_package", HERE / "compare-with-package.py")
 live_settings = _load_beside("live_settings", LIB_DIR / "live_settings.py")
 build_public = _load_beside("build_public", HERE / "build-public.py")
 install_new = _load_beside("install_new", HERE / "install-new.py")
+pipeline_gate = _load_beside("pipeline_gate", HERE / "check-pipeline.py")
 # Соседи, которых модули выше тянут по первому зову (events, select-checks, hackathon): взятый посреди
 # хода сосед был бы уже другой версии, чем они сами.
 for _name, _home in (("patterns", LIB_DIR), ("gates_cache", HERE)):
     _load_beside(_name, _home / f"{_name}.py")
 del _name, _home
-LATE_MODULES = ([select_checks.package_map()] if compare else []) + ([hackathon._pipeline()] if hackathon else [])
+LATE_MODULES = ([select_checks.package_map()] if compare else []) + ([hackathon._pipeline()] if hackathon else []) \
+    + ([pipeline_gate._модуль_цены()] if pipeline_gate else [])
 
 # Python читает код один раз, а слиятель и ждущий живут часами: правка очереди на диске
 # не действовала бы до их конца. Сверяем mtime своего файла, частей и загруженных модулей проекта.

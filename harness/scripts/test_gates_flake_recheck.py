@@ -51,6 +51,9 @@ rm -f "$1/был"
 проверка "зелёная" bash -c 'echo x >> "$0/зелёная.runs"; echo всё хорошо' "$1"
 проверка "флейк" bash -c 'echo x >> "$0/флейк.runs"; if [ -f "$0/был" ]; then echo второй раз прошла; else : > "$0/был"; echo упала в общем; exit 1; fi' "$1"
 проверка "красная" bash -c 'echo x >> "$0/красная.runs"; echo сломано по-настоящему; exit 3' "$1"
+if [ -n "${STAND_SHARDS:-}" ]; then
+    for n in 1 2; do проверка "долгая $n/2" bash -c 'echo x >> "$0/долгая-$1.runs"; echo сломано; exit 3' "$1" "$n"; done
+fi
 gates_wait_all
 gates_recheck_reds
 printf 'СЧЁТ %s %s %s\n' "$GREEN" "$RED" "${FLAKES:-нет}"
@@ -299,6 +302,16 @@ def main() -> int:
         case("HARNESS_GATES_NO_RECHECK: названная красная — без соло, флейк — с соло",
              (runs(log_dir, "красная"), runs(log_dir, "флейк"), "СЧЁТ 1 1 1" in out) == (1, 2, True),
              f"запусков красной {runs(log_dir, 'красная')}, флейка {runs(log_dir, 'флейк')}\n{out[-600:]}")
+
+    # Поезд и очередь слияния берут имена из выбора, а там шард назван целиком: «долгая 1/2».
+    # Поломка: со средой сверяется только имя без шарда — известная красная гонится второй раз.
+    for named, want in (("долгая 1/2", (1, 2)), ("долгая", (1, 1))):
+        with tempfile.TemporaryDirectory(prefix="gates-flake-shard-") as tmp:
+            log_dir = Path(tmp)
+            out = run_stand(log_dir, STAND_SHARDS="1", HARNESS_GATES_NO_RECHECK=named)
+            got = (runs(log_dir, "долгая-1"), runs(log_dir, "долгая-2"))
+            case(f"HARNESS_GATES_NO_RECHECK «{named}»: запусков шардов 1/2 и 2/2 — {want}", got == want,
+                 f"запусков {got}\n{out[-600:]}")
 
     # Простой поезда 23.12: красная под действующим карантином выпуск не держит, а её соло шло 8 мин.
     # Поломка: GATES_HELD_CHECK не спрашивается (красная гонится дважды); снимает соло всем (флейк красный).

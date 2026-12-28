@@ -1446,17 +1446,33 @@ def build_refs(build: Path) -> dict[str, str]:
     return refs
 
 
+def carrier_commit(repo: Path, versions: dict[str, str]) -> str:
+    """Коммит-носитель: родители — все версии прогона, ссылки.json называет их. Приёмник runner берёт пять
+    имён ссылок, и своя ссылка на каждую версию отвергалась бы; его правка — root на runner."""
+    names = subprocess.run(["git", "--git-dir", str(repo), "hash-object", "-w", "--stdin"], check=True, text=True,
+                           input=json.dumps(versions, ensure_ascii=False), capture_output=True, env=clean_git_env())
+    tree = subprocess.run(["git", "--git-dir", str(repo), "mktree"], check=True, text=True, capture_output=True,
+                          input=f"100644 blob {names.stdout.strip()}\tссылки.json\n", env=clean_git_env())
+    parents = [part for sha in dict.fromkeys(versions.values()) for part in ("-p", sha)]
+    return git_out(repo, "commit-tree", tree.stdout.strip(), *parents, "-m", "версии прогона",
+                   env=clean_git_env(**SNAPSHOT_IDENTITY))
+
+
 def send_trees(d: Door, args: dict, scratch: Path, run_id: str) -> None:
     refuse_redirects(args["новое"])
     repo = scratch / "деревья.git"
     git_out(scratch, "init", "-q", "--bare", str(repo))
-    trees = {"старое": commit_folder(args["старое"], repo, scratch / "индекс-старое")}
-    if args["копии"]:
-        copies_digest(args["копии"], scratch / "копии")
-        trees["копии"] = commit_folder(scratch / "копии", repo, scratch / "индекс-копии")
-    push_refs(d, repo, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in trees.items()})
-    push_refs(d, args["новое"], "project",
-              {f"refs/runs/{run_id}/{name}": sha for name, sha in build_refs(args["новое"]).items()})
+    objects = git_out(args["новое"], "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    (repo / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+    versions = {"старое": commit_folder(args["старое"], repo, scratch / "индекс-старое")}
+    pages = args["копии"] or Path(os.path.expanduser(d.values.get("EVOLUTION_DIR") or "/нет-сети")) / "серверы"
+    if pages.is_dir():
+        copies_digest(pages, scratch / "копии")
+        versions["копии"] = commit_folder(scratch / "копии", repo, scratch / "индекс-копии")
+    versions |= {name: git_out(args["новое"], "rev-parse", f"{sha}^{{commit}}")
+                 for name, sha in build_refs(args["новое"]).items()}
+    # «база» виду «пробы» не нужна: на её имя, уже занятое HEAD, носитель ложится заменой («+»).
+    push_refs(d, repo, "project", {f"refs/runs/{run_id}/база": f"+{carrier_commit(repo, versions)}"})
 
 
 def typical_verdict(summary: dict, out_dir: Path) -> int:

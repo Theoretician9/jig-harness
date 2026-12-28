@@ -58,6 +58,8 @@
     перед сверкой по входам он собран заново генератором (как после rebase очереди): чисто.
   * п36 боевой `предпроверка_дерева:` с командой из боевого gates.sh останавливает вызов функции выше
     определения и кириллическое имя в bash; «отправители» в списке названы.
+  * п37 крупная работа карточки в wip без spec: — отказ «пайплайн» с ценой, как у ворот; со spec:, с дверью
+    коммита и когда объём дал собранный документ — не отказ.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py
@@ -246,6 +248,31 @@ def case_pipeline_ok(tmp: Path) -> None:
     s = stand(tmp, "p5d")
     code, data, _ = s.queue(trailer_commit(s, "p5d", "hr.a"), "--только-предпроверка", "--json")
     mq.check("п5г: код 0, отказов нет", (0, []), (code, presubmit_fields(data)))
+
+
+def case_pipeline_size(tmp: Path) -> None:
+    # Поломка: цену не судят; собранный документ идёт в цену; дверь коммита не видна; карта читается не с ветки.
+    print("п37) крупная карточка без spec: — отказ до заявки, мерка ворот")
+    s = stand(tmp, "p37")
+    registry = "механизмы:\n- файл: scripts/build-doc.py\n  собирает: docs/built.md\n"
+    mq.commit_files(s.proj, {"harness/config/mechanisms.yaml": registry}, "реестр")
+    spec_card = card("hr.s", "wip").replace(" }\n", ", spec: docs/spec.md }\n")
+
+    def verdict(name: str, big: str, task_id: str = "hr.n", trailer: str = "") -> list:
+        branch, wt = s.tree(name)
+        files = {f"new/{name}{i}.md": "строка\n" for i in range(10)}
+        files |= {big: "строка\n" * 350, "dev-map.yaml": devmap(card("hr.n", "wip"), spec_card)}
+        for rel, text in files.items():
+            s.write(wt, rel, text)
+        mq.git(wt, "add", "-A")
+        mq.git(wt, "commit", "-qm", f"работа\n\nDev-Map: {task_id}\n{trailer}")
+        _, data, _ = s.queue(branch, "--только-предпроверка", "--json")
+        return [(where, "цена 6" in todo) for where, todo in pipeline_verdict(data)]
+
+    mq.check("п37: крупная без spec: — карточка и цена", [("hr.n", True)], verdict("p37a", "new/big.md"))
+    mq.check("п37: объём дал собранный документ — чисто", [], verdict("p37b", "docs/built.md"))
+    mq.check("п37: spec: есть — чисто", [], verdict("p37c", "new/big.md", "hr.s"))
+    mq.check("п37: дверь коммита — чисто", [], verdict("p37d", "new/big.md", trailer="Pipeline-Door: стенд\n"))
 
 
 def case_mutation_lost(tmp: Path) -> None:
@@ -788,7 +815,7 @@ def case_inputs_rebuilt(tmp: Path) -> None:
 
 
 CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
-         case_pipeline_auto, case_pipeline_missing, case_pipeline_ok,
+         case_pipeline_auto, case_pipeline_missing, case_pipeline_ok, case_pipeline_size,
          case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry,
          case_package_twin_lost, case_package_twin_red_on_master, case_package_only,
          case_tree_red, case_tree_red_on_master, case_tree_no_code, case_tree_unknown,

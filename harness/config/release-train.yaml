@@ -193,6 +193,7 @@
   - scripts/lib/process_library.py
   - scripts/lib/push_subject.py
   - scripts/lib/queue_lock.py
+  - scripts/lib/record_merge.py
   - scripts/lib/release_mark.sh
   - scripts/lib/release_tags.py
   - scripts/lib/schedule_guard.py

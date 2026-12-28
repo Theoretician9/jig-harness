@@ -8,14 +8,18 @@
     0/1/2 — код судьи с runner, его вывод — в stdout; 10 — дверь закрыта или runner недоступен
     (вызывающий судит здесь); 11 — потолок вышел (здесь не перегонять).
 Стороне runner ничего не ставится: задание — вида «пробы», одна ступень «пробы» с командой
-`python3 scripts/typical-sandbox.py`; деревья — ссылки refs/runs/<id>/… в project.git:
+`python3 scripts/typical-sandbox.py`. Приёмник runner (pre-receive из runner-setup.sh) берёт только пять
+имён ссылок, поэтому деревья едут одной ссылкой «база» — коммитом-носителем: его родители — версии, а
+ссылки.json называет их:
     старое                — коммит из каталога прошлого выпуска;
     сборка/head           — HEAD сборки; сборка/tags/<метка>, сборка/remotes/<удалённый>/<ветка>;
-    копии                 — выжимка страниц копий: только поле «версия_харнеса» фронтматтера (И-3).
+    копии                 — выжимка страниц копий: только поле «версия_харнеса» фронтматтера (И-3);
+                            без --копии — EVOLUTION_DIR/серверы паспорта, как у судьи здесь.
+Игрушке нужен docker, на runner его нет: тело зовёт судью с `--игрушка нет`, её судит publish.sh здесь.
 
 Стенд клиента — стенд test_remote_run.py (свой каталог, подставной ssh, настоящие вход и runner-job
 в стендовой двери), тело прогона — FAKE_BODY с кодом и выводом ступени из сценария.
-Тело коробки судится отдельно: свой голый репозиторий, свой файл задания, подставной судья.
+Тело коробки судится на том, что отправил клиент: project.git стенда, свой файл задания, подставной судья.
 
 Двери: HARNESS_REMOTE_RUN — копия клиента под мутацией, HARNESS_TYPICAL_SANDBOX — копия тела коробки.
 
@@ -63,6 +67,17 @@ TYPICAL_BODY = trr.FAKE_BODY.replace(_CODE_FROM, '{"имя": step["имя"], "к
 trr.SERVER_FILES = {**trr.RUNNER_FILES, "runner-run": TYPICAL_BODY.encode()}
 
 
+def install_hook(st) -> None:
+    """Настоящий приёмник runner в project.git стенда: без него проба зелена на ссылках, которых runner не берёт."""
+    text = (ROOT / "harness" / "runner" / "runner-setup.sh").read_text(encoding="utf-8")
+    body = text.split("\nHOOK='", 1)[1].split("\nexit 0'", 1)[0] + "\nexit 0\n"
+    hook = st.server / "repo" / "project.git" / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(body.replace("/usr/local/bin/runner-entry", str(st.server / "code" / "runner-entry")),
+                    encoding="utf-8")
+    hook.chmod(0o755)
+
+
 def make_build(root: Path) -> tuple[Path, str]:
     """Git сборки: два выпуска, метка v0.1.0 на первом, ссылка публичной ветки на втором."""
     build = root / "сборка"
@@ -97,12 +112,9 @@ def typical(st, old: Path, build: Path, pages: Path, ceiling: str = "60") -> sub
 
 
 def refs_of(st, run_id: str) -> dict:
-    """refs/runs/<id>/… project.git стенда: хвост ссылки после id → sha."""
-    if not run_id:
-        return {}
-    prefix = f"refs/runs/{run_id}/"
-    lines = git(st.server / "repo" / "project.git", "for-each-ref", "--format=%(refname) %(objectname)", prefix).splitlines()
-    return {ref[len(prefix):]: sha for ref, sha in (line.split() for line in lines)}
+    """Версии прогона из ссылки.json коммита-носителя: имя → sha."""
+    said = show(st, f"refs/runs/{run_id}/база:ссылки.json")
+    return json.loads(said) if said.startswith("{") else {}
 
 
 def show(st, ref: str) -> str:
@@ -112,13 +124,13 @@ def show(st, ref: str) -> str:
 
 
 def note_refs(st, run_id: str) -> list[str]:
-    """Ссылки прогона, в дереве которых есть текст страницы копии сверх версии."""
-    repo = st.server / "repo" / "project.git"
-    if not refs_of(st, run_id):
-        return ["ссылок прогона нет — судить нечего"]
-    return [tail for tail in refs_of(st, run_id)
-            if subprocess.run(["git", "grep", "-q", PAGE_NOTE, f"refs/runs/{run_id}/{tail}"],
-                              cwd=repo, capture_output=True).returncode == 0]
+    """Версии прогона, в дереве которых есть текст страницы копии сверх версии."""
+    refs = refs_of(st, run_id)
+    if not refs:
+        return ["версий прогона нет — судить нечего"]
+    return [name for name, sha in refs.items()
+            if subprocess.run(["git", "grep", "-q", PAGE_NOTE, sha],
+                              cwd=st.server / "repo" / "project.git", capture_output=True).returncode == 0]
 
 
 def last_run_id(st) -> str:
@@ -137,6 +149,7 @@ def client_cases(check, roots: list) -> None:
     # (т2) задание: вид «пробы», одна ступень с телом коробки, потолок из довода; стороне runner ничего нового.
     root, st = trr.with_server()
     roots.append(root)
+    install_hook(st)
     old, build, pages, head = make_inputs(root)
     trr.set_body(st, код=0, вывод="типовая копия: встал, новых красных нет\n")
     done = typical(st, old, build, pages)
@@ -148,15 +161,17 @@ def client_cases(check, roots: list) -> None:
     # (т3) деревья — ссылками прогона в project.git.
     refs = refs_of(st, run_id)
     check("(т3) старое — коммит из каталога: harness/VERSION прошлого выпуска",
-          "старое\n", show(st, f"refs/runs/{run_id}/старое:harness/VERSION"))
+          "старое\n", show(st, f"{refs.get('старое')}:harness/VERSION"))
     check("(т3) сборка: HEAD, метка и публичная ветка под своими именами",
           (head, True, head),
           (refs.get("сборка/head"), "сборка/tags/v0.1.0" in refs, refs.get("сборка/remotes/public/main")))
 
     # (т4) страницы копий: уезжает только версия (И-3).
     check("(т4) копии: только «версия_харнеса» фронтматтера",
-          "---\nверсия_харнеса: 0.1.0\n---\n", show(st, f"refs/runs/{run_id}/копии:copy-a.md"))
+          "---\nверсия_харнеса: 0.1.0\n---\n", show(st, f"{refs.get('копии')}:copy-a.md"))
     check("(т4) текста страницы копии нет ни в одной ссылке прогона", [], note_refs(st, run_id))
+
+    sandbox_cases(check, root, st, run_id, head)
 
     # (т5) код судьи 0 — код клиента 0, вывод судьи — в stdout.
     check("(т5) код судьи 0 — 0, строка судьи в stdout",
@@ -184,6 +199,18 @@ def client_cases(check, roots: list) -> None:
     done = typical(st, old, build, pages, ceiling="2")
     check("(т8) потолок вышел — код 11", 11, done.returncode)
 
+    # (т10) publish.sh каталог копий не называет: версии копий всё равно едут, старейшая — старое дерево.
+    network = root / "сеть"
+    shutil.copytree(pages, network / "серверы")
+    root, st = trr.with_server(conf_extra=f'EVOLUTION_DIR="{network}"\n')
+    roots.append(root)
+    install_hook(st)
+    old, build, _, _ = make_inputs(root)
+    trr.set_body(st, код=0, вывод="")
+    st.run("типовая", "--старое", str(old), "--новое", str(build), "--потолок-с", "60")
+    check("(т10) без --копии — страницы EVOLUTION_DIR паспорта", "---\nверсия_харнеса: 0.1.0\n---\n",
+          show(st, f"{refs_of(st, last_run_id(st)).get('копии')}:copy-a.md"))
+
     # (т9) runner недоступен: 10 и строка «прогон локально».
     root, st = trr.with_stand()
     roots.append(root)
@@ -204,31 +231,16 @@ seen = {"старое": open(args["--старое"] + "/harness/VERSION", encodi
         "ссылки_новое": refs(args["--новое"]),
         "head_новое": subprocess.run(["git", "-C", args["--новое"], "rev-parse", "HEAD"],
                                      capture_output=True, text=True).stdout.strip(),
+        "игрушка": args.get("--игрушка"),
         "копии": open(args["--копии"] + "/copy-a.md", encoding="utf-8").read()}
 print("судья: " + json.dumps(seen, ensure_ascii=False))
 sys.exit(2)  # не 1: падение тела трассировкой тоже даёт 1
 '''
 
 
-def sandbox_cases(check, roots: list) -> None:
-    """Тело коробки: ссылки прогона → деревья во временном каталоге → судья; код судьи — код тела."""
-    root = Path(tempfile.mkdtemp(prefix="typical-sandbox-stand-"))
-    roots.append(root)
-    old, build, pages, head = make_inputs(root)
-    repo = root / "repo" / "project.git"
-    git(root, "init", "-q", "--bare", str(repo))
-    run_id = "stand-1-1"
-    old_commit = _commit_dir(root, old)
-    copies = root / "копии-выжимка"
-    copies.mkdir()
-    (copies / "copy-a.md").write_text("---\nверсия_харнеса: 0.1.0\n---\n", encoding="utf-8")
-    copies_commit = _commit_dir(root, copies)
-    for source, refs in ((root / "git-dir", {f"refs/runs/{run_id}/старое": old_commit,
-                                             f"refs/runs/{run_id}/копии": copies_commit}),
-                         (build, {f"refs/runs/{run_id}/сборка/head": head,
-                                  f"refs/runs/{run_id}/сборка/tags/v0.1.0": git(build, "rev-parse", "v0.1.0"),
-                                  f"refs/runs/{run_id}/сборка/remotes/public/main": head})):
-        git(source, "push", "-q", str(repo), *(f"{sha}:{ref}" for ref, sha in refs.items()))
+def sandbox_cases(check, root: Path, st, run_id: str, head: str) -> None:
+    """Тело коробки: версии прогона, отправленные клиентом → деревья → судья; код судьи — код тела."""
+    repo = st.server / "repo" / "project.git"
     job = root / "задание.json"
     job.write_text(json.dumps({"id": run_id}), encoding="utf-8")
     judge = root / "judge.py"
@@ -244,18 +256,10 @@ def sandbox_cases(check, roots: list) -> None:
           (head, ["refs/remotes/public/main", "refs/tags/v0.1.0"]),
           (seen.get("head_новое"), [r for r in seen.get("ссылки_новое", []) if not r.startswith("refs/heads/")]))
     check("(к4) копии — выжимка страниц", "---\nверсия_харнеса: 0.1.0\n---\n", seen.get("копии"))
-
-
-def _commit_dir(root: Path, folder: Path) -> str:
-    """Коммит из каталога во вспомогательном git стенда (root/git-dir)."""
-    gitdir = root / "git-dir"
-    if not gitdir.exists():
-        git(root, "init", "-q", "-b", "master", str(gitdir))
-    env_git = ["--git-dir", str(gitdir / ".git"), "--work-tree", str(folder)]
-    git(folder, *env_git, "add", "-A", ".")
-    tree = git(folder, *env_git, "write-tree")
-    git(folder, *env_git, "read-tree", "--empty")
-    return git(folder, *env_git, "commit-tree", tree, "-m", folder.name)
+    check("(к5) игрушку на runner не судят: docker там нет", "нет", seen.get("игрушка"))
+    job.write_text(json.dumps({"id": "нет-такого-прогона"}), encoding="utf-8")
+    done = subprocess.run([sys.executable, str(SANDBOX)], env=env, capture_output=True, text=True, timeout=60)
+    check("(к6) версий нет — код 3, а не «новая красная» 1", 3, done.returncode)
 
 
 def main() -> int:
@@ -263,7 +267,6 @@ def main() -> int:
     roots: list[Path] = []
     try:
         client_cases(cases.check, roots)
-        sandbox_cases(cases.check, roots)
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)

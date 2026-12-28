@@ -97,8 +97,9 @@ def counting_code(root: Path) -> Path:
     """Копия кода хода и замка 2 со счётчиком в train_consent.arrival_moment → release-train.py копии."""
     code = root / "код" / "scripts"
     code.mkdir(parents=True)
-    for name in ("release-train.py", "deploy_guard.py", "version.py", "test_release_train.py"):
-        shutil.copy2(SCRIPTS / name, code / name)
+    # Все соседи, а не список: новый import в поезде или замке иначе ронял бы стенд, а не судился.
+    for path in SCRIPTS.glob("*.py"):
+        shutil.copy2(path, code / path.name)
     shutil.copytree(SCRIPTS / "lib", code / "lib", ignore=shutil.ignore_patterns("__pycache__"))
     consent = code / "lib" / "train_consent.py"
     text = consent.read_text(encoding="utf-8")

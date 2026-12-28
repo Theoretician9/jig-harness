@@ -14,8 +14,8 @@
 # велел «сначала опубликуй, а потом найди ошибки», а стенд на час судит проверку, не выпуск.
 typical_judge() { printf '%s\n' "${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typical-copy.py}"; }
 
-# Вид «типовая» на runner (план-6г-runner, шаги 4–5): RUNNER_KINDS — вердикт с runner, код 10 —
-# судить здесь, 11 — отказ (перегон здесь удвоил бы стену); RUNNER_SHADOW — судит здешний, runner
+# Вид «типовая» на runner (план-6г-runner, шаги 4–5): RUNNER_KINDS — стенд обновления на runner, игрушка
+# рядом здесь (typical_two_machines); RUNNER_SHADOW — судит здешний, runner
 # рядом, пара кодов — в $STATE_DIR/runner/тень-6г/ для сверки перед боем.
 runner_has_typical() { case " $1 " in *" типовая "*) return 0 ;; esac; return 1; }
 
@@ -37,13 +37,33 @@ typical_verdict() { # $1=старое $2=новое → вывод и код с�
     return "$rc"
 }
 
+# Две половины одного суда разом: стенд обновления — на runner, продукт-игрушка — здесь (docker есть только
+# тут). Код 10 — runner недоступен, 2 — стенд там не собрался (беда коробки, а не выпуска): обновление
+# судим здесь, игрушка уже идёт. 11 — потолок runner: перегон здесь удвоил бы стену. Вердикт обеих
+# половин — в кэш судьи: «6г-бой» идёт другим процессом и без кэша строил бы стенд второй раз.
+typical_two_machines() { # $1=старое $2=новое → вывод и код судьи
+    local judge pair=(--старое "$1" --новое "$2") toy_out toy_pid toy_rc out rc
+    judge=$(typical_judge)
+    python3 -I "$judge" --из-кэша "${pair[@]}" && return 0
+    toy_out=$(mktemp -t publish-typical-toy-XXXXXX) || return 2
+    python3 -I "$judge" --игрушка только "${pair[@]}" > "$toy_out" 2>&1 & toy_pid=$!
+    out=$(python3 -I "$SCRIPTS_REAL/remote-run.py" типовая "${pair[@]}"); rc=$?
+    if [ "$rc" = 11 ]; then
+        kill $(process_tree "$toy_pid") 2> /dev/null; wait "$toy_pid" 2> /dev/null; rm -f "$toy_out"
+        echo "типовая копия: потолок runner вышел — здесь не перегоняется"; return 11
+    fi
+    case "$rc" in 0|1) ;; *) out=$(python3 -I "$judge" "${pair[@]}" --игрушка нет 2>&1); rc=$? ;; esac
+    wait "$toy_pid"; toy_rc=$?
+    out="$(cat "$toy_out")"$'\n'"$out"; rm -f "$toy_out"
+    [ "$rc" != 0 ] || rc=$toy_rc
+    printf '%s\n' "$out"
+    case "$rc" in 0|1|2) printf '%s\n' "$out" | python3 -I "$judge" --запомнить "$rc" "${pair[@]}" ;; esac
+    return "$rc"
+}
+
 typical_verdict_run() { # $1=старое $2=новое → вывод и код судьи
     local rc runner_pid runner_rc
-    if runner_has_typical "${RUNNER_KINDS:-}"; then
-        python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2"; rc=$?
-        [ "$rc" = 11 ] && { echo "типовая копия: потолок runner вышел — здесь не перегоняется"; return 11; }
-        [ "$rc" = 10 ] || return "$rc"
-    fi
+    runner_has_typical "${RUNNER_KINDS:-}" && { typical_two_machines "$1" "$2"; return; }
     runner_has_typical "${RUNNER_SHADOW:-}" || { python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; return; }
     python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2" > /dev/null 2>&1 & runner_pid=$!
     python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; rc=$?

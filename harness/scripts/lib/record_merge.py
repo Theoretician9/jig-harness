@@ -42,6 +42,20 @@ class Item(NamedTuple):
         return self.key[0] == "запись"
 
 
+def built_docs(registry: bytes | str | None, whole: bool = False) -> dict[str, str]:
+    """{собранный документ: его генератор} — записи реестра механизмов с полем `собирает:`.
+    whole — без записей `собирает_частично:`: прочее в таком документе пишут руками."""
+    try:
+        records = (yaml.load(registry, Loader=SAFE_LOADER) or {}).get("механизмы", []) if registry else []
+    except yaml.YAMLError:
+        # Собранных документов не узнать, а о красном реестре скажут ворота.
+        return {}
+    # `собирает:` — строка или список: один генератор может собирать несколько документов
+    # (build-docs.py). Строку оборачиваем в список, дальше одна форма.
+    return {doc: item["файл"] for item in records if item.get("собирает") and not (whole and item.get("собирает_частично"))
+            for doc in ([item["собирает"]] if isinstance(item["собирает"], str) else item["собирает"])}
+
+
 def indent_of(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 

@@ -44,6 +44,7 @@ import hackathon                                          # noqa: E402
 import cards                                              # noqa: E402
 import spec_review                                        # noqa: E402
 import task_history                                       # noqa: E402
+import record_merge                                       # noqa: E402
 
 
 def _дерево_коммита() -> Path:
@@ -2518,29 +2519,40 @@ def follow_renames(commits):
     return followed
 
 
-def commits_of_range(price, git_range):
+def commits_of_range(price, git_range, root=None, known=None):
     """[(id карточек трейлеров, [(путь, добавлено)])] коммитов диапазона, старые первыми;
     None — git диапазон не прочитал. id, которого нет в карте индекса, — не карточка:
-    иначе выдуманные трейлеры дробили бы крупную работу на мелкие доли."""
-    history = price.история_задач(None, git_range)
+    иначе выдуманные трейлеры дробили бы крупную работу на мелкие доли. known — карточки
+    другой карты: у предпроверки подачи карта ветки не в индексе."""
+    history = price.история_задач(root, git_range)
     if history is None:
         return None
-    known = _статусы(_карта_из(":") or {})
+    known = _статусы(_карта_из(":") or {}) if known is None else known
     return [([task_id for task_id in cards.dev_map_ids(body) if task_id in known], price.записи_счёта(numstat))
             for _sha, _date, body, numstat in reversed(history)]
 
 
-def card_shares(price, staged, commits, named):
+def built_at(base, root=None):
+    """Целиком собранные документы по реестру основания: пересобирает их очередь, а не карточка.
+    Собранный частично остаётся в цене: рукописное в нём пересборка не стирает.
+    Реестр ветки не читается — иначе она объявила бы собранным свой код."""
+    return record_merge.built_docs(_git_out(root or КОРЕНЬ, "show", f"{base}:{record_merge.MECHANISMS}"), whole=True)
+
+
+def card_shares(price, staged, commits, named, built=()):
     """{id: признаки} — объём каждой названной карточки в общем индексе пачки.
 
     Карточке принадлежат коммиты с её трейлером: коммит с двумя трейлерами — каждой
     целиком (делить объём — занижать цену обеих). Ничьё — коммиты без карточки и строки
     индекса, которых нет ни в одном коммите, — вменено каждой карточке: иначе работа
     уходила бы из суда вместе с трейлером. Мерка — итог в индексе: переписанный заново
-    файл строк не прибавляет, и карточка, одна в диапазоне, стоит ровно свой индекс."""
+    файл строк не прибавляет, и карточка, одна в диапазоне, стоит ровно свой индекс.
+    Собранные документы (built) цены не добавляют никому, чей бы коммит их ни принёс."""
     shares = {task_id: [] for task_id in named}
     commits = follow_renames(commits)
     for entry in staged:
+        if entry["путь"] in built:
+            continue
         path = rename_sides(entry["путь"])[1]
         touching = [(ids, added[path]) for ids, added in commits if path in added]
         unseen = entry["добавлено"] - sum(lines for _ids, lines in touching)
@@ -2566,11 +2578,35 @@ def shares_of_batch(price, named):
     if commits is None or staged is None:
         print(f"[пайплайн] диапазон {git_range} не прочитан — каждой карточке вменён весь индекс")
         return None
-    orphans = sum(not ids for ids, _added in commits)
+    built = built_at(git_range.partition("..")[0])
+    orphans = sum(not ids and any(path not in built for path, _lines in added) for ids, added in commits)
     if orphans:
         print(f"[пайплайн] коммитов без трейлера Dev-Map на карточку карты: {orphans} — "
               f"вменены каждой карточке: {', '.join(named)}")
-    return card_shares(price, staged, commits, named)
+    return card_shares(price, staged, commits, named, built)
+
+
+def large_without_spec(root, base, tree, tip, by_id, named):
+    """{id: цена} карточек ветки, которым ворота очереди откажут за крупную работу без spec:, —
+    мерка ворот до слияния (предпроверка подачи). None — git не ответил. Бумаги по spec: и
+    закрытие судят только ворота."""
+    price = _модуль_цены()
+    settings = price.конфиг()
+    commits = commits_of_range(price, f"{base}..{tip}", root, by_id)
+    staged = price._индекс(root, base, tree)
+    if commits is None or staged is None:
+        return None
+    if _no_card_work_commit(staged):
+        return {}
+    watershed = (settings.get("строгость") or {}).get("водораздел")
+    judged = [task_id for task_id in named
+              if (card := by_id.get(task_id) or {}).get("status") == "wip" and not card.get("spec")
+              and not hackathon.is_hackathon(card) and not старше_водораздела(card, watershed)
+              and "спека" in шаги_под_состояние(settings, card)]
+    shares = card_shares(price, staged, commits, judged, built_at(base, root))
+    prices = {task_id: price.цена(share, settings["веса"]) for task_id, share in shares.items()}
+    return {task_id: value for task_id, value in prices.items()
+            if price.уровень(value, settings["пороги"]) == "крупная"}
 
 
 def shares_of_branch(price, ids):
@@ -2582,7 +2618,7 @@ def shares_of_branch(price, ids):
     if commits is None or staged is None or own is None:
         return None
     commits.append((ids, [(entry["путь"], entry["добавлено"]) for entry in own]))
-    return card_shares(price, staged, commits, ids)
+    return card_shares(price, staged, commits, ids, built_at(base))
 
 
 def judge_by_trailer(ids):
@@ -2687,10 +2723,10 @@ def _is_record(path):
     return listed and (Path(path).suffix.lower() in RECORD_EXTS or _is_daemon_mark(path))
 
 
-def _no_card_work_commit():
+def _no_card_work_commit(staged=None):
     """Весь индекс — записи из NO_CARD_WORK; у переноса судятся обе стороны. Один файл
     кода рядом — и коммит судится целиком, как прежде. Индекс не прочитан — работа."""
-    staged = _модуль_цены()._индекс()
+    staged = _модуль_цены()._индекс() if staged is None else staged
     return bool(staged) and all(_is_record(side) for entry in staged for side in rename_sides(entry["путь"]))
 
 

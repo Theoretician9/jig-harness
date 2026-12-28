@@ -482,6 +482,41 @@ def check_train(work: Path) -> None:
     report(not sent, "К12 без превышения тревоги нет", sent)
 
 
+def check_halves(judge, work: Path) -> None:
+    """Две машины: стенд обновления и игрушка судятся порознь, общий вердикт кэш отдаёт другому процессу."""
+    (work / "половины").mkdir()
+    tree = release_tree(work / "половины")
+    judge.config.log_dir = lambda: str(work / "журналы-половин")
+    judge.installed_stand = lambda *args: (None, tree, "прошлого выпуска")
+    red = f"типовая копия: новая красная «{judge.TOY_RED}»: выкат"
+    toy, updates = [red], []
+    judge.toy_product_lines = lambda *args: list(toy)
+    judge.judge_update = lambda *args: updates.append(args[-1]) or 0
+
+    def call(*argv: str, stdin: str = "") -> tuple:
+        out, saved = io.StringIO(), (sys.argv, sys.stdin)
+        sys.argv, sys.stdin = ["judge", "--старое", str(tree), "--новое", str(tree), *argv], io.StringIO(stdin)
+        try:
+            with contextlib.redirect_stdout(out):
+                return judge.main(), out.getvalue()
+        finally:
+            sys.argv, sys.stdin = saved
+
+    code, said = call("--игрушка", "только")
+    report(code == 1 and red in said and not updates, "К19 только игрушка: красная — код 1, обновление не судится",
+           (code, said, updates))
+    toy[:] = ["типовая копия с продуктом-игрушкой: выкат жив"]
+    report(call("--игрушка", "только")[0] == 0, "К19 только игрушка: зелёная — код 0")
+    call("--игрушка", "нет")
+    report(updates == ["нет"], "К19 без игрушки: обновление судится и знает, что игрушка не здесь", updates)
+    report(call("--из-кэша")[0] == judge.NOT_CACHED, "К19 половина вердикта в кэш не ложится — код «нет в кэше»")
+    call("--запомнить", "1", stdin="красная\n")
+    report(call("--из-кэша")[0] == judge.NOT_CACHED, "К19 красный вердикт из кэша не отдаётся")
+    call("--запомнить", "0", stdin="обе половины зелёные\n")
+    code, said = call("--из-кэша")
+    report(code == 0 and "обе половины зелёные" in said, "К19 общий зелёный вердикт отдан без стенда", (code, said))
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="proba-typical-short-"))
     try:
@@ -491,6 +526,7 @@ def main() -> int:
                       lambda: check_convergence(judge, work), lambda: check_registry(work),
                       lambda: check_layout(judge, work),
                       lambda: check_layout_inputs(load(JUDGE, "typical_copy_judge_inputs"), work),
+                      lambda: check_halves(load(JUDGE, "typical_copy_judge_halves"), work),
                       lambda: check_hang(judge, work),
                       lambda: check_overrun(judge, work), lambda: check_refusal(work),
                       lambda: check_train(work)):

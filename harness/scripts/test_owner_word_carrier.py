@@ -925,6 +925,8 @@ with open(trace, "a", encoding="utf-8") as s:
                        ensure_ascii=False) + "\\n")
 if "--selftest" in args:
     raise SystemExit(0)
+if "--из-кэша" in args:  # вердикта 6г в кэше нет — иначе до remote-run.py ход не доходит
+    raise SystemExit(3)
 answer = json.loads(%r).get(key.rsplit("/", 1)[-1], "")
 if answer == "собрано":
     куда = Path(args[args.index("--куда") + 1])

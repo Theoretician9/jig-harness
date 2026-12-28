@@ -505,19 +505,124 @@ def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None
         f"основного дерева мешала слиянию, очередь коммитит её под тем же локом.\n"))
 
 
-def writer_base(project: Path, path: str, written: str) -> str | None:
-    """Коммит ревизии файла, от которой писатель читал: из последних ревизий HEAD — ближайшая
-    к тексту писателя (blob written). Ничья — старшая: спорная строка уйдёт в отказ, а не в молчаливый
-    откат. None — писатель читал ревизию HEAD (или файла в HEAD нет): его разница — весь файл."""
+def moved_to_archive(project: Path, written: str, head: str) -> dict[str, bytes]:
+    """{id: блок в архиве} карточек HEAD, которых в карте писателя нет, а в архиве на диске они есть: их
+    пропажу объясняет перенос, а не чтение старой ревизии."""
+    gone = {card for card, *_ in cards.блоки(head)} - {card for card, *_ in cards.блоки(written)}
+    path = cards.MAP_FILES[1]
+    if not gone or not (project / path).exists():
+        return {}
+    text = (project / path).read_text(encoding="utf-8")
+    moved = {card: block.encode() for card, block, *_ in cards.блоки(text) if card in gone}
+    # Карточку, которую master вернул из архива в карту, держит и старый снимок архива: сочти её
+    # перенесённой — пропадёт из обоих мест. Судит архив, пересчитанный поверх HEAD.
+    archived = blob(project, "HEAD", path) or b""
+    fresh = [card for card in moved if not card_spans(archived, [card])]
     revisions = git_out(project, "log", f"-{WRITER_BASE_DEPTH}", "--format=%H", "HEAD", "--", path).split()
+    if fresh and card_spans(revision_batch(project, path, revisions), fresh):
+        kept = card_spans(rebased_map(project, path, text).encode(), moved)
+        moved = {card: block for card, block in moved.items() if card in kept}
+    return moved
+
+
+def card_spans(raw: bytes, ids) -> dict[str, tuple[int, int]]:
+    """{id: (начало, конец)} блоков названных карточек. Поиском по байтам, а не cards.блоки: полный
+    разбор карты — полсекунды, а ревизий до WRITER_BASE_DEPTH."""
+    spans = {}
+    for card in ids:
+        mark = f" - id: {card}\n".encode()
+        at = raw.find(mark)
+        # Та же запись внутри строки чужого текста — не карточка.
+        while at >= 0 and raw[raw.rfind(b"\n", 0, at) + 1:at].strip():
+            at = raw.find(mark, at + 1)
+        if at < 0:
+            continue
+        start = raw.rfind(b"\n", 0, at) + 1
+        after = re.compile(rb"^[ \t]{0,%d}\S" % (at + 1 - start), re.M).search(raw, raw.index(b"\n", at) + 1)
+        spans[card] = (start, after.start() if after else len(raw))
+    return spans
+
+
+def archive_gap(raw: bytes, moved: dict[str, bytes]) -> int:
+    """Сколько строк отличает карточки moved этой ревизии от их блоков в архиве."""
+    spans = card_spans(raw, moved)
+    return sum(len(({*raw[slice(*spans.get(card, (0, 0)))].splitlines()} ^ {*block.splitlines()}) - {b""})
+               for card, block in moved.items())
+
+
+def without_cards(raw: bytes, ids) -> bytes:
+    """Карта без блоков названных карточек."""
+    kept, place = [], 0
+    for start, end in sorted(card_spans(raw, ids).values()):
+        kept.append(raw[place:start])
+        place = end
+    return b"".join([*kept, raw[place:]])
+
+
+def revision_distances(project: Path, path: str, revisions: list[str], written: Path,
+                       moved: dict[str, bytes]) -> list[float]:
+    """Сколько строк отделяет каждую ревизию без карточек moved от файла written. Бесконечность —
+    ревизия базой быть не может: файла в ней нет либо среди таких же есть ближе к архиву."""
+    if moved:
+        sides = stripped_revisions(project, path, revisions, written.parent, moved)
+        diff, right = ["diff", "--no-index", "--numstat"], str(written)
+    else:
+        sides = [f"{sha}:{path}" for sha in revisions]
+        diff, right = ["diff", "--numstat"], git_out(project, "hash-object", "-w", "--no-filters", str(written))
     distances = []
+    for side in sides:
+        proc = git(project, *diff, side, right) if side else None
+        added, deleted, *_ = (proc.stdout.split() if proc else []) or ["0", "0"]
+        # --no-index отвечает кодом 1 на саму разницу.
+        distances.append(int(added) + int(deleted) if proc and proc.returncode in (0, 1) else float("inf"))
+    return distances
+
+
+def revision_batch(project: Path, path: str, revisions: list[str]) -> bytes:
+    """Файл path во всех ревизиях одним вызовом: вывод `git cat-file --batch`."""
+    names = "".join(f"{sha}:{path}\n" for sha in revisions).encode()
+    return subprocess.run(["git", "cat-file", "--batch"], cwd=project, env=git_env(), input=names,
+                          capture_output=True, check=True).stdout
+
+
+def stripped_revisions(project: Path, path: str, revisions: list[str], folder: Path,
+                       moved: dict[str, bytes]) -> list[str | None]:
+    """Файлы ревизий без карточек moved; None — ревизия без файла или повтор. Из одинаковых остаётся та,
+    чьи карточки moved ближе к архиву, при ничьей старшая: правка карточки в HEAD, которой писатель
+    не видел, уйдёт в отказ, а не уступит архиву молча."""
+    out = revision_batch(project, path, revisions)
+    sides, kept, at = [], {}, 0
     for sha in revisions:
-        proc = git(project, "diff", "--numstat", f"{sha}:{path}", written)
-        added, deleted, *_ = proc.stdout.split() or ["0", "0"]
-        # Ревизия, удалившая файл, сравнению не поддаётся — базой ей не быть.
-        distances.append(int(added) + int(deleted) if proc.returncode == 0 else float("inf"))
+        head_end = out.index(b"\n", at)
+        kind = out[at:head_end].split()
+        at = head_end + 1
+        if kind[-1] == b"missing":
+            sides.append(None)
+            continue
+        raw = out[at:at + int(kind[-1])]
+        at += int(kind[-1]) + 1
+        text, gap = without_cards(raw, moved), archive_gap(raw, moved)
+        newer, newer_gap = kept.get(text, (None, gap))
+        if gap > newer_gap:
+            sides.append(None)
+            continue
+        if newer is not None:
+            sides[newer] = None
+        kept[text] = (len(sides), gap)
+        (folder / sha).write_bytes(text)
+        sides.append(str(folder / sha))
+    return sides
+
+
+def writer_base(project: Path, path: str, written: Path, moved: dict[str, bytes]) -> str | None:
+    """Коммит ревизии файла, от которой писатель читал: из последних ревизий HEAD — ближайшая
+    к тексту писателя (файл written), не считая карточек moved. Ничья — старшая: спорная строка уйдёт
+    в отказ, а не в молчаливый откат; из одинаковых без moved — ближайшая к архиву.
+    None — писатель читал ревизию HEAD (или файла в HEAD нет): его разница — весь файл."""
+    revisions = git_out(project, "log", f"-{WRITER_BASE_DEPTH}", "--format=%H", "HEAD", "--", path).split()
     if not revisions:
         return None
+    distances = revision_distances(project, path, revisions, written, moved)
     nearest = max(range(len(revisions)), key=lambda i: (-distances[i], i))
     return revisions[nearest] if nearest else None
 
@@ -546,11 +651,20 @@ def rebased_map(project: Path, path: str, text: str) -> str:
     with tempfile.TemporaryDirectory(prefix="mq-map-merge-") as tmp:
         ours, old, mine = (Path(tmp) / name for name in ("head", "base", "writer"))
         mine.write_text(text, encoding="utf-8")
-        base = writer_base(project, path, git_out(project, "hash-object", "-w", "--no-filters", str(mine)))
+        head = blob(project, "HEAD", path) or b""
+        moved = moved_to_archive(project, text, head.decode("utf-8")) if path == MAP else {}
+        base = writer_base(project, path, mine, moved)
         if base is None:
             return text
-        ours.write_bytes(blob(project, "HEAD", path) or b"")
-        old.write_bytes(blob(project, base, path) or b"")
+        read = blob(project, base, path) or b""
+        # Карточка, которой писатель не читал, а архив уже держит, из HEAD вернулась бы в карту.
+        unread = [card for card in moved if f" - id: {card}\n".encode() not in read]
+        edited = [card for card in unread if archive_gap(head, {card: moved[card]})]
+        if edited:
+            raise MapDisputed(f"карта не закоммичена: в HEAD и в архиве разные карточки {', '.join(edited)}, "
+                              f"писатель их не читал (база {base[:12]}) — откатила бы master")
+        ours.write_bytes(without_cards(head, unread))
+        old.write_bytes(read)
         merged = git(project, "merge-file", "-p", "-L", "HEAD", "-L", "база", "-L", "писатель",
                      str(ours), str(old), str(mine), binary=True)
     if merged.returncode < 0 or merged.returncode > 127:
