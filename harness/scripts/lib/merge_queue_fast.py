@@ -31,7 +31,7 @@ def fast_judge(ctx: Context):
 
 
 def branch_paths(ctx: Context, entry: Entry) -> list[str]:
-    proc = git(ctx.project, "diff", "--name-only", "-z", f"master...{entry.orig}")
+    proc = git(ctx.project, "diff", "--name-only", "--no-renames", "-z", f"master...{entry.orig}")
     return [path for path in proc.stdout.split("\0") if path] if proc.returncode == 0 else []
 
 
@@ -116,10 +116,12 @@ def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> 
             if checkout.returncode:
                 fields.update(причина="не развёрнута", ступень="выбор")
                 raise Stop(3, f"ворота не запущены: ветка не развёрнута: {checkout.stderr.strip()}")
-            if gated or checked_tree(ctx, tip):
-                fields["ворота_с"] = 0
-            else:
-                run_pre_commit(ctx, where, env, entry.report)
+            with contextlib.nullcontext() if gated else judged_by_master(
+                    ctx, where, env, base, tip, entry.report, lambda: release_waits(ctx)):
+                if gated or checked_tree(ctx, tip):
+                    fields["ворота_с"] = 0
+                else:
+                    run_pre_commit(ctx, where, env, entry.report)
             picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
                                      "--диапазон", f"{base}..{tip}", "--прямые"],
                                     capture_output=True, text=True, errors="replace")

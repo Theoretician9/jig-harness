@@ -127,6 +127,90 @@
   - harness/config/mechanisms.yaml
   - harness/config/release-train.yaml
 
+# Суд ветки: хук pre-commit и всё, что он исполняет и подключает. Ветку, что правит любой из этих файлов,
+# судит и её собственный pre-commit, и версия master: иначе «exit 0» в хуке, проверке или библиотеке
+# снимал бы с ветки её же гейты. Список читается из master, полноту держит test_judge_files.py; там же
+# названо, чего в списке нет: сборщики документов и файлы, которые хук не исполняет.
+# Ступень «выбор» (gates.sh ветки) вторым судом НЕ закрыта.
+файлы_суда:
+  - scripts/acceptance.py
+  - scripts/board.py
+  - scripts/build-live-check-list.py
+  - scripts/check-architecture.py
+  - scripts/check-code-debt.py
+  - scripts/check-comment-history.py
+  - scripts/check-commit-map-ids.py
+  - scripts/check-config-loading.py
+  - scripts/check-context-hygiene.py
+  - scripts/check-cyrillic-in-names.py
+  - scripts/check-event-writers.py
+  - scripts/check-external-callers.py
+  - scripts/check-file-names.py
+  - scripts/check-function-before-definition.py
+  - scripts/check-harness-clean.py
+  - scripts/check-imports.py
+  - scripts/check-map-keeps-tasks.py
+  - scripts/check-map-writers.py
+  - scripts/check-memory-weeding.py
+  - scripts/check-owner-waits.py
+  - scripts/check-pipeline.py
+  - scripts/check-process-library.py
+  - scripts/check-secrets.sh
+  - scripts/check-security.py
+  - scripts/check-seed-templates.py
+  - scripts/check-self-manifest.py
+  - scripts/check-tests-first.py
+  - scripts/check-who-calls.py
+  - scripts/compare-with-package.py
+  - scripts/events.py
+  - scripts/gates-quarantine.py
+  - scripts/gates_cache.py
+  - scripts/hackathon.py
+  - scripts/heavy-slot.sh
+  - scripts/hooks/model_guard.py
+  - scripts/lib/architecture.py
+  - scripts/lib/batch_queue.py
+  - scripts/lib/cards.py
+  - scripts/lib/code_debt.py
+  - scripts/lib/config.py
+  - scripts/lib/config.sh
+  - scripts/lib/copy_layer.py
+  - scripts/lib/demon_parts.py
+  - scripts/lib/door_subjects.py
+  - scripts/lib/events.py
+  - scripts/lib/events.sh
+  - scripts/lib/git_env.py
+  - scripts/lib/git_probe.py
+  - scripts/lib/harness_modes.py
+  - scripts/lib/layout_journal.py
+  - scripts/lib/layout_lock.py
+  - scripts/lib/layout_manifest.py
+  - scripts/lib/neighbor.py
+  - scripts/lib/owner_word.py
+  - scripts/lib/panel_writer.py
+  - scripts/lib/patterns.py
+  - scripts/lib/probe_coverage.py
+  - scripts/lib/process_library.py
+  - scripts/lib/push_subject.py
+  - scripts/lib/queue_lock.py
+  - scripts/lib/release_mark.sh
+  - scripts/lib/release_tags.py
+  - scripts/lib/schedule_guard.py
+  - scripts/lib/selftest_cases.py
+  - scripts/lib/spec_review.py
+  - scripts/lib/stand.py
+  - scripts/lib/task_history.py
+  - scripts/lib/token_estimate.py
+  - scripts/lib/train_consent.py
+  - scripts/lib/train_journal.py
+  - scripts/lib/yaml_fast.py
+  - scripts/pipeline.py
+  - scripts/pre-commit-gate.sh
+  - scripts/pre-commit-runner.py
+  - scripts/select-checks.py
+  - scripts/spec_approval.py
+  - scripts/weed-the-map.py
+
 # Данные смены: записи писателей памяти и передачи (отметки разбора, ORDERS, STATE.md, передача
 # смены). Сдвиг master только ими (и картой, журналами задач) очередь не судит заново: их коммит
 # прошёл свой pre-commit, а выбор их не раскрывает — читателей сверх потолка. Файл, который правит

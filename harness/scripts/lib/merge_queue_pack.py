@@ -140,7 +140,7 @@ def refuse_green(ctx: Context, entry: Entry, stop: Stop, info: dict) -> None:
 def blame(entry: Entry) -> int:
     """Виновная: поля и хвост ворот того прогона, где она последняя."""
     run = entry.red_run
-    keys = ("причина", "красные", "не_прогнано", "ступень", "красны_на_master", "код_ступени", "хвост",
+    keys = ("причина", "красные", "не_прогнано", "ступень", "суд", "красны_на_master", "код_ступени", "хвост",
             "пакет_судили")
     entry.report.fields.update({k: run.fields[k] for k in keys if k in run.fields})
     entry.out.write(run.text)

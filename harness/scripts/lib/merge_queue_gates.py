@@ -142,6 +142,73 @@ def run_pre_commit(ctx: Context, where: Path, env: dict, report: Report, *mode: 
         raise Stop(3, "ворота красные")
 
 
+def judge_edits(ctx: Context, base: str, tip: str, report: Report) -> list[str]:
+    """Файлы суда (release-train.yaml → файлы_суда), которые правит ветка. Список — из base (master):
+    вынести файл из него той же веткой нельзя. Новый файл рядом с ними, чьё имя перекрывает модуль
+    python, yaml или суда, — отказ: каталог скрипта первый в пути импорта, и подмена гасит любую проверку."""
+    listed = set(train_patterns(ctx.project, base, "файлы_суда"))
+    changes = branch_changes(ctx, base, tip)
+    taken = sys.stdlib_module_names | {"yaml"} | {Path(path).stem for path in listed if path.endswith(".py")}
+    for folder in {os.path.dirname(path) for path in listed}:
+        for path in (path for status, path in changes if status == "A" and path.startswith(folder + "/")):
+            name, _, inside = path[len(folder) + 1:].partition("/")
+            if name.split(".")[0] in taken and (inside or name.endswith((".py", ".pyc", ".so"))):
+                report.fields.update(причина="подмена модуля", ступень="pre-commit", красные=[path])
+                raise Stop(3, f"новый файл {path} перекрывает модуль «{name.split('.')[0]}» — назови иначе")
+    return [path for _, path in changes if path in listed]
+
+
+def judge_commit(ctx: Context, base: str, tip: str, edited: list[str]) -> str:
+    """Дерево ветки, где правленные ею файлы суда — из base: хук исполняет и проверки берёт оттуда же."""
+    return package_commit(ctx.project, tip, {
+        path: (git_out(ctx.project, "ls-tree", base, "--", path).startswith("100755"), blob(ctx.project, base, path))
+        for path in edited})
+
+
+@contextlib.contextmanager
+def judged_by_master(ctx: Context, where: Path, env: dict, base: str, tip: str, report: Report,
+                     yield_now=lambda: False):
+    """Ветку, правящую суд, судит и версия master: собственную она могла отключить, а коммит помощника
+    полного набора не гонит. Тело with — собственный суд; runner тем временем судит составной коммит.
+    Гейты, которых он не гонит, — здесь, а недоступен он — здесь все."""
+    edited = judge_edits(ctx, base, tip, report)
+    if not edited:
+        yield
+        return
+    subject, second, call = judge_commit(ctx, base, tip, edited), Report("-"), None
+    with tempfile.TemporaryDirectory(prefix="mq-judge-") as out:
+        if ctx.runner_address and "ворота" in ctx.runner_kinds:
+            package = report.fields["пакет_судили"] or package_view(ctx, base, tip)
+            call = ClientCall(*gates_args(where, base, subject, package), "--ступени", json.dumps(
+                [{"имя": "pre-commit", "потолок_с": ctx.gates_timeout}], ensure_ascii=False), "--итог-в", out,
+                              env=runner_client_env(ctx, env))
+        try:
+            yield
+        except BaseException:
+            if call:
+                stop_client(call)
+            raise
+        say("ветка правит суд: судит и версия master")
+        try:
+            code, stdout, stderr = await_client(ctx, call, yield_now) if call else (CLIENT_UNAVAILABLE, "", "")
+            if code == CLIENT_LIMIT:
+                second.fields.update(причина="не дошли", ступень="pre-commit")
+                raise Stop(3, "суд master не дошёл: потолок runner вышел")
+            if code == 0:
+                runner_pre_commit(second, "", {s["имя"]: s for s in json.loads(stdout)["ступени"]}, Path(out))
+            elif call:
+                say_unavailable(code, stderr)
+            git(where, "read-tree", "--reset", "-u", subject)
+            run_pre_commit(ctx, where, env, second, *(["--здесь"] if code == 0 else []), yield_now=yield_now)
+        except Stop:
+            report.fields.update({k: second.fields.get(k) for k in ("причина", "ступень", "красные")}, суд="master")
+            say("отказал суд master: правку суда, которую он не принимает вместе с остальным, подай "
+                "отдельной веткой первой — новую версию следующая ветка получит уже из master")
+            raise
+        finally:
+            git(where, "read-tree", "--reset", "-u", tip)
+
+
 def pick_checks(where: Path, spans: list, direct: bool = False) -> list[str]:
     """Имена проверок, задетых правками всех диапазонов, — одним вызовом select-checks.py с
     диапазонами: порядок gates.sh выходит сам, а узкие правила (ключи файла ключей, строки

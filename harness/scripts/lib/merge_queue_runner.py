@@ -444,7 +444,8 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
                           f"{checkout.stderr.strip()}")
         judge_traces(ctx, where, base, tip, report)
         env["HARNESS_GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
-        judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
+        with judged_by_master(ctx, where, env, base, tip, report, lambda: release_waits(ctx) or cancelled()):
+            judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
     finally:
         if shadow:
             abandon_shadow(shadow)

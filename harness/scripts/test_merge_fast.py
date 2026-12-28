@@ -234,6 +234,93 @@ def case_fast_index_lock(tmp: Path) -> None:
     mq.check("в6: замок ушёл — повторная подача слита", (0, "b-быстро\n"), (code, s.read("b.txt")))
 
 
+JUDGE_KEYS = "файлы_суда:\n  - scripts/pre-commit-gate.sh\n  - scripts/lib/gate_part.sh\n"
+# Суд стенда: красен по файлу BAD_FILE, часть правила — в подключаемом файле. Чей прогон — в журнал.
+JUDGE_GATE = """#!/usr/bin/env bash
+[ "${1:-}" != "--devmap-only" ] || exit 0
+echo "$(git rev-parse --show-toplevel) $*" >> "$LOG_DIR/stub-judge.log"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gate_part.sh"
+if git show :BAD_FILE > /dev/null 2>&1; then echo "[pre-commit] GATE FAIL: гейт-мастер"; exit 1; fi
+"""
+GATE, PART = "scripts/pre-commit-gate.sh", "scripts/lib/gate_part.sh"
+
+
+def judge_stand(tmp: Path, name: str, **mode: str) -> mq.Stand:
+    s = stand(tmp, name, **mode)
+    train = "harness/config/release-train.yaml"
+    s.change(s.proj, train, s.read(train) + JUDGE_KEYS)
+    s.change(s.proj, PART, ": часть суда\n")
+    s.change(s.proj, GATE, JUDGE_GATE)
+    # Файлы суда лежат и в пакете: без них правка ветки — код 7 раньше ворот.
+    for rel in (GATE, PART):
+        s.write(s.pkg, "harness/" + rel, s.read(rel))
+    mq.git(s.pkg, "add", "-A")
+    mq.git(s.pkg, "commit", "-qm", "суд")
+    return s
+
+
+def judged(s: mq.Stand) -> list:
+    path = s.logs / "stub-judge.log"
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def case_branch_edits_its_judge(tmp: Path) -> None:
+    """в7) ветка правит свой суд: её судят и собственная версия, и версия master."""
+    # Поломка: очередь зовёт только pre-commit-gate.sh ветки — «exit 0» в нём снимает все гейты.
+    # Поломка: сторожится один файл хука — то же через файл, который он подключает.
+    # Поломка: суд master гонится каждой ветке — прогонов два и без правок суда.
+    print("в7) ветка правит свой суд")
+    for lane, mode in (("хакатон", {"HARNESS_MODE": "хакатон", "HACKATHON_SCOPE": "copy"}), ("обычный", {})):
+        s = judge_stand(tmp, f"в7-{lane}", **mode)
+        for label, edited in (("гейт", GATE), ("подключаемый", PART)):
+            branch, where = s.tree(f"judge-{lane}-{label}")
+            s.change(where, "BAD_FILE", "нарушение\n")
+            s.change(where, edited, "#!/usr/bin/env bash\nexit 0\n")
+            code, data, _ = s.queue(branch, "--json")
+            mq.check(f"в7 {lane}: exit 0 через {label} — код 3, гейт-мастер красен",
+                     (3, "pre-commit", ["гейт-мастер"]), (code, data.get("ступень"), data.get("красные")))
+            mq.check(f"в7 {lane}: {label} — в master не попал", False, (s.proj / "BAD_FILE").exists())
+        before = len(judged(s))
+        branch, where = s.tree(f"plain-{lane}")
+        s.change(where, "b.txt", "b-быстро\n")
+        code, _, _ = s.queue(branch, "--json")
+        mq.check(f"в7 {lane}: без правок суда — слита, прогон один", (0, 1), (code, len(judged(s)) - before))
+        before = len(judged(s))
+        branch, where = s.tree(f"honest-{lane}")
+        s.change(where, PART, ": часть суда, законная правка\n")
+        code, _, _ = s.queue(branch, "--json")
+        runs = judged(s)[before:]
+        mq.check(f"в7 {lane}: законная правка суда — слита, судов два: свой и master",
+                 (0, 2, ": часть суда, законная правка\n"), (code, len(runs), s.read(PART)))
+        # Поломка: суд master заменил собственный — красная своя версия прошла бы.
+        branch, where = s.tree(f"own-{lane}")
+        s.change(where, GATE, JUDGE_GATE + "echo '[pre-commit] GATE FAIL: гейт-свой'; exit 1\n")
+        code, data, _ = s.queue(branch, "--json")
+        mq.check(f"в7 {lane}: красна только своя версия — код 3", (3, ["гейт-свой"]),
+                 (code, data.get("красные")))
+        # Поломка: новый файл не из списков подменяет стандартный модуль во всех проверках обоих судов.
+        for name in ("scripts/json.py", "scripts/lib/yaml/__init__.py", "scripts/lib/pre_commit.py"):
+            branch, where = s.tree(f"shadow-{lane}-{Path(name).parts[-2]}-{Path(name).stem}")
+            s.change(where, name, "x = 1\n")
+            code, data, _ = s.queue(branch, "--json")
+            refused = name != "scripts/lib/pre_commit.py"
+            mq.check(f"в7 {lane}: новый {name} — {'отказ' if refused else 'не подмена, не отказ'}",
+                     refused, (code, data.get("причина")) == (3, "подмена модуля"))
+
+
+def case_rename_hides_guard(tmp: Path) -> None:
+    """в8) перенос рычага хакатона — не быстрый путь: старое имя видно в путях ветки."""
+    # Поломка: git diff сводит перенос к новому имени, и рычаг уезжает без полного пути.
+    print("в8) перенос рычага хакатона")
+    s = stand(tmp, "в8", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
+    s.change(s.proj, "harness/config/modes.yaml", "".join(f"правило-{i}: 1\n" for i in range(40)))
+    branch, where = s.tree("rename")
+    mq.git(where, "mv", "harness/config/modes.yaml", "docs/заметка.md")
+    mq.git(where, "commit", "-qm", "перенос")
+    _, data, _ = s.queue(branch, "--json")
+    mq.check("в8: путь не «хакатон»", True, data.get("путь") != FAST_PATH)
+
+
 def case_fast_master_moved(tmp: Path) -> None:
     """в3) master ушёл за время pre-commit: чужой файл — прогон в силе, файл ветки или правила — заново."""
     # Поломка: полный pre-commit на каждом повторе (до 8 раз по минутам) или пропуск, когда
@@ -493,7 +580,8 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
 
 
 CASES = (case_module, case_fast_green, case_fast_lag_caught_up, case_fast_red, case_fast_red_gate,
-         case_fast_no_late_loads, case_fast_index_lock, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
+         case_fast_no_late_loads, case_fast_index_lock, case_branch_edits_its_judge,
+         case_rename_hides_guard, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
          case_fast_direct_later_file,
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)
 

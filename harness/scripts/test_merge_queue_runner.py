@@ -105,6 +105,8 @@ index = len(os.listdir(seen))
 script = root / "body.json"
 answers = (json.loads(script.read_text(encoding="utf-8")) if script.exists() else {}).get("ответы") or [{}]
 answer = answers[min(index, len(answers) - 1)]
+if len(job["ступени"]) == 1:
+    answer = answer.get("один_шаг", answer)  # суд master: одна ступень pre-commit
 started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 time.sleep(answer.get("sleep", 0))
 outcome = answer.get("исход", "готов")
@@ -624,6 +626,38 @@ def case_kinds_red_here_precommit(tmp: Path) -> None:
     s.finish()
 
 
+def case_kinds_master_judge(tmp: Path) -> None:
+    # Поломка: ветку, правящую суд, на runner судит только её собственная версия; составной коммит
+    # несёт суд ветки; второй суд недоступен — и его нет вовсе.
+    print("(к1г) RUNNER_KINDS=ворота: ветка правит суд — рядом идёт суд master на составном коммите")
+    part, train = "scripts/lib/gate_part.sh", "harness/config/release-train.yaml"
+    red = {"один_шаг": {"ступени": {"pre-commit": {"код": 1, "вывод": "[pre-commit] GATE FAIL: гейт-мастер\n"}}}}
+    for label, answers in (("красный", [red]), ("недоступен", None)):
+        s = RunnerStand(tmp / f"к1г-{label}", kinds="ворота", answers=answers)
+        s.change(s.proj, train, s.read(train) + f"файлы_суда:\n  - {part}\n")
+        s.change(s.proj, part, ": суд master\n")
+        s.write(s.pkg, "harness/" + part, ": суд master\n")
+        mq.git(s.pkg, "add", "-A")
+        mq.git(s.pkg, "commit", "-qm", "суд")
+        if answers is None:
+            s.serve(**{"готов": {"code": 255, "stderr": "ssh: connect to host stand.example: refused\n"}})
+        branch, tip = branch_with(s, "k1g", {"scripts/node_lib.py": GREEN_CHANGE.format("к1г"), part: "exit 0\n"})
+        master = s.sha()
+        code, data, _ = s.queue(branch, "--json")
+        if answers is None:
+            check("(к1г) runner недоступен — оба суда здесь, слита", (0, 2), (code, len(s.gate_blocks())))
+        else:
+            check("(к1г) красен только суд master — код 3, master на месте, суд назван",
+                  (3, master, "pre-commit", ["гейт-мастер"], "master"),
+                  (code, s.sha(), data.get("ступень"), data.get("красные"), data.get("суд")))
+            subject = next((j["предмет"] for j in s.received() if len(j["ступени"]) == 1), None)
+            check("(к1г) предмет суда master: код ветки, файл суда — из master",
+                  (GREEN_CHANGE.format("к1г").strip(), ": суд master"),
+                  tuple(mq.git(s.proj, "show", f"{subject}:{p}").strip() if subject else None
+                        for p in ("scripts/node_lib.py", part)))
+        s.finish()
+
+
 def case_kinds_here_limit(tmp: Path) -> None:
     # Поломка: у --здесь нет предела — зависший гейт держит очередь без конца.
     print("(к1в) RUNNER_KINDS=ворота: гейты «здесь» дольше предела")
@@ -1073,7 +1107,7 @@ def case_kinds_gates_no_shadow(tmp: Path) -> None:
 
 CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, case_shadow_match_and_count,
          case_shadow_late_old_pair, case_shadow_flake,
-         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_here_precommit, case_kinds_here_limit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
+         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_here_precommit, case_kinds_master_judge, case_kinds_here_limit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
          case_kinds_quarantine_new_red,
          case_kinds_here_split,
          case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_kinds_release_yield,

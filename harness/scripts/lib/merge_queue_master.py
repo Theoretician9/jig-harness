@@ -419,7 +419,7 @@ def shift_paths(project: Path, judged_tip: str, tip: str) -> list[str] | None:
     """Чем сливаемое дерево отличается от уже судимого: сдвиг master, склейки, пересборка.
     Обе стороны — неизменные sha после build_chain: коммит, легший в master позже, сюда не
     попадёт, а ff его не пропустит. None — разность не прочитана, судят полные ворота."""
-    proc = git(project, "diff", "--name-only", "-z", judged_tip, tip)
+    proc = git(project, "diff", "--name-only", "--no-renames", "-z", judged_tip, tip)
     return [path for path in proc.stdout.split("\0") if path] if proc.returncode == 0 else None
 
 

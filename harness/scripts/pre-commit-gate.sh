@@ -353,7 +353,8 @@ MAP_ONLY_PATHS='^(dev-map\.yaml|docs/dev-map-archive\.yaml|docs/dev-map-подр
 commit_path() {
     local staged branch
     if [ "${HARNESS_COMMIT_MAP_ONLY:-}" = 1 ]; then
-        staged=$(git -c core.quotepath=false diff --cached --name-only)
+        # --no-renames: перенос git сводит к новому имени, и удалённый файл не был бы виден.
+        staged=$(git -c core.quotepath=false diff --cached --name-only --no-renames)
         if [ -n "$staged" ] && ! printf '%s\n' "$staged" | grep -qvE "$MAP_ONLY_PATHS"; then
             echo карта; return
         fi
@@ -915,6 +916,18 @@ EOF
     sg "$W" checkout -q --detach
     attempt "$W" more.py $'print("ок")\n'
     verdict "дерево без ветки (так судит очередь) — полный путь" "$(full; echo $?)"
+
+    # git сводит перенос к новому имени: конфиг, ставший журналом, уходил из master путём «карта».
+    sg "$R" checkout -q master
+    seq 1 40 | sed 's/^/rule: /' > "$R/harness/config/stand-rules.yaml"
+    sg "$R" add -A; tree=$(sg "$R" write-tree)
+    sg "$R" update-ref refs/heads/master "$(sg "$R" commit-tree "$tree" -p HEAD -m "правила")"
+    mkdir -p "$R/.tasks/t.one"
+    sg "$R" mv harness/config/stand-rules.yaml .tasks/t.one/журнал.md
+    rm -f "$MARK"; RC=0
+    OUT=$(cd "$R" && clean env HARNESS_COMMIT_MAP_ONLY=1 git -c user.name=proba -c user.email=proba@stend \
+        commit -m "перенос" 2>&1) || RC=$?
+    verdict "ключ карты: перенос конфига в журнал — полный путь" "$(full; echo $?)"
 
     # Пайплайн судит по журналам этой машины: очередь гонит его здесь (--здесь), коробка — нет.
     cp "$ROOT_SRC/scripts/pre-commit-runner.py" "$W/scripts/"
