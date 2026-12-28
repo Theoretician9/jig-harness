@@ -62,9 +62,8 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
             code, map_busy = entry.stop.code if entry.fate == "dropped" else None, False
             stop = None
             if code is None:
-                expect_package(ctx, [entry])
                 try:
-                    merged = fast_forward(ctx, entry.tip)
+                    merged = merge_chain(ctx, [entry])
                 except Stop as refused:
                     stop, merged = refused, False
                 except cards.LockBusy:
@@ -92,8 +91,7 @@ def gated_before(ctx: Context, entry: Entry, base: str, judged: str | None) -> b
     shift = shift_paths(ctx.project, judged, entry.tip) if judged else None
     if shift is None or rules_moved(ctx.project, (base, judged), shift):
         return False
-    own = {path for _, path in entry.changes if path not in cards.MAP_FILES
-           and path != WEED_DETAILS and not task_journal(path)}
+    own = {path for _, path in entry.changes if not writers_file(path)}
     return not own & set(shift)
 
 

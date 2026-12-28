@@ -644,7 +644,8 @@ commit_blobs() { # $1 = база, $2 = довод сообщения; далее
         shift 2
     done
     if [ "$rc" = 0 ]; then
-        (cd "$PROJECT_DIR" && GIT_INDEX_FILE="$index" bash "$COMMIT_LOCKED" --base "$base" -F - \
+        # Лёгкий путь pre-commit: полный набор на одной карте держал замок коммита минуты, и очередь ждала.
+        (cd "$PROJECT_DIR" && GIT_INDEX_FILE="$index" HARNESS_COMMIT_MAP_ONLY=1 bash "$COMMIT_LOCKED" --base "$base" -F - \
             <<< "$(soobshchenie_kommita "$note")") || rc=$?
     fi
     rm -f "$index"

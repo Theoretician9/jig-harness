@@ -345,6 +345,76 @@ def fast_forward(ctx: Context, branch: str) -> bool:
     return False
 
 
+# Писатель, пачкающий карту быстрее коммита, крутил бы пачку без конца: сверх предела сдвиги
+# своими коммитами снова тратят обычные повторы.
+OWN_SHIFTS_MAX = 20
+
+
+def moved_only_by_queue(ctx: Context, base: str) -> bool:
+    """master после base — только коммиты записей, сделанные этой очередью (и хоть один есть)."""
+    moved = git_out(ctx.project, "rev-list", f"{base}..master").split()
+    return bool(moved) and set(moved) <= ctx.own_commits
+
+
+def writers_file(path: str) -> bool:
+    """Файл записей писателей карты: его коммит судит свой гейт, а не ворота ветки."""
+    return path in cards.MAP_FILES or path == WEED_DETAILS or task_journal(path)
+
+
+def merge_chain(ctx: Context, chain: list) -> bool:
+    """ff судимой цепочки. Записи писателей, которые очередь закоммитила перед самым слиянием,
+    ложатся под цепочку без нового круга: сборка с воротами дольше, чем пауза между записями."""
+    for _ in range(OWN_SHIFTS_MAX):
+        expect_package(ctx, chain)
+        if fast_forward(ctx, chain[-1].tip):
+            return True
+        beat(ctx)
+        if not carry_over_records(ctx, chain):
+            return False
+    return False
+
+
+def carry_over_records(ctx: Context, chain: list) -> bool:
+    """Цепочка поверх master, ушедшего только коммитами записей этой очереди: к судимым деревьям
+    добавлены эти записи и ничего больше. False — сдвиг иной, правки спорят или сведённая
+    карта красная: цепочка не тронута, судит полный круг."""
+    base, master = chain[0].before, rev(ctx.project, "master")
+    shift = shift_paths(ctx.project, base, master)
+    if not shift or not all(map(writers_file, shift)) or not moved_only_by_queue(ctx, base):
+        return False
+    moved = {base: master}
+    for sha in git_out(ctx.project, "rev-list", "--reverse", f"{base}..{chain[-1].tip}").split():
+        parent = rev(ctx.project, f"{sha}^")
+        tree = git(ctx.project, "merge-tree", "--write-tree", f"--merge-base={parent}", moved[parent], sha)
+        if tree.returncode:
+            return False
+        moved[sha] = recommit(ctx.project, sha, tree.stdout.strip(), moved[parent])
+    if any(path == MAP for entry in chain for _, path in entry.changes):
+        with tempfile.NamedTemporaryFile(prefix="mq-map-", suffix=".yaml") as merged:
+            merged.write(blob(ctx.project, moved[chain[-1].tip], MAP) or b"")
+            merged.flush()
+            try:
+                check_branch_map(ctx.project, merged.name)
+            except Stop:
+                return False
+    for entry in chain:
+        judged = rev(ctx.project, f"{entry.tip}^{{tree}}")
+        entry.before, entry.tip = moved[entry.before], moved[entry.tip]
+        entry.report.fields["дерево"] = tree_sha = rev(ctx.project, f"{entry.tip}^{{tree}}")
+        if judged in ctx.judged_packages:
+            ctx.judged_packages[tree_sha] = ctx.judged_packages[judged]
+    say("записи писателей карты легли под цепочку: круг не повторяю")
+    return True
+
+
+def recommit(project: Path, sha: str, tree: str, parent: str) -> str:
+    """Тот же коммит (автор, даты, текст) с другим деревом и родителем."""
+    raw = git(project, "cat-file", "commit", sha, binary=True).stdout
+    raw = re.sub(rb"\Atree \w+\nparent \w+\n", f"tree {tree}\nparent {parent}\n".encode(), raw)
+    return subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=project,
+                          env=git_env(), input=raw, capture_output=True, check=True).stdout.decode().strip()
+
+
 def shift_paths(project: Path, judged_tip: str, tip: str) -> list[str] | None:
     """Чем сливаемое дерево отличается от уже судимого: сдвиг master, склейки, пересборка.
     Обе стороны — неизменные sha после build_chain: коммит, легший в master позже, сюда не
@@ -376,12 +446,12 @@ def rules_moved(project: Path, refs: tuple, shift: list) -> bool:
                for path in shift for group in groups for pattern in group)
 
 
-def check_branch_map(where: Path) -> None:
-    """Сверка одной карты дерева ветки после rebase — тем же валидатором, что pre-commit:
+def check_branch_map(where: Path, path: str = MAP) -> None:
+    """Сверка одной карты (path) ветки, сведённой с master, — тем же валидатором, что pre-commit:
     склейка двух правок карты может дать дубль id, которого не было ни в одной."""
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
-    proc = subprocess.run(["bash", "scripts/pre-commit-gate.sh", "--devmap-only", MAP],
+    proc = subprocess.run(["bash", "scripts/pre-commit-gate.sh", "--devmap-only", path],
                           cwd=where, env=env, capture_output=True, text=True, errors="replace")
     if proc.returncode:
         say("\n".join((proc.stdout + proc.stderr).splitlines()[-40:]))

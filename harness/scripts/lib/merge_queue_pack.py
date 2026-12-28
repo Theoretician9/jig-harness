@@ -178,8 +178,7 @@ def writers_only(shift: list, chain: list, shift_data: list) -> bool:
     release-train.yaml): их коммит прошёл свой pre-commit, выбор их не раскрывает (читателей сверх
     потолка), а повтор стоит круга. Запись, которую правит и ветка, — уже не чужая: тогда ворота."""
     own = {path for entry in chain for _, path in entry.changes}
-    notes = {path for path in shift
-             if path not in cards.MAP_FILES and path != WEED_DETAILS and not task_journal(path)}
+    notes = {path for path in shift if not writers_file(path)}
     return (all(any(fnmatch.fnmatchcase(path, pattern) for pattern in shift_data) for path in notes)
             and not notes & own)
 
@@ -225,17 +224,6 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
     return gate_round(ctx, base, chain, span), tip
 
 
-# Писатель, пачкающий карту быстрее коммита, крутил бы пачку без конца: сверх предела сдвиги
-# своими коммитами снова тратят обычные повторы.
-OWN_SHIFTS_MAX = 20
-
-
-def moved_only_by_queue(ctx: Context, base: str) -> bool:
-    """master после base — только коммиты записей, сделанные этой очередью (и хоть один есть)."""
-    moved = git_out(ctx.project, "rev-list", f"{base}..master").split()
-    return bool(moved) and set(moved) <= ctx.own_commits
-
-
 def judged_package(ctx: Context, result: GateResult, judged_tip: str) -> str:
     """Пакет, с которым судили зелёное. Ключ — дерево: сборка цепочки заново даёт то же дерево с новым
     sha. Прогонов не было (сдвиг только картой) — судили прошлую вершину, а не слитую."""
@@ -272,9 +260,8 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
         info["прогонов"] += result.runs
         stop, map_busy = None, False
         if result.green:
-            expect_package(ctx, result.green)
             try:
-                merged = fast_forward(ctx, result.green[-1].tip)
+                merged = merge_chain(ctx, result.green)
             except Stop as refused:
                 stop, merged = refused, False
             except cards.LockBusy:

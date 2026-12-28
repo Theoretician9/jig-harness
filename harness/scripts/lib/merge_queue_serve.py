@@ -169,7 +169,7 @@ def renew_quarantine(ctx: Context) -> None:
         say(f"карантин: {line.strip()}")
     if path.read_bytes() == before:
         return
-    problem = commit_main_files(ctx, [QUARANTINE], "продление карантина",
+    problem = commit_main_files(ctx, "master", [QUARANTINE], "продление карантина",
                                 "Карантин ворот: автопродление записей, чей срок кончается в окне\n")
     if problem:
         say(problem)

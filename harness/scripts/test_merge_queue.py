@@ -1567,6 +1567,62 @@ def case_own_map_commits_not_retries(tmp: Path) -> None:
     check("кс2: каждый коммит карты — с ключом лёгкого пути", {"map_only=1"}, set(lines))
 
 
+# Дерево цепочки, созданное очередью: у `git worktree add` прежняя вершина — нули.
+CHAIN_BUILT_HOOK = """#!/usr/bin/env bash
+case "$1:$PWD" in 0000000*:*-chain) echo "$PWD" >> {log} ;; esac
+"""
+
+
+def case_map_written_mid_build(tmp: Path) -> None:
+    # Поломка: запись писателя карты отказывает ff, и круг идёт заново — цепочка, сверка собранных
+    # документов, выбор проверок: три круга подряд занимали полчаса у одной зелёной ветки.
+    print("кс3) писатель меняет карту во время ворот — сборка одна, запись писателя в истории")
+    lanes = {"пачка": {}, "хакатон": {"HARNESS_MODE": "хакатон", "HACKATHON_SCOPE": "copy"}}
+    for lane, conf in lanes.items():
+        s, branch = map_stand(tmp, f"ks3-{len(conf)}")
+        set_conf(s, **conf)
+        built = s.logs / "chain-built.log"
+        hook = s.proj / ".git/hooks/post-checkout"
+        hook.write_text(CHAIN_BUILT_HOOK.format(log=built), encoding="utf-8")
+        hook.chmod(0o755)
+        proc = spawn(s, branch, "--json", MQ_STUB_SLEEP="5")
+        # Суд режима на холодном кэше сам идёт минуты.
+        gated = wait_for(lambda: bool(s.gate_blocks()), 300, (proc,))
+        s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+        code, data, _ = collect(proc)
+        check(f"кс3 ({lane}): стенд — ворота шли, путь тот", (True, "хакатон" if conf else None),
+              (gated, data.get("путь")))
+        check(f"кс3 ({lane}): код 0, повторов 0, ворота один раз", (0, 0, 1),
+              (code, data.get("повторов"), len(s.gate_blocks())))
+        check(f"кс3 ({lane}): цепочка собрана один раз", 1,
+              len(built.read_text(encoding="utf-8").splitlines()) if built.exists() else 0)
+        text = git(s.proj, "show", "master:dev-map.yaml")
+        check(f"кс3 ({lane}): в master обе правки карты", (True, True),
+              ("t1\n    status: test" in text, "t3\n    status: wip" in text))
+        check(f"кс3 ({lane}): запись писателя — своим коммитом под веткой", True,
+              git(s.proj, "log", "-1", "--skip=1", "--format=%s", "master").startswith("Карта: записи писателей карты"))
+        # Быстрая дорожка сверяет карту ветки и при сборке, пачка — только сведённую.
+        check(f"кс3 ({lane}): сведённую карту сверили, карта основного чиста", (1 + bool(conf), ""),
+              (len(devmap_checks(s)), git(s.proj, "status", "--porcelain", "--", "dev-map.yaml")))
+
+
+def case_quarantine_renewed(tmp: Path) -> None:
+    # Поломка: продление зовёт коммит очереди не с теми доводами — TypeError, слиятель не доходит до пачки.
+    print("кар-п) срок записи карантина кончается сегодня — продлён коммитом очереди, ветка слита")
+    s = Stand(tmp / "кар-п")
+    set_conf(s, GATES_QUARANTINE_RENEW_DAYS="3")
+    rel, today = "harness/config/gates-quarantine.yaml", time.strftime("%Y-%m-%d")
+    s.change(s.proj, rel, f'карантин:\n  - гейт: "проба-узла"\n    карточка: hr.mq-stand-card\n'
+                          f'    заведено: "{today}"\n    владелец: "смена"\n    срок: "{today}"\n', "карантин")
+    branch, wt = s.tree("karp")
+    s.change(wt, "a.txt", "a-karp\n")
+    code, _, out = s.queue(branch, "--json")
+    check("кар-п: ветка слита, падения нет", (0, "a-karp\n", False), (code, s.read("a.txt"), "TypeError" in out))
+    check("кар-п: продление в master, файл основного чист", (True, ""),
+          (f'продлено: "{today}"' in git(s.proj, "show", f"master:{rel}"),
+           git(s.proj, "status", "--porcelain", "--", rel)))
+
+
 def case_other_moved_master(tmp: Path) -> None:
     # Поломка: проверка «только карта» пропускает любой сдвиг master — ворота не судили
     # чужой файл вместе с веткой (прогонов 1 вместо 2).
@@ -5983,6 +6039,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          # лок карты занят дольше ожидания (14.12 09:47, пачка из 4 веток кодом 4): красный до кода
          case_t6_map_lock_busy_long,
          case_map_moved_master, case_own_map_commits_not_retries,
+         case_map_written_mid_build,
+         case_quarantine_renewed,
          case_other_moved_master, case_map_moved_branch_map, case_map_moved_branch_map_red,
          # карта писателей сверх потолка summary (тормоза поезда 01.12, п.7): красный до кода
          case_t3_map_weeded,

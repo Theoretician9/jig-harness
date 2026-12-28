@@ -555,8 +555,11 @@ def run_rules(task_id, root, checklist, staged=True, lines=None) -> tuple[list[d
 # ── отпечаток ───────────────────────────────────────────────────────────────
 def task_files(task_id, root, source="index") -> list[str] | None:
     commits = task_commits(task_id, root)
-    if commits is None:
-        return None
+    return None if commits is None else files_of(commits, root, source)
+
+
+def files_of(commits, root, source="index") -> list[str] | None:
+    """Файлы коммитов (и индекса при source="index"); None — git молчит."""
     names: set[str] = set()
     outputs = [git(root, "show", "--name-only", "--format=", sha) for sha in commits]
     if source == "index":
@@ -624,15 +627,18 @@ def code_fingerprint(task_id, root, source="index", version=FINGERPRINT_VERSION)
     (blame); версия 1 (бумаги, подписанные раньше): blob файла целиком, чужая
     строка в общем файле его сдвигала. Реестр в отпечатке устаревал бы от строки
     чужой задачи при неизменном коде этой; свои строки задачи в нём судят правила."""
+    commits = task_commits(task_id, root)
+    return None if commits is None else fingerprint_of(commits, root, source, version)
+
+
+def fingerprint_of(commits, root, source, version) -> str | None:
+    """Отпечаток кода названных коммитов; при source="history" дерево — первый из них."""
     try:
         checklist = load_checklist()
     except Unreadable:
         return None
-    names = task_files(task_id, root, source)
+    names = files_of(commits, root, source)
     if names is None:
-        return None
-    commits = task_commits(task_id, root)
-    if commits is None:
         return None
     rows = []
     for path in names:
@@ -647,6 +653,40 @@ def code_fingerprint(task_id, root, source="index", version=FINGERPRINT_VERSION)
             return None
         rows.append(f"{path}\t{blob}")
     return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8")).hexdigest()
+
+
+def signing_commit(root, paper) -> str | None:
+    """Последний коммит бумаги; пусто — не закоммичена, None — git молчит."""
+    sha = git(root, "log", "-1", "--format=%H", "--", paper)
+    return None if sha is None else sha.strip()
+
+
+def signature_holds(task_id, root, paper, signed, version) -> bool | None:
+    """Бумага верна коду, который подписан: отпечаток сходится на коммите подписи (последнем
+    коммите бумаги), и свои коммиты кода после него не шли. None — git молчит.
+
+    Чужая правка строк задачи подпись не старит: её судит бумага той задачи, что правила.
+    Коммит подписи — свой при любом трейлере: в тот миг весь индекс считался правкой задачи."""
+    signing = signing_commit(root, paper)
+    commits = task_commits(task_id, root)
+    if signing is None or commits is None:
+        return None
+    if not signing:
+        return False
+    after = git(root, "rev-list", f"{signing}..HEAD")
+    if after is None:
+        return None
+    later = set(after.split())
+    changed = files_of([sha for sha in commits if sha in later], root, "head")
+    if changed is None:
+        return None
+    checklist = load_checklist()
+    if any(not is_excluded(path, checklist) and not is_excluded(path, checklist, "shared_registries")
+           for path in changed):
+        return False
+    before = [signing] + [sha for sha in commits if sha not in later and sha != signing]
+    value = fingerprint_of(before, root, "history", version)
+    return None if value is None else value == signed
 
 
 # ── режимы ──────────────────────────────────────────────────────────────────

@@ -12,7 +12,9 @@
 Контракт (настоящий `--по-истории` на стенде):
   * строка в индексе, задевающая класс безопасности, НЕ даёт долга «безопасность»
     задаче, чьи коммиты класс не задевали;
-  * та же строка в КОММИТЕ задачи долг даёт — суд безопасности на стенде жив.
+  * та же строка в КОММИТЕ задачи долг даёт — суд безопасности на стенде жив;
+  * бумага безопасности, чей отпечаток сходился на коммите подписи, от чужой правки тех же
+    строк не стареет; свой коммит кода после подписи и отпечаток, не сходившийся никогда, — долг.
 
 Окружение своё: временный git-репозиторий с копией scripts/, свой harness.conf и LOG_DIR.
 Дверь мутаций: PIPELINE_GATE_UNDER_TEST (check-pipeline.py), SECURITY_UNDER_TEST
@@ -20,6 +22,9 @@
 
     python3 scripts/test_pipeline_history_ignores_index.py
 """
+import hashlib
+import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -41,6 +46,10 @@ REPO = WORK / "repo"
 LOG_DIR = WORK / "log"
 TODAY = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).stdout.strip()
 NO_PAPER = "нет бумаги шага «безопасность»"
+WHERE_BAD = "место ответа вне задачи"
+LAST_LINE = 351
+STALE = "отпечаток не совпал"
+SIGNED = ("hr.foreign", "hr.own", "hr.never", "hr.papers")
 TOUCHING_LINE = "subprocess.run(command, shell=True)\n"
 
 cases = Cases()
@@ -90,29 +99,72 @@ def card(task_id):
             f'        when: {{ started: "{TODAY}" }}\n')
 
 
-def build_repo():
+def build_repo(signed=()):
     (REPO / "scripts").mkdir(parents=True)
     # .sh тоже: правило секретов суда безопасности зовёт check-secrets.sh.
     for source in [*(SOURCE / "scripts").glob("*.py"), *(SOURCE / "scripts").glob("*.sh")]:
         shutil.copy2(source, REPO / "scripts" / source.name)
     shutil.copy2(GATE, REPO / "scripts" / "check-pipeline.py")
     shutil.copy2(SECURITY, REPO / "scripts" / "check-security.py")
+    # Печать бумаги судит сторож модели.
+    (REPO / "scripts" / "hooks").mkdir()
+    shutil.copy2(SOURCE / "scripts" / "hooks" / "model_guard.py", REPO / "scripts" / "hooks")
     shutil.copytree(SOURCE / "scripts" / "lib", REPO / "scripts" / "lib",
                     ignore=shutil.ignore_patterns("__pycache__"))
     (REPO / "harness" / "config").mkdir(parents=True)
     for name in ("pipeline.yaml", "security-check-list.yaml"):
         shutil.copy2(SOURCE / "harness" / "config" / name, REPO / "harness" / "config")
     write({"dev-map.yaml": "version: 1\nlines:\n  - id: core\n    layer: infra\n    tasks:\n"
-                           + card("hr.clean") + card("hr.touching"),
-           "docs/spec.md": "# спека\n"})
+                           + card("hr.clean") + card("hr.touching") + "".join(map(card, signed)),
+           "docs/spec.md": "# спека\n",
+           ".gitignore": "__pycache__/\n"})
     git("init", "-q", "-b", "master")
     commit({}, "стенд")
     code = "".join(f"x{i} = {i}\n" for i in range(350))
     commit({"app/clean.py": code}, "чистая крупная\n\nDev-Map: hr.clean\n")
     commit({"app/touching.py": code + TOUCHING_LINE}, "задевает класс\n\nDev-Map: hr.touching\n")
+    if signed:
+        sign_then_change(signed, code)
     # Индекс как в дереве ворот очереди: правка ветки лежит в индексе поверх HEAD.
     write({"app/branch.py": "import subprocess\n" + TOUCHING_LINE})
     git("add", "app/branch.py")
+
+
+def sign_then_change(signed, code):
+    for task_id in signed:
+        sign(task_id, code)
+    # Файл короче подписанного: места ответа на LAST_LINE в нём уже нет.
+    after_signing = "x7 = 70\n" + TOUCHING_LINE
+    commit({"app/foreign.py": after_signing}, "чужая правка строк задачи")
+    commit({"app/own.py": after_signing}, "своя правка после подписи\n\nDev-Map: hr.own\n")
+    commit({"app/papers.py": after_signing}, "чужая правка строк задачи")
+    commit({".tasks/hr.papers/журнал.md": "итог\n"}, "журнал после подписи\n\nDev-Map: hr.papers\n")
+
+
+def fingerprint(task_id):
+    spec = importlib.util.spec_from_file_location("security_of_stand", REPO / "scripts" / "check-security.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.code_fingerprint(task_id, REPO, "head")
+
+
+def journal(name, **row):
+    with open(LOG_DIR / name, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def sign(task_id, code):
+    """Код задачи и бумага с печатью; у hr.never отпечаток не сходился и в день подписи."""
+    commit({f"app/{task_id[3:]}.py": code + TOUCHING_LINE}, f"код\n\nDev-Map: {task_id}\n")
+    value = "0" * 64 if task_id == "hr.never" else fingerprint(task_id)
+    paper = f".tasks/{task_id}/безопасность.yaml"
+    commit({paper: f'fingerprint_version: 2\ncode_fingerprint: "{value}"\nclasses: {{injection: {{touched: true, '
+                   f'answers: [{{id: стенд, where: "app/{task_id[3:]}.py:{LAST_LINE + (task_id == "hr.papers")}"}}]}}}}\n'},
+           f"бумага\n\nDev-Map: {task_id}\n")
+    agent = f"agent-{task_id}"
+    journal("skills.jsonl", skill="security-check", источник="хук", успех=True, агент=agent, ts=TODAY)
+    journal("artifact-seals.jsonl", file=paper, источник="хук", agent=agent, model="claude-opus-5",
+            sha256=hashlib.sha256((REPO / paper).read_bytes()).hexdigest(), ts=TODAY)
 
 
 def task_block(out, task_id):
@@ -129,7 +181,8 @@ def task_block(out, task_id):
 def main():
     try:
         env = environment()
-        build_repo()
+        os.environ.update(env)
+        build_repo(SIGNED)
         done = subprocess.run([sys.executable, str(REPO / "scripts" / "check-pipeline.py"),
                                "--по-истории"], cwd=REPO, env=env, capture_output=True,
                               text=True, timeout=600)
@@ -141,6 +194,19 @@ def main():
                     NO_PAPER in clean)
         cases.check("строка в коммите задачи долг «безопасность» даёт", True,
                     NO_PAPER in touching)
+        cases.check("бумаги стенда запечатаны: суд дошёл до отпечатка", False,
+                    any("не запечатан" in task_block(out, i) for i in SIGNED))
+        for task_id, name, want in (
+                ("hr.foreign", "чужая правка строк после подписи бумагу не старит", False),
+                ("hr.papers", "свой коммит одних бумаг после подписи её не старит", False),
+                ("hr.own", "свой коммит кода после подписи старит", True),
+                ("hr.never", "отпечаток не сходился и на подписи — долг", True)):
+            block = task_block(out, task_id)
+            cases.check(name, (True, want), (bool(block), STALE in block))
+        cases.check("место ответа было на подписи — чужое укорачивание файла не долг", False,
+                    WHERE_BAD in task_block(out, "hr.foreign"))
+        cases.check("места ответа не было и на подписи — долг", True,
+                    WHERE_BAD in task_block(out, "hr.papers"))
         if not cases.ok:
             print(out)
     finally:

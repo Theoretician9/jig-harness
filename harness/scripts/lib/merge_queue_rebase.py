@@ -176,7 +176,11 @@ def rebuild_after_rebase(where: Path, onto: str) -> list[str]:
     цепочки временное). Возврат — пересобранные пути. Сбой генератора или документ, не
     сошедшийся и после пересборки, — Stop(3): влить такое значило бы уронить ворота master."""
     generators = built_files(where, onto)
-    stale = [g for g in dict.fromkeys(generators.values()) if not run_generator(where, g, "--проверить")]
+    unique = list(dict.fromkeys(generators.values()))
+    # Сверки только читают дерево и друг друга не ждут: подряд они стоили полторы минуты на ветку.
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        fresh = list(pool.map(lambda generator: run_generator(where, generator, "--проверить"), unique))
+    stale = [generator for generator, ok in zip(unique, fresh) if not ok]
     for generator in stale:
         if not (run_generator(where, generator) and run_generator(where, generator, "--проверить")):
             git(where, "reset", "--hard", "HEAD")  # следующая ветка цепочки встаёт на чистое дерево

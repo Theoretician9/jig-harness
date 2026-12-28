@@ -560,14 +560,15 @@ def _answers_debts(данные, затронутые, чек_лист, нахо
     return беды
 
 
-def _where_debts(данные, корень, файлы):
+def _where_debts(данные, корень, файлы, ревизия=""):
+    """Места ответов бумаги обязаны существовать; пустая ревизия — индекс."""
     места = [a.get("where") for e in (данные.get("classes") or {}).values()
              for a in (e.get("answers") or []) if isinstance(a, dict)]
     места += [f.get("location") for f in (данные.get("findings") or []) if isinstance(f, dict)]
     беды = []
     for место in filter(None, места):
         файл, _, номер = str(место).rpartition(":")
-        текст = _git_out(корень, "show", f":{файл}") if файл in файлы else None
+        текст = _git_out(корень, "show", f"{ревизия}:{файл}") if файл in файлы else None
         if текст is None or not номер.isdigit() or not 1 <= int(номер) <= len(текст.splitlines()):
             беды.append(f"{SECURITY_REASONS['where_bad']}: {место}")
     return беды
@@ -644,12 +645,22 @@ def security_debts(карточка, корень=БУМАГИ, staged=True) -> 
                  if версия in (1, 2) else "")
     if отпечаток is None:
         return [SECURITY_REASONS["none_read"]]
-    if str(данные.get("code_fingerprint")) != отпечаток:
-        return [SECURITY_REASONS["stale"]]
+    подписан = str(данные.get("code_fingerprint"))
+    if подписан != отпечаток:
+        # Коммит судит код, который ложится сейчас; история — тот, который подписан.
+        верна = (not staged and версия in (1, 2)
+                 and sec.signature_holds(id_задачи, корень, относительный, подписан, версия))
+        if верна is None:
+            return [SECURITY_REASONS["none_read"]]
+        if not верна:
+            return [SECURITY_REASONS["stale"]]
+        отпечаток = подписан
     файлы = {f for f in sec.task_files(id_задачи, корень, источник) or []
              if not sec.is_excluded(f, чек_лист)}
     беды = _answers_debts(данные, затронутые, чек_лист, находки_кода)
-    беды += _where_debts(данные, корень, файлы)
+    # Номера строк — на день подписи: чужая правка файла их сдвигает и укорачивает его.
+    беды += _where_debts(данные, корень, файлы,
+                         "" if staged else sec.signing_commit(корень, относительный) or "HEAD")
     беды += _findings_debts(данные, корень, id_задачи)
     # Печать ставится на КАЖДЫЙ Write/Edit: прогон — это помощник, а не запись.
     # Помощник, чья последняя печать легла на бумагу ДРУГОГО отпечатка, перепечатал

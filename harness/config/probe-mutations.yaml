@@ -6594,7 +6594,7 @@
     - 's/ and з.get("агент") == последняя\["agent"\]//'
     - 's/and str(з.get("ts") or "") <= str(последняя.get("ts") or "")/and True/'
     - 's/and з.get("успех") is True/and True/'
-    - 's/    if str(данные.get("code_fingerprint")) != отпечаток:/    if False:/'
+    - 's/    if подписан != отпечаток:/    if False:/'
     - 's/if not запись.get("touched") or нужные - ответы:/if not запись.get("touched"):/'
     - 's/if (находка\["rule"\], находка\["file"\]) not in названные:/if False:/'
     - 's/ if файл in файлы else None/ if True else None/'
@@ -18143,7 +18143,7 @@
     подмена: из-копии
     мутация:
     - 's@^    hand_to_main_copy(argv)$@    pass@'
-    - 's@^            expect_package(ctx, result.green)$@            pass@'
+    - 's@^        expect_package(ctx, chain)$@        pass@'
     - 's@^        catch_up_package(ctx)$@        pass@'
     - 's@^        if extras:$@        if extras and onto == "master":@'
     - 's@^                   if not package_ahead(ctx, tip, path)\]$@                   ]@'
@@ -18213,6 +18213,17 @@
     мутация_случай:
     - 'части: отвечает точка входа, что на диске'
     - 'части: поздних модулей нет'
+  # Запись писателя карты посреди ворот ложится под судимую цепочку: круг не начинается заново.
+  scripts/test_merge_queue.py#map-mid-build:
+    механизм: scripts/lib/merge_queue_master.py
+    доказательство: env MQ_CASES=case_map_written_mid_build python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^        if not carry_over_records(ctx, chain):$@        if True:@'
+    - 's@^    if any(path == MAP for entry in chain for _, path in entry.changes):$@    if False:@'
+    мутация_случай:
+    - 'кс3 (пачка): цепочка собрана один раз'
+    - 'кс3 (пачка): сведённую карту сверили, карта основного чиста'
   scripts/test_merge_queue.py#map-with-archive:
     механизм: scripts/lib/merge_queue_master.py
     доказательство: env MQ_CASES=case_t2_map_with_archive python3 scripts/test_merge_queue.py
@@ -18257,7 +18268,7 @@
     подмена: из-копии
     мутация:
     - 's@^    rebuilt = rebuild_after_rebase(where, top)$@    rebuilt = []@'
-    - 's@^    stale = \[g for g in dict.fromkeys(generators.values()) if not @    stale = [g for g in dict.fromkeys(generators.values()) if @'
+    - 's@^    stale = \[generator for generator, ok in zip(unique, fresh) if not ok\]$@    stale = [generator for generator, ok in zip(unique, fresh) if ok]@'
     - 's@^            raise Stop(3, f"пересборка: {generator} не сошлась с реестром после rebase")$@            continue@'
     - 's@^    git(where, "update-ref", "--no-deref", "HEAD", commit)$@    pass@'
     - 's@"commit-tree", git_out(where, "write-tree"), "-p", "HEAD"@"commit-tree", git_out(where, "write-tree"), "-p", onto@'
