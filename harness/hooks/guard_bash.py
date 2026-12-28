@@ -157,7 +157,7 @@ _LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
 if __name__ == "__main__":
     # Прямой запуск, мимо входа: код 1 от падения оболочка читает как «хук упал, команду пускаем».
     sys.excepthook = lambda *беда: (sys.__excepthook__(*беда), sys.stderr.flush(), os._exit(2))
-PARTS = ("syntax", "ledger", "data", "consent", "release", "session", "runs", "secrets", "sight")
+PARTS = ("syntax", "ledger", "data", "volumes", "consent", "release", "session", "runs", "secrets", "sight")
 for _part in PARTS:
     _path = os.path.normpath(os.path.join(_LIB, f"guard_{_part}.py"))
     with open(_path, "rb") as _source:
@@ -609,6 +609,10 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             + _как_просить(путь)
         )
 
+    тома = volume_wipe_refusal(cmd, вложенная, место)
+    if тома:
+        return deny(тома)
+
     свободны = set() if вложенная else временные_цели(cmd)
     отказ = дверь_данных_по_имени(cmd, rm_protected_targets, видимое, свободны=свободны)
     if отказ:
@@ -734,10 +738,14 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "жди следующего прогона сторожа, он сам снимет тревогу."
         )
 
+    переписывание, открыто = history_rewrite_refusal(cmd, вложенная, место)
+    if переписывание:
+        return deny(переписывание)
+
     # Отправка в репозиторий и выкат спрашиваются РАЗНО: предмет согласия
     # у них свой, и выкат вдобавок перезапускает стек, а push — нет. В составной
     # команде судится каждая совпавшая дверь: «да» на выкат пуш не открывает.
-    двери = (["push"] if GIT_PUSH.search(видимое) else []) + (["deploy"] if DEPLOY_SH.search(видимое) else [])
+    двери = (["push"] if GIT_PUSH.search(видимое) and not открыто else []) + (["deploy"] if DEPLOY_SH.search(видимое) else [])
     for действие in двери:
         busy = deploy_gate_busy(действие, пуш_одним_звеном(cmd) if действие == "push" else None,
                                 силой=действие == "deploy" and deploy_force(видимое))

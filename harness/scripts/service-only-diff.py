@@ -6,6 +6,9 @@
 ключа у каждого (stop-хук, демон памяти, ворота, публикация) разошёлся бы молча.
 
   --путь <p>                     0 — путь в классе, 1 — нет.
+  --пути                         пути через NUL на stdin; на stdout через NUL те, что
+                                 вне класса; 0 — таких нет. Один запуск на все файлы:
+                                 запуск на каждый не укладывается в срок stop-хука.
   <от> <до> [--под <префикс>]    0 — разница коммитов только в классе и только
                                  добавленными строками.
   <от> [--под <префикс>]         то же против рабочего дерева (индекс, диск и
@@ -18,7 +21,7 @@
 читают проверки, и для итога ворот он не служебный.
 
 Пустой или отсутствующий ключ — код 1 в любом режиме: пустой разбор не делает всё
-служебным. Отказ git — код 2.
+служебным; `--пути` тогда называет вне класса все пути. Отказ git — код 2.
 """
 from __future__ import annotations
 
@@ -84,8 +87,16 @@ def foreign(refs: list[str], owned: list[str], under: str) -> list[str]:
     return bad
 
 
+def judge_batch(owned: list[str]) -> int:
+    outside = [p for p in sys.stdin.buffer.read().split(b"\0") if p and not in_class(os.fsdecode(p), owned)]
+    sys.stdout.buffer.write(b"".join(p + b"\0" for p in outside))
+    return 1 if outside else 0
+
+
 def main(argv: list[str]) -> int:
     owned = owned_paths()
+    if argv == ["--пути"]:
+        return judge_batch(owned)
     if not owned:
         print("ключ DAEMON_OWNED_PATHS пуст или не найден — служебного класса нет", file=sys.stderr)
         return 1

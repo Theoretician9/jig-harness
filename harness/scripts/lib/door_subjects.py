@@ -276,6 +276,27 @@ def keep_places(install: dict, harness: dict) -> list[str]:
     return [*roots, *above, *working_places(install)]
 
 
+# Снос томов, который можно показать владельцу: одна команда docker с именами прямо, без иных ключей.
+_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+VOLUME_COMMAND = re.compile(
+    rf"docker (?:volume rm (?:-f )?{_NAME}(?: {_NAME})*"
+    rf"|(?:container )?rm (?:-f -v|-v -f|-fv|-vf|-v|--volumes) {_NAME}(?: {_NAME})*"
+    r"|compose -p (?P<project>[a-z0-9][a-z0-9_-]*) down(?: --remove-orphans)? (?:-v|--volumes)(?: --remove-orphans)?)")
+VOLUME_SUBJECT = re.compile(rf"docker-volumes:(?P<host>[\w.-]+):(?P<command>{VOLUME_COMMAND.pattern})")
+# Приставки стендов проб (test_environment.sh, check-typical-copy.py): их тома проба убирает без кнопки.
+PROBE_PREFIXES = ("harness-sreda-proba-", "typical-toy-")
+
+
+def volume_subject(command: str) -> str:
+    """Предмет кнопки на снос томов: вся команда и машина, на которой она пойдёт."""
+    return f"docker-volumes:{os.uname().nodename}:{command}"
+
+
+def is_named_subject(subject: str) -> bool:
+    """Предмет удаления, названный именем, а не путём на диске."""
+    return subject.startswith(push_subject.FORCE_PREFIX) or bool(VOLUME_SUBJECT.fullmatch(subject))
+
+
 def protected_names(path: str) -> set[str]:
     return {part.lower() for part in path.split("/")} & PROTECTED_NAMES
 

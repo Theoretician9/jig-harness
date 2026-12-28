@@ -42,6 +42,27 @@
 # D, а не записью наперёд: мутация, которую никто не прогонял, — обещание.
 
 пробы:
+  # Чистка отчёта установки: образцы и карточки судьи уходят, имя чужой копии остаётся.
+  scripts/test_update_finding_door.py:
+    механизм: scripts/check-public-clean.py
+    доказательство: python3 scripts/test_update_finding_door.py
+    подмена: из-копии
+    мутация:
+    - 's@^    текст = образец_карточек(present).sub("<карточка>", текст) if present else текст$@    pass@'
+    - 's@^    return шаблон.sub(lambda м: .* if шаблон else текст$@    return текст@'
+    - 's@\[п for п in пары if not п\[1\].startswith(ОБРАЗЕЦ_КОПИИ)\], карточки))$@пары, карточки))@'
+    мутация_случай:
+    - '7 отчёт со всеми следами установки ушёл'
+    - '7 отчёт со всеми следами установки ушёл'
+    - '8 имя чужой копии цело, своё вычищено'
+  scripts/test_update_finding_door.py#report:
+    механизм: scripts/lib/updater_report.py
+    доказательство: python3 scripts/test_update_finding_door.py
+    подмена: из-копии
+    мутация:
+    - 's@_влезть_в_потолок(_without_traces(текст))@_влезть_в_потолок(текст)@'
+    мутация_случай:
+    - '6 находка укладки с именем копии в пути ушла'
   # Один суд пути у сторожа и двери: что снимает защиту имени data и что её держит.
   scripts/test_dir_delete_door.py:
     механизм: scripts/lib/door_subjects.py
@@ -2168,6 +2189,56 @@
     - 'срез 10: кандидат, равный идущему, показан как переход'
     - 'К-7: частый ритм назван в период_с, а снимки идут с шагом простоя'
     - 'STATE_DIR только на чтение: сеть копий читается из agent-state'
+  scripts/test_backup_age.py:
+    механизм: scripts/lib/backup_age.py
+    доказательство: python3 scripts/test_backup_age.py
+    подмена: BACKUP_AGE_UNDER_TEST
+    мутация:
+    - 's@^    if now - taken <= limit:$@    if now - taken <= limit * 100:@'
+    - 's@^    if now - taken <= limit:$@    if False:@'
+    - 's@^    if had or (dated and now - dated\[-1\]\[0\] > limit):$@    if True:@'
+    - 's@^    if had or (dated and now - dated\[-1\]\[0\] > limit):$@    if False:@'
+    - 's@^        return copy_seal.is_whole(copy)$@        return True@'
+    - 's@^    return not exists(copy / copy_seal.STARTED) and any(@    return any(@'
+    - 's@^        raise Trouble(f"каталог копий {where} не читается ({error.strerror})") from error$@        names = []@'
+    - 's@^        raise Trouble(f"метка копии {mark} не читается ({error.strerror})") from error$@        had = False@'
+    - 's@^        raise Trouble(f"внешняя копия {place} не читается ({error.strerror})") from error$@        return datetime.now()@'
+    - 's@^    if taken > now + CLOCK_SKEW:$@    if False:@'
+    - 's@^            args.seen.touch()$@            pass@'
+    - 's@^    if ahead:$@    if False:@'
+    - 's@ and not name.endswith(UNFINISHED)\]$@]@'
+    мутация_случай:
+    - 'демон снят вместе с меткой, копии 12 дней — вести нет'
+    - 'свежая копия названа старой'
+    - 'установка, где копий никогда не было, получила весть'
+    - 'каталог копий пропал — тишина'
+    - 'обрезанная копия сочтена удачной'
+    - 'брошенная на середине копия сочтена удачной'
+    - 'нечитаемый каталог копий принят за «копий не было»'
+    - 'нечитаемая метка принята за «копий не было»'
+    - 'нечитаемая внешняя копия принята за свежую'
+    - 'время из будущего принято за свежую копию'
+    - 'копия была, метку и каталог убрали — тишина'
+    - 'единственная копия из будущего, метки нет — тишина'
+    - 'недописанный файл внешнего каталога принят за свежую копию'
+  scripts/test_backup_age.py#sentinel:
+    механизм: harness/demons/sentinel.sh
+    доказательство: python3 scripts/test_backup_age.py
+    подмена: из-копии
+    мутация:
+    - 's@^check_backup_age$@:@'
+    - 's@^    SENTINEL_COOLDOWN_MIN=1440 сказать_раз backup-age @    tg_send @'
+    - 's@^    SENTINEL_COOLDOWN_MIN=1440 сказать_раз backup-age @    touch "$told"; tg_send @'
+    - 's@^            rm -f "$told" "$open"$@            rm -f "$open"@'
+    - 's@^    if \[ "${BACKUP_AGE_WATCH:-1}" = 1 \]; then$@    if true; then@'
+    - 's@^        \*)  text="Возраст резервной копии данных@        *)  return 0; text="Возраст резервной копии данных@'
+    мутация_случай:
+    - 'sentinel не смотрит возраст копии — о снятом демоне молчат все'
+    - 'вторая весть в те же сутки уходит каждые пять минут'
+    - 'доставка не прошла, а помета «сказано» стоит'
+    - 'копия ожила и снова пропала — вторая беда ждёт сутки'
+    - 'ключ BACKUP_AGE_WATCH=0 сторожа не выключает'
+    - 'осмотр упал — тишина вместо вести'
   scripts/test_build_board.py:
     механизм: [scripts/build-board.py, scripts/acceptance.py]
     доказательство: python3 scripts/test_build_board.py
@@ -2180,8 +2251,6 @@
     - 's/    for path in dirty + outside:/    for path in outside:/'
     - 's/write_atomic(target, dict(previous, снято=now.isoformat(timespec="seconds")))/write_atomic(target, previous)/'
     - 's@if judge is not None else contextlib.nullcontext()$@if False else contextlib.nullcontext()@'
-    - 's@^    parsed = git_options(list(args\[1:\]))$@    parsed = None@'
-    - 's@elif option == "--name-only":@elif option == "--name-only-x":@'
     - 's@if _MUTATION_TABLES is not None and ключ in _MUTATION_TABLES:@if False:@'
     - 's@before, _MUTATION_TABLES = _MUTATION_TABLES, {}@before = _MUTATION_TABLES = _MUTATION_TABLES or {}@'
     - 's@    if _MUTATION_TABLES is None or not _MUTATION_TABLES.get(key):@    if True:@'
@@ -2193,11 +2262,33 @@
     - дописанная грязная бумага задачи не меняет отпечаток — доска застывает до коммита
     - пропуск сборки не обновляет «снято» — панель через 15 минут зовёт демон молчащим
     - сборка без table_cache_scope — таблица мутаций читается на каждую карточку
-    - answer_grep не разбирает запрос — поиск по всей истории идёт живым git на каждую карточку
-    - answer_grep не знает --name-only — файлы задачи читаются живым git на каждую карточку
     - кэш таблицы мутаций не отвечает — чтение и разбор на каждый вызов
     - кэш таблицы переживает сборку — следующая сборка отдаёт старую таблицу
     - ответ о файле не помнится — blame файла разбирается заново на каждую его задачу
+  scripts/test_build_board.py#task_history:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/test_build_board.py
+    подмена: из-копии
+    мутация:
+    - 's@^          _модуль_цены().run_cache_scope(), task_history.run_cache_scope()):$@          _модуль_цены().run_cache_scope()):@'
+    мутация_случай:
+    - 'память прогона без истории задач — git log --grep по всей истории на каждую карточку'
+  scripts/test_task_history.py:
+    механизм: scripts/lib/task_history.py
+    доказательство: python3 scripts/test_task_history.py
+    подмена: TASK_HISTORY_UNDER_TEST
+    мутация:
+    - 's@^ARGS = ("log", "-c", @ARGS = ("log", @'
+    - 's@ or name.startswith(inside) for name in@ for name in@'
+    - 's@"--no-renames", @@'
+    - 's@^TRAILER = re.compile(r"^Dev-Map: @TRAILER = re.compile(r"Dev-Map: @'
+    - 's@^                return None          # молчание git не запоминается$@                lines = []@'
+    мутация_случай:
+    - 'слияние со своей правкой файла выпало из коммитов задачи'
+    - 'коммиты по каталогу не найдены — судится только точное имя файла'
+    - 'переименование по старому имени не найдено — git назвал только новое'
+    - 'упоминание Dev-Map в строке текста засчитано трейлером'
+    - 'молчание git читается как «коммитов нет» и запоминается на весь прогон'
   scripts/test_build_board.py#git_store:
     механизм: scripts/lib/git_store.py
     доказательство: python3 scripts/test_build_board.py
@@ -2211,7 +2302,7 @@
     доказательство: python3 scripts/test_data_delete_door.py
     подмена: из-копии
     мутация:
-    - s/ЗВЕНЬЯ_КОМАНДЫ.split(cmd)/[cmd]/
+    - s/in link_texts(cmd):/in [cmd]:/
     - 's/f"{цель} | {причина} | кнопка: /f"{цель} | кнопка: /'
     мутация_случай:
     - причина из ДРУГОГО звена команды открывает удаление данных (форма обхода ревью 15.10)
@@ -4845,10 +4936,10 @@
     доказательство: bash scripts/hooks/test_stop_reminder.sh
     подмена: STOP_REMINDER_UNDER_TEST
     мутация:
-    - 's@python3 -I "$judge" --путь "${entry:3}"@false@'
-    - 's@--путь "${entry:3}"@--путь "${entry:2}"@'
+    - 's@python3 -I "$judge" --пути@false@'
+    - 's@paths+=("${entry:3}")@paths+=("${entry:2}")@'
     - 's@status --porcelain -z@status --porcelain@'
-    - 's@    && continue$@    || continue@'
+    - 's%|| dirty=${#paths\[@\]}$%|| true%'
     - 's@    elif age is not None and age <= fresh_min:@    elif False:@'
     - 's#^if \[ ${\#msgs\[@\]} -eq 0 \] && \[ -z "$svodka" \]; then#if [ ${\#msgs[@]} -eq 0 ] \&\& [ -z "$svodka" ] \&\& [ ${\#notes[@]} -eq 0 ]; then#'
     - 's@age <= fresh_min:@age < fresh_min:@'
@@ -4867,10 +4958,10 @@
     # судья ротации «всегда да»: отменённая дверью ротация тоже глушит хвосты
     - 's@; rotation_in_progress )@; true )@'
     мутация_случай:
-    - 'судья: хук спросил судью «--путь scripts/work.sh»'
+    - 'судья: хук спросил судью «--пути» о scripts/work.sh'
     - 'БОЛЬНОЙ 3.4: изменён только память/.tasks-triaged (пишет демон) — не «работа без коммита»'
     - 'правка смены (scripts/work.sh) — «изменённых файлов без коммита: 1»'
-    - 'БОЛЬНОЙ 3.4: изменён только память/.tasks-triaged (пишет демон) — не «работа без коммита»'
+    - 'судья сломан: ответа нет — файл считается'
     - 'свежий коммит с трейлером Dev-Map — «· идёт: pr.idet, последний след N мин назад» (идущая работа снова зовётся долгом)'
     - 'свежий коммит с трейлером Dev-Map — только строки «·», ход закончен (код 0)'
     - 'граница: след 120 мин назад (порог 120) — «· идёт: pr.idet, последний след N мин назад»'
@@ -5405,7 +5496,7 @@
     - 's/^    звенья = _звенья(_ПОТОК_МИМО_ВЫВОДА.sub(" ", \(.*\)))$/    звенья = _звенья(\1)/'
     - 's/ and set((выбор\[1\] or выбор\[2\]).split("|")) <= _НЕСЕКРЕТНЫЕ_ИМЕНА$//'
     - 's/^        return not имена or not set(имена) <= _НЕСЕКРЕТНЫЕ_ИМЕНА$/        return not имена/'
-    - 's/^                or _окружение_на_вид(cmd)$//'
+    - 's/^                or _окружение_на_вид(cmd) or /                or /'
     - 's/^        if not argv or os.path.basename(argv\[0\]) not in _ПЕРЕДАЮТ_ДАЛЬШЕ:$/        if not argv:/'
     - 's/^        if _файл_окружения(argv, звено\["читает"\]) and /        if False and /'
     - 's/^    if имя == "cut":$/    if False:/'
@@ -5436,6 +5527,25 @@
     - "фон за выводом, помощник: sh -c 'true &>/dev/null git push"
     - "окружение: docker exec app sh -c 'exec env'"
     - 'окружение, список несекретных: похожих на секрет нет'
+  # Тома docker и push силой: узнаётся широко, проходит одна форма стенда, кнопка — на команду целиком.
+  scripts/hooks/test_guard_bash.py#docker_volumes:
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_volumes.py, scripts/lib/guard_release.py]
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай тома
+    подмена: из-копии
+    мутация:
+    - 's/^    if тома:$/    if False:/'
+    - 's/else {i + 1, i + 2}$/else {i + 1}/'
+    - 's/VOLUME_COMMAND.fullmatch(текст)/VOLUME_COMMAND.match(текст)/'
+    - 's/^        беда = _docker_elsewhere() or /        беда = /'
+    - 's/^            if os.path.lexists(env_file):$/            if False:/'
+    - 's/^    if переписывание:$/    if False:/'
+    мутация_случай:
+    - "тома и push силой: ждали=2 получили=0  'docker compose down -v'"
+    - "тома и push силой: ждали=2 получили=0  'docker-compose -H ssh://prod down -v'"
+    - "тома и push силой: ждали=2 получили=0  'docker compose -p harness-sreda-proba-7 down -v; docker volume rm x'"
+    - 'тома и push силой: свой стенд, DOCKER_HOST в окружении'
+    - 'тома и push силой: свой стенд, .env с COMPOSE_FILE'
+    - "тома и push силой: ждали=2 получили=0  'git push -f'"
   # Каталог, откуда зовут compose, назван именем продукта: без -p это боевой проект.
   scripts/hooks/test_guard_bash.py#compose_namesake:
     механизм: scripts/lib/guard_release.py
@@ -8094,7 +8204,7 @@
     подмена: HARNESS_ACCEPTANCE
     мутация:
     - 's@^    if history is None or work is None:$@    history, work = history or [], work or []\n    if False:@'
-    - 's@^    if commits is None:$@    if False:@'
+    - 's@^    if found is None:$@    found = found or []\n    if False:@'
     - 's@ and _git_lines(корень, "log", "-1", "--format=%P", commits\[0\]) != \[""\]:$@ and False:@'
     - 's@commits\[0\]) != \[""\]:$@commits[0]):@'
     мутация_случай:
@@ -12517,7 +12627,7 @@
     подмена: из-копии
     мутация:
     - 's@lines = _out(toplevel, "ls-remote", address, ref).splitlines()@lines = [_out(toplevel, "rev-parse", f"refs/remotes/{remote}/{branch}") + "\\t" + ref]@'
-    - 's@return f"{base}..{head} {hide@return f"{base}..{base} {hide@'
+    - 's@}{base}..{head} {hide@}{base}..{base} {hide@'
     - 's@{hide_userinfo(address)} {ref}@{remote} {ref}@'
     - 's@^    _refuse_redirects(toplevel, remote)$@    pass@'
     - 's@"ls-remote", address, ref)@"ls-remote", address, branch)@'
@@ -13156,7 +13266,7 @@
     мутация:
     - 's@        return f"ворота не ответили: {e!r}"@        return None@'
     - 's@        return f"ворота не ответили: нет скрипта {guard}"@        return None@'
-    - 's@    двери = (\["push"\] if GIT_PUSH.search(видимое) else \[\]) + (\["deploy"\] if DEPLOY_SH.search(видимое) else \[\])@    двери = ["deploy"] if DEPLOY_SH.search(видимое) else (["push"] if GIT_PUSH.search(видимое) else [])@'
+    - 's@    двери = (\["push"\] if GIT_PUSH.search(видимое) and not открыто else \[\]) + (\["deploy"\] if DEPLOY_SH.search(видимое) else \[\])@    двери = ["deploy"] if DEPLOY_SH.search(видимое) else (["push"] if GIT_PUSH.search(видимое) else [])@'
     - 's@            for файл, причина in ПРОПУЩЕНО_КНОПКОЙ.items():@            for файл, причина in {}.items():@'
     - 's@^    at = next((i for i, а in enumerate(argv) if i and а.endswith((".py", ".sh"))), None)$@    at = 1 if len(argv) > 1 else None@'
     - 's@ слово_вл.ЖУРНАЛ_СНОСОВ,$@@'
@@ -20504,12 +20614,14 @@
     - 's@        elif deleted != "0":@        elif False:@'
     - 's@    if len(refs) == 1:@    if False:@'
     - 's@    if argv\[:1\] == \["--путь"\] and len(argv) == 2:@    if False:@'
+    - 's@if p and not in_class(os.fsdecode(p), owned)@if p@'
     мутация_случай:
     - 'память/.tasks-triaged.bak: файл класса судится целиком, а не префиксом'
     - 'Ж: фильтр --под память/ — docs/приёмка/ не служебный для итога ворот'
     - 'Ж: удалённая строка отметки — не служебная'
     - 'Ж: неотслеженный файл вне класса — не служебный'
     - '--путь: файл класса узнан'
+    - '--пути: 4 при'
   # Журнал хука коммита: дерево индекса и секунды прогона (фаза 7б).
   scripts/test_precommit_journal_tree.sh:
     механизм: scripts/pre-commit-gate.sh
@@ -23893,7 +24005,7 @@
     подмена: из-копии
     мутация:
     - 's@^RECURSIVE_VERBS = {"grep", @RECURSIVE_VERBS = {@'
-    - 's@ or body_to_interpreter(bare, bodies, secrets))@)@'
+    - 's@^    if not found and body_to_interpreter(bare, bodies, secrets):@    if False:@'
     - 's@^        if word not in SEPARATORS or word in ("|", "|&"):@        if word not in SEPARATORS:@'
     - 's@^        if ({"<<", "<<-"} & set(pipeline)) and any(@        if any(@'
     - 's@^        if (git("ls-files", "--error-unmatch", "--", path).returncode == 0$@        if (True@'
@@ -23903,7 +24015,7 @@
     - 's@^        return not mechanism(script)$@        return True@'
     - 's@^        whole = piece == token or token.endswith("=" + piece)$@        whole = True@'
     - 's@^        whole = piece == token or token.endswith(.*@        whole = piece == token@'
-    - 's@^    if any(reads(sub, secrets, cwd, mechanism) for sub in inner):@    if False:@'
+    - 's@^        if found := reads(sub, secrets, cwd, mechanism):@        if found := None:@'
     мутация_случай:
     - 'рекурсивный grep по предку'
     - 'тело heredoc интерпретатору'
@@ -25220,7 +25332,6 @@
   scripts/test_speed_mode_by_harness_mode.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_typical_once_per_run.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_update_config_keys.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
-  scripts/test_update_finding_door.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_update_mode_migration.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_alert_task_c7a.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
   scripts/test_alert_settle.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'

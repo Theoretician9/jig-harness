@@ -12,6 +12,8 @@ publish.sh::gates_summary_reusable (раздел Ж).
     пробел, «/» на конце — каталог целиком. Пустой или отсутствующий ключ — код 1 в
     любом режиме (пустой разбор не делает всё служебным).
   * `--путь <p>` — код 0: путь в классе, 1 — нет.
+  * `--пути` — пути через NUL на stdin; печатает через NUL те, что вне класса; код 0 — таких
+    нет. Без ключа вне класса все.
   * `<от> <до> [--под <префикс>]` — разница двух коммитов репозитория текущего каталога.
     Код 0 — каждый изменённый путь в классе (и под префиксом, если он назван) и у каждого
     только добавленные строки: `git diff --numstat -z --no-renames`, удалений 0. Двоичный
@@ -60,14 +62,37 @@ CASES = (
 )
 
 
-def judge(tmp: Path, key_line: str, *args: str, cwd: Path | None = None) -> tuple[int, str]:
+def judge(tmp: Path, key_line: str, *args: str, cwd: Path | None = None, stdin: str = "") -> tuple[int, str]:
     conf = tmp / "harness.conf"
     conf.write_text(key_line + "\n", encoding="utf-8")
     env = {**os.environ, "HARNESS_CONF": str(conf), "PYTHONDONTWRITEBYTECODE": "1",
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     proc = subprocess.run([sys.executable, str(JUDGE), *args], capture_output=True,
-                          text=True, errors="replace", env=env, cwd=cwd or tmp, timeout=60)
+                          text=True, errors="replace", env=env, cwd=cwd or tmp, timeout=60, input=stdin)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+
+# (строка ключа, пути, ждём чужие, поломка, которую ловит)
+BATCH_CASES = (
+    (KEY, ["память/.tasks-triaged", "scripts/x.py", "docs/приёмка/очередь.md", "docs/два слова\n.md"],
+     ["scripts/x.py", "docs/два слова\n.md"], "пачка судится одним ответом на всех или режется не по NUL"),
+    (KEY, ["память/.tasks-triaged", "docs/приёмка/очередь.md"], [], "путь класса назван чужим"),
+    (KEY, [], [], "пустая пачка названа чужой"),
+    ("", ["память/.tasks-triaged", "scripts/x.py"], ["память/.tasks-triaged", "scripts/x.py"],
+     "без ключа чужие пути не названы — правка смены пропала бы из счёта"),
+)
+
+
+def batch_cases(tmp: Path) -> int:
+    failed = 0
+    for key_line, paths, foreign, breakage in BATCH_CASES:
+        code, out = judge(tmp, key_line, "--пути", stdin="".join(p + "\0" for p in paths))
+        got = out.split("\0")[:-1]
+        ok = (code, got) == (1 if foreign else 0, foreign)
+        failed += not ok
+        print(f"  {'ок   ' if ok else 'ПЛОХО'} --пути: {len(paths)} при «{key_line or 'нет ключа'}» → код {code}, "
+              f"чужих {len(got)}, ждали {len(foreign)}" + ("" if ok else f" (ловит: {breakage}; {out[-200:]!r})"))
+    return failed
 
 
 # ── Ж: режимы разницы ─────────────────────────────────────────────────────────
@@ -224,7 +249,7 @@ def main() -> int:
     if not JUDGE.exists():
         print(f"нет {JUDGE}: случаи идут, механизма нет — красные")
     failed = 0
-    total = len(CASES) + len(DIFF_CASES) + 1
+    total = len(CASES) + len(BATCH_CASES) + len(DIFF_CASES) + 1
     with tempfile.TemporaryDirectory(prefix="proba-service-only-") as raw:
         print("── --путь ──")
         for key_line, path, want, breakage in CASES:
@@ -233,6 +258,7 @@ def main() -> int:
             failed += not ok
             print(f"  {'ок   ' if ok else 'ПЛОХО'} {path} при «{key_line or 'нет ключа'}» → "
                   f"код {code}, ждали {want}" + ("" if ok else f" (ловит: {breakage}; {out[-200:]})"))
+        failed += batch_cases(Path(raw))
         print("── Ж: разница коммитов и рабочего дерева ──")
         failed += diff_cases(Path(raw))
     print(f"SELFTEST: {'зелёный' if not failed else 'КРАСНЫЙ'} ({total} случаев, неудач {failed})")

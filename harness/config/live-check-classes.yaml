@@ -933,6 +933,8 @@
     класс: D
   "scripts/test_sentinel_root_logs.py":
     класс: D
+  "scripts/test_backup_age.py":
+    класс: D
   "scripts/test_sentinel_resolve.py":
     класс: D
   "scripts/test_heartbeat_watch_alerts.py":

@@ -496,18 +496,26 @@ def probe_silent_git(acc, stand: Stand) -> None:
     set_lines(stand, "hr.one", *lines[1:])
     set_lines(stand, "hr.two", *lines[1:-1])
     real_run = subprocess.run
-    reads = {"коммиты задачи": lambda a: "--reverse" in a and any(x.startswith("--grep=") for x in a),
-             "разница от базы": lambda a: "diff" in a and any(x.endswith("^") for x in a),
-             "коммиты файла": lambda a: "--reverse" in a and not any(x.startswith("--grep=") for x in a),
-             "правки файла": lambda a: "show" in a,
-             "правка в работе": lambda a: "diff" in a and "HEAD" in a}
+    asked = []
+
+    def second_ask(args) -> bool:
+        """Второй вопрос о коммитах задачи — уже о файле: первый собрал её файлы."""
+        asked.extend(x for x in args if x.startswith("--grep="))
+        return len(asked) == 2
+
+    reads = {"коммиты задачи": lambda a: any(x.startswith("--grep=") for x in a),
+             "коммиты задачи по файлу": second_ask,
+             "разница от базы": lambda a: "diff" in a and any(x.endswith("^") for x in a) and MECHANISM in a,
+             "коммиты файла": lambda a: "--reverse" in a and MECHANISM in a,
+             "правки файла": lambda a: "show" in a and MECHANISM in a,
+             "правка в работе": lambda a: "diff" in a and "HEAD" in a and MECHANISM in a}
 
     def judge(silent) -> list:
         """Долг hr.one, hr.two, hr.two; первое чтение вида silent убито сигналом."""
         killed = []
 
         def run(args, *rest, **kwargs):
-            if silent and not killed and MECHANISM in args and silent(args):
+            if silent and not killed and silent(args):
                 killed.append(args)
                 return subprocess.CompletedProcess(args, -9, "", "")
             return real_run(args, *rest, **kwargs)

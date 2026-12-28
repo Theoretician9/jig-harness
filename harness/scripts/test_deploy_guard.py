@@ -31,15 +31,14 @@ def судить(зачем: str, вышло, ждём) -> None:
 
 
 def стендовый_конфиг(двор: pathlib.Path) -> pathlib.Path:
-    """Живой harness.conf плюс DEPLOY_NEEDS_OWNER=0 последней строкой (последняя
-    побеждает): ответ ворот «можно» иначе зависит от ручки согласия машины, и
-    проба на установке с DEPLOY_NEEDS_OWNER=1 краснела бы не от своего правила."""
+    """Живой harness.conf без продукта. Ручки согласия здесь не поставить: ворота
+    читают их у машины, мимо HARNESS_CONF, — их задаёт ЗАПУСК."""
     sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
     import config as конф
     живой = pathlib.Path(конф.путь_harness_conf())
     текст = живой.read_text(encoding="utf-8") if живой.is_file() else ""
     свой = двор / "harness.conf"
-    свой.write_text(текст + '\nDEPLOY_NEEDS_OWNER=0\nPRODUCT_PATH=""\nPRODUCT_DIR=""\n', encoding="utf-8")
+    свой.write_text(текст + '\nPRODUCT_PATH=""\nPRODUCT_DIR=""\n', encoding="utf-8")
     return свой
 
 
@@ -54,7 +53,24 @@ def стендовый_install(двор: pathlib.Path, проект: pathlib.Pat
     return свой
 
 
-def ворота(двор: pathlib.Path, *ключи: str) -> tuple[int, str]:
+# Ворота с ключами согласия выката, заданными пробой: у установки они свои, и суд лока
+# от них зависеть не вправе. Закреплены все: полный уровень или стоящее согласие машины
+# открыли бы ворота и при ручке 1.
+ЗАПУСК = """
+import runpy, sys
+прибор, ручка = sys.argv[1:3]
+sys.path.insert(0, прибор.rsplit("/", 1)[0] + "/lib")
+import owner_word
+с_машины = owner_word._машинный_конфиг
+owner_word._машинный_конфиг = lambda имя: {
+    **с_машины(имя), "DEPLOY_NEEDS_OWNER": ручка, "DEPLOY_ENABLED": "1", "AUTONOMY": "semi",
+    "AUTOMATION_LEVEL": "", "DEPLOY_CONSENT_STANDING": "0"}
+sys.argv = [прибор, *sys.argv[3:]]
+runpy.run_path(прибор, run_name="__main__")
+"""
+
+
+def ворота(двор: pathlib.Path, *ключи: str, ручка: str = "1") -> tuple[int, str]:
     """(код, ответ) ворот. Код судится вместе со словом: незнакомый ключ
     отвечает rc 2, и проба, судившая одно слово, принимала отказ разбора за
     «не блокирует»."""
@@ -69,7 +85,7 @@ def ворота(двор: pathlib.Path, *ключи: str) -> tuple[int, str]:
                  AGENT_PROC_ROOT=str(пусто),
                  DEPLOY_BUSY_MIN_SEC="0")
     # Действие — выкат: занятость судит только его (пуш стек не перезапускает).
-    готово = subprocess.run([sys.executable, str(ПРИБОР), "--действие", "deploy", *ключи],
+    готово = subprocess.run([sys.executable, "-c", ЗАПУСК, str(ПРИБОР), ручка, "--действие", "deploy", *ключи],
                             capture_output=True, text=True, env=среда, check=False)
     return готово.returncode, готово.stdout + готово.stderr
 
@@ -103,7 +119,7 @@ with tempfile.TemporaryDirectory() as врем:
                       encoding="utf-8")
     час_назад = time.time() - 3600
     os.utime(старый, (час_назад, час_назад))
-    код, ответ = ворота(двор)
+    код, ответ = ворота(двор, "--только-занятость")
     судить("БОЛЬНОЙ СЛУЧАЙ: номер переиспользован — лок не блокирует (rc 0)",
            (код, "переиспользован" in ответ, "занято: лок deploy.lock" in ответ), (0, True, False))
 
@@ -111,7 +127,7 @@ with tempfile.TemporaryDirectory() as врем:
     старый.write_text(f"{живой}\nвыкат deploy.sh, начат только что\n", encoding="utf-8")
     сейчас = time.time()
     os.utime(старый, (сейчас, сейчас))
-    код, ответ = ворота(двор)
+    код, ответ = ворота(двор, ручка="0")
     судить("живой держатель моложе лока — ворота заняты (rc 1)",
            (код, "занято: лок deploy.lock" in ответ), (1, True))
 
@@ -124,7 +140,7 @@ with tempfile.TemporaryDirectory() as врем:
     # Мёртвый номер по-прежнему протухший (прежнее поведение цело).
     мёртвый = 4194303
     старый.write_text(f"{мёртвый}\nвыкат deploy.sh\n", encoding="utf-8")
-    код, ответ = ворота(двор)
+    код, ответ = ворота(двор, "--только-занятость")
     судить("мёртвый номер — протухший лок, как было (rc 0)",
            (код, "держатель мёртв" in ответ), (0, True))
 

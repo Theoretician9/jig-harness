@@ -107,10 +107,28 @@ def _git(репо: str, *args: str) -> str:
 def предмет_удаления(предмет: str, репо: str | None, дверь: str | None) -> tuple[str, list[str]]:
     """→ (цель для строки запроса, доп. строки вывода)."""
     путь = предмет or дверь or ""
+    if door_subjects.VOLUME_SUBJECT.fullmatch(путь):
+        return путь, []
+    if путь.startswith(push_subject.FORCE_PREFIX):
+        return _rewrite_subject(путь)
     беда = отказ_цели(путь)
     if беда:
         raise Отказ(беда)
     return os.path.realpath(путь), []
+
+
+def _rewrite_subject(строка: str) -> tuple[str, list[str]]:
+    """Предмет push силой: вершина удалённого пересчитывается по сети, ушедшая вперёд — расхождение и отказ."""
+    try:
+        названо = push_subject.parse_subject(строка.removeprefix(push_subject.FORCE_PREFIX))
+        репо, ветка = названо["repo"], названо["ref"].removeprefix("refs/heads/")
+        удалённый = _удалённый_по_адресу(репо, названо["address"])
+        цель = push_subject.push_subject(репо, удалённый, названо["head"], ветка, force=True)
+    except push_subject.PushSubjectError as беда:
+        raise Отказ(str(беда)) from None
+    if цель != строка:
+        raise Отказ("вершина ветки на удалённом уже другая — git fetch и новый предмет")
+    return цель, []
 
 
 def _удалённый_по_адресу(репо: str, адрес: str) -> str:

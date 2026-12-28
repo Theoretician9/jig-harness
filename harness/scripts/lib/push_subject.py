@@ -21,6 +21,8 @@ import signal
 import subprocess
 
 GIT_TIMEOUT_SEC = 5
+# Предмет перезаписи ветки: вид согласия у него «удаление» — чужие коммиты на удалённом пропадают.
+FORCE_PREFIX = "git-force:"
 HEX40 = re.compile(r"[0-9a-f]{40}")
 USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/\s]*@")
 URL_USERINFO = re.compile(r"://[^/\s]*@")
@@ -97,7 +99,9 @@ def _remote_tip(toplevel: str, address: str, remote: str, branch: str, base: str
     return tips[0][0]
 
 
-def push_subject(repo: str, remote: str, head: str, branch: str, base: str | None = None) -> str:
+def push_subject(repo: str, remote: str, head: str, branch: str, base: str | None = None,
+                 force: bool = False) -> str:
+    """Строка предмета. force — перезапись ветки: свой предмет с приставкой, предком быть не обязан."""
     if not HEX40.fullmatch(head):
         raise PushSubjectError(f"head не 40-значный хэш: {head}")
     if _git(repo, "check-ref-format", f"refs/heads/{branch}").returncode != 0:
@@ -119,11 +123,11 @@ def push_subject(repo: str, remote: str, head: str, branch: str, base: str | Non
     if base == head:
         raise PushSubjectError("пустой диапазон: head уже на удалённом")
     ancestry = _git(toplevel, "merge-base", "--is-ancestor", base, head).returncode
-    if ancestry == 1:
+    if ancestry == 1 and not force:
         raise PushSubjectError("head не потомок вершины удалённого (force — не кнопкой)")
-    if ancestry != 0:
+    if ancestry not in (0, 1):
         raise PushSubjectError("merge-base не отработал")
-    return f"{base}..{head} {hide_userinfo(address)} {ref} {toplevel}"
+    return f"{FORCE_PREFIX if force else ''}{base}..{head} {hide_userinfo(address)} {ref} {toplevel}"
 
 
 def parse_subject(subject: str) -> dict:

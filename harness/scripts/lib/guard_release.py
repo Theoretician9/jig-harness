@@ -139,11 +139,6 @@ def _кроме(*безвредные: str):
 ПОМОЩНИК: bool = False      # во входе хука непустой agent_id: зовёт помощник, не оркестратор
 
 
-def _только_синтаксис(флаги: list[str]) -> bool:
-    """`bash -n`: скрипт читается, но не идёт. С -i оболочка -n не слушает, +n его снимает."""
-    return all(re.fullmatch(r"-[nvxeu]+", ф) for ф in флаги) and any("n" in ф for ф in флаги)
-
-
 def _дверь_звена(argv: list[str]) -> tuple[str, list[str]] | None:
     """Дверь-скрипт, которую зовёт звено: (имя, аргументы) или None.
 
@@ -159,7 +154,7 @@ def _дверь_звена(argv: list[str]) -> tuple[str, list[str]] | None:
         return None
     # Флаги интерпретатора (python3 -u, bash -x) скрипт не сдвигают: он первый .py/.sh.
     at = next((i for i, а in enumerate(argv) if i and а.endswith((".py", ".sh"))), None)
-    if not at or (имя in ("bash", "sh") and _только_синтаксис(argv[1:at])):
+    if not at or secret_read.syntax_only(argv):
         return None
     скрипт, доводы = os.path.basename(argv[at]), argv[at + 1:]
     return (скрипт, доводы) if скрипт in ДВЕРИ_СКРИПТЫ else None
@@ -417,7 +412,7 @@ def _git_push_звено(звено: dict) -> dict | None:
     if not argv or os.path.basename(argv[0]) != "git":
         return None
     каталог, git_dir, i = звено["каталог"], звено["env"].get("GIT_DIR"), 1
-    отправка = set(_ОТПРАВЛЯЮЩИЕ)
+    отправка, настройки = {имя: "" for имя in _ОТПРАВЛЯЮЩИЕ}, []
     while i < len(argv) and argv[i].startswith("-"):
         if argv[i] == "-C" and i + 1 < len(argv):
             каталог = _реальный_путь(argv[i + 1], каталог)
@@ -426,7 +421,9 @@ def _git_push_звено(звено: dict) -> dict | None:
             git_dir = argv[i + 1] if argv[i] == "--git-dir" else git_dir
             имя, _, значение = argv[i + 1].partition("=")
             if argv[i] == "-c" and имя.lower().startswith("alias.") and _ПСЕВДОНИМ_ОТПРАВКИ.match(значение):
-                отправка.add(имя[len("alias."):])
+                отправка[имя[len("alias."):]] = _ПСЕВДОНИМ_ОТПРАВКИ.sub("", значение)
+            elif argv[i] == "-c" and re.fullmatch(r"remote\..*\.(?:push|mirror)", имя, re.IGNORECASE):
+                настройки.append("--mirror" if имя.lower().endswith("mirror") else значение)
             i += 2
         else:
             if argv[i].startswith("--git-dir="):
@@ -434,7 +431,62 @@ def _git_push_звено(звено: dict) -> dict | None:
             i += 1
     if i >= len(argv) or argv[i] not in отправка:
         return None
-    return {"каталог": каталог, "git_dir": _реальный_путь(git_dir, каталог) if git_dir else None}
+    return {"каталог": каталог, "git_dir": _реальный_путь(git_dir, каталог) if git_dir else None,
+            "доводы": отправка[argv[i]].split() + argv[i + 1:] + настройки}
+
+
+def _rewrites_history(доводы: list[str]) -> bool:
+    """Доводы push, с которыми вершина удалённой ветки может пропасть: силой, `+ветка` или --mirror."""
+    for д in доводы:
+        if д.startswith("--"):
+            # git берёт и сокращение; --force-if-includes сам по себе ничего не перезаписывает.
+            if д.startswith(("--forc", "--m")) and not д.startswith("--force-i"):
+                return True
+        elif д.startswith("+") or re.match(r"-[^o-]*f", д):     # после -o идёт значение, не ключи
+            return True
+    return False
+
+
+_ПУШ_СИЛОЙ = re.compile(
+    r"\s*HARNESS_DATA_DELETE_WHY=(?P<why>'[^']*'|\"[^\"$`\\]*\")\s+git(?:\s+-C\s+(?P<repo>[\w./@-]+))?\s+push"
+    r"\s+--force-with-lease=(?P<lease>[\w./-]+):(?P<base>[0-9a-f]{40})"
+    r"\s+(?P<remote>[\w.][\w./-]*)\s+(?P<head>[0-9a-f]{40}):refs/heads/(?P<branch>[\w./-]+)\s*")
+
+
+def history_rewrite_refusal(cmd: str, вложенная: bool = False, место: str | None = "") -> tuple[str | None, bool]:
+    """(отказ, открыла ли кнопка) для push, который переписывает удалённую ветку.
+
+    Кнопка судится одной командой с хэшами: --force-with-lease=<ветка>:<хэш> перезапишет ровно ту
+    вершину, которую видел владелец, а голый --force — любую, какая окажется там к этому часу.
+    """
+    if not re.search(r"\b(?:push|send-pack)\b", cmd):
+        return None, False
+    отправки = (_git_push_звено({"argv": argv, "env": env, "каталог": каталог or os.getcwd()})
+                for argv, env, каталог in _links_with_substitutions(cmd, место))
+    if not any(о and _rewrites_history(о["доводы"]) for о in отправки):
+        return None, False
+    форма, просьба = _ПУШ_СИЛОЙ.fullmatch(cmd), "  Кнопка судит только такую команду, целиком и с хэшами."
+    беда = "команда не той формы"
+    if форма and форма["lease"] == форма["branch"] and not вложенная:
+        try:
+            предмет = door_subjects.push_subject.push_subject(_реальный_путь(форма["repo"] or ".", МЕСТО_СЕССИИ or os.getcwd()), форма["remote"],
+                                                форма["head"], форма["branch"], base=форма["base"], force=True)
+        except door_subjects.push_subject.PushSubjectError as сбой:
+            беда = str(сбой)
+        else:
+            беда = _subject_door(cmd, {_СЛОВО_ДВЕРИ_ДАННЫХ: форма["why"][1:-1]}, предмет, "git push силой")
+            if беда is None:
+                return None, True
+            просьба = ("  Кнопку просит оркестратор: python3 scripts/ask-consent.py --вид удаление --предмет-двери "
+                       f"'{предмет}' --почему …")
+    return (
+        f"Кнопки «Да» нет: {беда}\n"
+        "git push силой (--force, -f, --force-with-lease, --mirror, +ветка) переписывает историю удалённого\n"
+        "репозитория: чужие коммиты пропадают, и вернуть их нечем (И-1). Обычный push проходит как прежде;\n"
+        "отвергнут как не-ff — git fetch и rebase своей ветки, а не сила.\n"
+        "Переписать решает владелец кнопкой на этот предмет, а команда — одна и с хэшами:\n"
+        "  HARNESS_DATA_DELETE_WHY='<его слово>' git push --force-with-lease=<ветка>:<хэш вершины там> <удалённый> "
+        "<хэш>:refs/heads/<ветка>\n" + просьба), False
 
 
 def _канон_адреса(токен: str) -> str:

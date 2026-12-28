@@ -19,7 +19,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
 import git_store  # noqa: E402
+import task_history  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 BOARD_DATA = Path(os.environ.get("HARNESS_BOARD_DATA")
@@ -263,17 +263,8 @@ def skills(log_dir: Path) -> dict:
 
 
 def commits(task_id: str, repo: Path) -> list:
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(repo), "log", f"-n{COMMITS_LIMIT}", "--format=%h%x09%ad%x09%s",
-             "--date=short", f"--grep=Dev-Map: {task_id}$"],
-            capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if done.returncode != 0:
-        return []
-    return [dict(zip(("хеш", "дата", "тема"), line.split("\t", 2)))
-            for line in done.stdout.splitlines() if line.count("\t") == 2]
+    return [{"хеш": commit.short, "дата": commit.authored, "тема": commit.subject}
+            for commit in (task_history.commits(repo, task_id) or [])[:COMMITS_LIMIT]]
 
 
 def archived(map_path: Path) -> int | None:
@@ -310,109 +301,6 @@ def snapshot_of(card: dict, judge, repo: Path, log_dir: Path, called: dict) -> d
     }
 
 
-# %B отдаёт только строки Dev-Map тела: судится одна она, остальной текст
-# история отрезает (признаки_задачи по телу считает лишь трейлеры Dev-Map).
-FORMAT_TOKEN = re.compile(r"%x09|%x1f|%x1e|%H|%h|%cs|%ad|%s|%B")
-HISTORY_FIELDS = {"%H": 0, "%h": 1, "%cs": 2, "%ad": 3, "%s": 4, "%B": 5}
-LITERAL_TOKENS = {"%x09": "\t", "%x1f": "\x1f", "%x1e": "\x1e"}
-SAFE_PATTERN = re.compile(r"[\w.\- :^$\\]*")
-
-
-def history_of(real_run, root: str) -> tuple | None:
-    """Вся история одним проходом: ([(хеш, короткий, дата, дата_автора, тема, Dev-Map-строки, файлы)],
-    строка Dev-Map -> номера записей: шаблон судит тысячу разных строк, а не всю историю)."""
-    done = real_run(["git", "-C", root, "-c", "core.quotepath=false", "log", "--name-only", "--date=short",
-                     "--format=%x1e%H%x1f%h%x1f%cs%x1f%ad%x1f%s%x1f%B%x1f"],
-                    capture_output=True, text=True, errors="replace", timeout=120)
-    if done.returncode != 0:
-        return None
-    rows = (row.split("\x1f", 6) for row in done.stdout.split("\x1e"))
-    rows = [row for row in rows if len(row) == 7]
-    trailers: dict[str, list[int]] = {}
-    for number, row in enumerate(rows):
-        lines = [line for line in row[5].splitlines() if "Dev-Map: " in line]
-        for line in lines:
-            trailers.setdefault(line, []).append(number)
-        row[5] = "\n".join(lines)
-        row[6] = [name for name in row[6].splitlines() if name]
-    return rows, trailers
-
-
-def git_options(rest: list):
-    """(корень, значения -c, остаток после «log») из общих опций в любом порядке; None — не наш вид."""
-    root, configs = None, []
-    while rest[:1] in (["-C"], ["-c"]) and len(rest) >= 2:
-        if rest[0] == "-C":
-            root = rest[1]
-        else:
-            configs.append(rest[1])
-        del rest[:2]
-    if root is None or rest[:1] != ["log"]:
-        return None
-    return root, configs, rest[1:]
-
-
-def answer_grep(args: list, history_for):
-    """Ответ `git log --grep` из общей истории; None — запрос не наш, зови git."""
-    parsed = git_options(list(args[1:]))
-    if parsed is None:
-        return None
-    root, configs, options = parsed
-    if any(c != "core.quotepath=false" for c in configs):
-        return None
-    # Путь отвечаем файлами коммита из общего прохода: имя в дереве, без --follow.
-    # Упрощение истории git по пути у слияний здесь не повторяется — могут прийти
-    # коммиты задачи, скрытые за слиянием, равным одному родителю. Допустимо: все
-    # судьи спрашивают «коммиты задачи по файлу», а они в истории есть. Шаблоны пути — git.
-    paths = options[options.index("--") + 1:] if "--" in options else None
-    if paths is not None:
-        options = options[:options.index("--")]
-        if not paths or any(set(p) & set("*?[:") for p in paths):
-            return None
-    pattern = limit = form = None
-    names = False
-    for option in options:
-        if option.startswith("--grep="):
-            pattern = option[7:]
-        elif option.startswith("--format="):
-            form = option[9:]
-        elif re.fullmatch(r"-n?\d+", option):
-            limit = int(option.lstrip("-n"))
-        elif option == "--name-only":
-            names = True
-        elif option == "--reverse":
-            pass
-        elif option not in ("--extended-regexp", "--date=short"):
-            return None
-    if pattern is None or form is None or "Dev-Map: " not in pattern or not SAFE_PATTERN.fullmatch(pattern):
-        return None
-    if "%" in FORMAT_TOKEN.sub("", form):
-        return None
-    # Имена: при пустом формате git не ставит пустых строк между записями; без
-    # quotepath=false имена пришли бы в кавычках, и общая история была бы неверной.
-    if names and (form or not configs):
-        return None
-    history = history_for(root)
-    if history is None:
-        return None
-    rows, trailers = history
-    matcher = re.compile(pattern, re.M)
-    numbers = {n for line, where in trailers.items() if matcher.search(line) for n in where}
-    found = [row for row in map(rows.__getitem__, sorted(numbers))
-             if (paths is None or any(name == p.rstrip("/") or name.startswith(p.rstrip("/") + "/")
-                                       for p in paths for name in row[6]))]
-    if limit is not None:
-        found = found[:limit]
-    if "--reverse" in options:
-        found.reverse()
-
-    def render(row):
-        text = FORMAT_TOKEN.sub(
-            lambda m: LITERAL_TOKENS.get(m.group()) or row[HISTORY_FIELDS[m.group()]], form)
-        return (text + "\n" if form else "") + "".join(name + "\n" for name in row[6] if names)
-    return "".join(render(row) for row in found)
-
-
 @contextlib.contextmanager
 def run_caches(judge=None, store=None):
     """Общее считается один раз на сборку, а не на карточку.
@@ -426,12 +314,7 @@ def run_caches(judge=None, store=None):
     """
     import yaml
     real_run, real_load = subprocess.run, yaml.safe_load
-    runs, texts, histories = {}, {}, {}
-
-    def history_for(root):
-        if root not in histories:
-            histories[root] = history_of(real_run, root)
-        return histories[root]
+    runs, texts = {}, {}
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
     def stored_run(args, kwargs):
@@ -451,10 +334,7 @@ def run_caches(judge=None, store=None):
             return real_run(args, *rest, **kwargs)
         key = (tuple(args), tuple(sorted(kwargs.items())))
         if key not in runs:
-            text = (answer_grep(args, history_for)
-                    if args[0] == "git" and (kwargs.get("text") or kwargs.get("encoding")) else None)
-            if text is None and store is not None:
-                text = store.file_commits(args, kwargs)
+            text = store.file_commits(args, kwargs) if store is not None else None
             runs[key] = (subprocess.CompletedProcess(args, 0, text, "") if text is not None
                          else stored_run(args, kwargs))
         return runs[key]

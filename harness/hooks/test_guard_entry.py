@@ -195,7 +195,7 @@ def main() -> int:
 
     print("— негодная часть сторожа")
     parts = sorted(LIB.glob("guard_*.py"))
-    check("части сторожа есть", len(parts) == 9, str([p.name for p in parts]))
+    check("части сторожа есть", len(parts) == 10, str([p.name for p in parts]))
     payload = call("Bash", command="echo привет")
     for part in parts:
         whole = part.read_text(encoding="utf-8")

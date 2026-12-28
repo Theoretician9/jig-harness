@@ -14,6 +14,8 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import datetime
+import functools
+import importlib.util
 import io
 import json
 import os
@@ -108,7 +110,9 @@ GUARD = ["python3", os.environ.get("GUARD_UNDER_TEST")
 # Настоящие ворота: в пакете лежат в ../scripts/, на сервере — в ../ (scripts/hooks → scripts).
 _BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_BASE.parent / "lib"))
+import consent_buttons as door_text  # noqa: E402
 import demon_parts  # noqa: E402
+import stand as shared_stand  # noqa: E402
 DEPLOY_GUARD = next(
     (p for p in (_BASE.parent / "scripts" / "deploy_guard.py", _BASE.parent / "deploy_guard.py")
      if p.is_file()),
@@ -1994,7 +1998,7 @@ def _суд_за_цп(суд) -> tuple:
 def check_linear_prefixes() -> tuple[int, int]:
     """Повтор в префиксе команды не удваивает разбор: отказ приходит по существу, а не по сроку."""
     restart, why = "docker compose restart api", "НЕ пересобирает"
-    push, gate = "git push --force origin master", "начатый другой сессией"
+    push, gate = "git push origin master", "начатый другой сессией"
     remove, mcp, data = "claude mcp remove x", "Правка состава MCP", "данных"
     n = 40
     cases = [  # (код, что обязано быть в отказе, имя, команда)
@@ -3032,6 +3036,28 @@ def check_door_traces() -> tuple[int, int]:
     return bad, total
 
 
+def _syntax_only_cases(настройки, свой_sh, свой_py, ф) -> list[tuple[int, str, str]]:
+    """`bash -n` файл читает, но не исполняет, — это не запуск."""
+    return [
+        (0, "bash -n настроек с SECRETS_DIR", f"bash -n {настройки}"),
+        (0, "sh -n настроек с SECRETS_DIR", f"sh -n {настройки}"),
+        (0, "bash -n под timeout и в нагрузке bash -c", f"bash -c 'timeout 5 bash -n {настройки}'"),
+        (0, "bash -n рядом с diff", f"diff {настройки} {настройки}; bash -nu {свой_sh}"),
+        (2, "bash x.sh -n — довод скрипта", f"bash {свой_sh} -n"),
+        (2, "bash -n x.sh && bash x.sh", f"bash -n {свой_sh} && bash {свой_sh}"),
+        (2, "bash -x x.sh", f"bash -x {свой_sh}"),
+        (2, "bash -in: у интерактивной -n не действует", f"bash -in {свой_sh}"),
+        (2, "bash -n +n: запрет исполнения снят", f"bash -n +n {свой_sh}"),
+        (2, "bash -n +o noexec: снят длинным именем", f"bash -n +o noexec {свой_sh}"),
+        (2, "bash -euo pipefail x.sh", f"bash -euo pipefail {свой_sh}"),
+        (2, "python3 -n x.py — ключ не оболочки", f"python3 -n {свой_py}"),
+        (2, "bash -n файла секрета: ошибка разбора печатает строки", f"bash -n {ф}"),
+        (2, "сам исполняемый скрипт с -n", f"{свой_sh} -n"),
+        # Имя переменной вместо пути судится по-прежнему.
+        (2, "запуск файла, где назван SECRETS_DIR", f"bash {настройки}"),
+    ]
+
+
 def проверить_чтение_секретов() -> tuple[int, int]:
     """Находка lrsd3: сессия с сетью (направление, собеседник, любая) читала файл
     из SECRETS_DIR и могла вынести значение в запрос. Сторож чтения — для ВСЕХ
@@ -3175,6 +3201,9 @@ def проверить_чтение_секретов() -> tuple[int, int]:
             (0, "дверь: механизм называет каталог секретов в тексте",
              f"python3 {дерево}/scripts/names_dir.py"),
         ]
+        настройки = pathlib.Path(двор, "harness.conf")
+        настройки.write_text('KEY_FILE="$SECRETS_DIR/x"\n', encoding="utf-8")
+        bash += _syntax_only_cases(настройки, свой_sh, свой_py, ф)
         (pathlib.Path(двор) / "scripts").mkdir()
         (pathlib.Path(двор) / "scripts" / "svoj.sh").write_text("cat \"$1\"\n", encoding="utf-8")
         for ждём, описание, команда in bash:
@@ -3185,6 +3214,23 @@ def проверить_чтение_секретов() -> tuple[int, int]:
                                                and имя not in текст and значение not in текст))
             плохо += not ok
             print(f"  {'ок ' if ok else 'ПЛОХО'} ждали={ждём} получили={код}  чтение секрета Bash: {описание}")
+        # Отказ называет звено, из-за которого отменена вся команда, но не имя файла секрета (И-3).
+        копия = pathlib.Path(двор, имя)
+        копия.write_text(f"cat {ф}\n", encoding="utf-8")
+        звенья = [
+            ("скрипт во втором звене", f"diff {сосед} {сосед}; bash {свой_sh}", "звено 2 (bash vremennyj.sh)"),
+            ("чтение в третьем звене", f"true && true | cat {ф}", "звено 3 (cat)"),
+            ("ввод «<»", f"wc -c < {ф}", "звено 1 (wc)"),
+            ("скрипт с именем файла секрета", f"bash {копия}", "звено 1 (bash …)"),
+            ("подстановка", f"echo ok; echo $(true; cat {ф})", "звено 2 (cat)"),
+            ("тело heredoc", f"python3 - <<'EOF'\nopen('{ф}')\nEOF", "тело heredoc"),
+        ]
+        for описание, команда, ждём in звенья:
+            путей += 1
+            код, текст = _зов_хука("Bash", {"command": команда}, env)
+            ok = код == 2 and ждём in текст and имя not in текст
+            плохо += not ok
+            print(f"  {'ок ' if ok else 'ПЛОХО'} код={код}  чтение секрета: отказ называет «{ждём}» — {описание}")
         # Вторая дверь через главный вход: раскладка без коммита, blob в описи и в коммите
         # пакета, пакет сторож берёт из конфига (HARNESS_STARTER) — иначе канал копии стоит.
         import test_secret_read_layout_trust as layout_stand
@@ -4487,8 +4533,6 @@ def check_push_subject_hook() -> tuple[int, int]:
                 ("13и) охранный: timeout 5 git push …", f"timeout 5 git push origin {ref}"),
                 ("13к) охранный: git push origin master", "git push origin master"),
                 ("13л) охранный: git push", "git push"),
-                ("13м) охранный: git push --force origin <sha>:…", f"git push --force origin {ref}"),
-                ("13н) охранный: git push origin +<sha>:…", f"git push origin +{ref}"),
                 ("13о) охранный: два пуша в одной команде", f"git push origin {ref}; git push origin {ref}")):
             paths += 1
             rc, rows = gate_calls(cmd, repo)
@@ -4499,6 +4543,14 @@ def check_push_subject_hook() -> tuple[int, int]:
             else:
                 bad += 1
                 print(f"  ПЛОХО {name}: зовы ворот {rows} (rc сторожа {rc})")
+        # Push силой до ворот не доходит: стоящее согласие на пуш его не открывает.
+        for name, cmd in (("13м) push --force: отказ до ворот", f"git push --force origin {ref}"),
+                          ("13н) push +<sha>: отказ до ворот", f"git push origin +{ref}")):
+            paths += 1
+            rc, rows = gate_calls(cmd, repo)
+            ok = rc == 2 and not rows
+            bad += not ok
+            print(f"  {'ок   ' if ok else 'ПЛОХО'} {name}: зовы ворот {rows} (rc сторожа {rc})")
     return bad, paths
 
 
@@ -4555,7 +4607,7 @@ def check_gate_cases() -> tuple[int, int]:
         push = [("git push", "git push"), ("git -C", "git -C /opt/app push origin main"),
                 ("в составной команде", "git add -A && git push origin main"), ("в bash -c", "bash -c 'git push'"),
                 ("псевдоним", "git -c alias.x=push x"), ("send-pack", "git send-pack origin main"),
-                ("env", "env A=1 git push --force")]
+                ("env", "env A=1 git push")]
         мимо = [("git stash push", "git stash push -m x"), ("текст", 'echo "не забудь git push"'),
                 ("git log", "git log --oneline -3")]
         for helper, who, cases in (
@@ -4567,6 +4619,206 @@ def check_gate_cases() -> tuple[int, int]:
             finally:
                 ГВАРД.ПОМОЩНИК = прежний
             bad, total = bad + b, total + p
+    return bad, total
+
+
+def _volume_wipe_cases(why: str, product: pathlib.Path) -> list[tuple[int, str]]:
+    """Снос томов docker: (код сторожа, команда)."""
+    own = "harness-sreda-proba-7"
+    return [
+        (2, "docker compose down -v"), (2, "docker compose down --volumes"), (2, "docker compose down web -t 5 -v"),
+        (2, "docker compose down --volumes=true"), (2, "docker compose --profile x -f a.yml down --remove-orphans -v"),
+        (2, "docker-compose down -v"), (2, "docker-compose -p shop down --volumes"), (2, "sudo docker compose down -v"),
+        (2, "docker compose rm -fsv db"), (2, "docker compose down \\\n  -v"), (2, "bash -c 'docker compose down -v'"),
+        (2, "ssh prod 'docker compose down -v'"), (2, 'echo "$(docker compose down -v)"'),
+        (2, "bash <<'E'\ndocker volume rm x\nE"), (2, "true && (cd /opt; docker volume rm x)"),
+        (2, "docker volume rm x"), (2, "docker volume remove x"), (2, "docker volume rm -f x"), (2, "docker volume prune -f"),
+        (2, "docker --context prod volume rm x"), (2, "docker volume ls -q | xargs docker volume rm"),
+        (2, "docker volume rm $(docker volume ls -q)"), (2, "docker system prune --volumes"), (2, "docker system prune -f --volumes"),
+        (2, "docker rm -v db"), (2, "docker rm -fv db"), (2, "docker container rm --volumes db"),
+        # Без ключа томов данные остаются.
+        (0, "docker compose down"), (0, "docker compose -p shop down --remove-orphans"), (0, "docker compose down --volumes=false"),
+        (0, "docker compose down; docker volume ls"), (0, "docker rm -f db"), (0, "docker system prune -f"),
+        (0, "docker volume create x"), (0, "docker run -v /a:/b img rm x"), (0, "echo 'docker compose down -v'"),
+        (0, "git commit -m 'docker volume rm x — нельзя'"), (0, "docker volume rm --help"),
+        # Общие ключи между словами снос не прячут, как бы они ни назывались.
+        (2, "docker container remove -v db"), (2, "docker --tlscacert ca.pem volume rm x"), (2, "docker --novyj kljuch volume rm x"),
+        (2, "docker-compose -H ssh://prod down -v"), (2, "docker-compose --context prod down -v"), (2, "docker -D compose --novyj k down -v"),
+        (2, "eval docker volume rm x"), (2, "cat <<E\n$(docker volume rm x)\nE"), (0, "cat <<'E'\n$(docker volume rm x)\nE"),
+        (2, "docker volume rm -- --help"),
+        # Свой стенд: ровно одна форма и ничего рядом.
+        (0, "docker compose -p typical-toy-1-ab down -v"), (0, f"docker compose  -p {own} down --remove-orphans --volumes "),
+        (0, f"docker compose -p {own} down -v --remove-orphans"),
+        *((2, form) for form in (
+            f"docker compose -p {own} --project-name shop down -v", f"docker compose -p {own} -pshop down -v",
+            f"docker compose -p {own} -p shop down -v", f"docker compose -pshop -p {own} down -v",
+            f"docker compose -f{product}/compose.yaml -p {own} down -v", f"docker compose -p {own} -f {product}/compose.yaml down -v",
+            f"docker compose -p {own} --file={product}/compose.yaml down -v", f"docker compose --env-file x -p {own} down -v",
+            f"docker compose --project-directory {product} -p {own} down -v", f"docker -H ssh://prod compose -p {own} down -v",
+            f"docker --context prod compose -p {own} down -v", f"docker-compose -p {own} down -v",
+            f"export COMPOSE_FILE={product}/compose.yaml; docker compose -p {own} down -v",
+            f"COMPOSE_FILE={product}/compose.yaml docker compose -p {own} down -v", f"DOCKER_HOST=ssh://prod docker compose -p {own} down -v",
+            f"export DOCKER_HOST=ssh://prod\ndocker compose -p {own} down -v", f"docker context use prod; docker compose -p {own} down -v",
+            f"cd {product} && docker compose -p {own} down -v", f"docker compose -p {own} down -v; docker volume rm x",
+            f"docker compose -p {own}$X down -v", f"docker compose -p shop_{own} down -v", "docker compose -p typical-toy- down -v x",
+            f"ssh prod 'docker compose -p {own} down -v'", f"bash -c 'docker compose -p {own} down -v'",
+            f"docker volume rm {own}_db", f"docker rm -fv {own}")),
+        # Причину пишет агент: без кнопки она дверь не открывает.
+        (2, f"{why} docker volume rm x"),
+    ]
+
+
+def _force_push_cases(why: str, exact: str) -> list[tuple[int, str]]:
+    """Push силой и обычный: (код сторожа, команда)."""
+    return [
+        (2, "git push --force origin master"), (2, "git push -f"), (2, "git push -qf origin master"), (2, "git push origin master -f"),
+        (2, "git push origin master --force"), (2, "git push --force-with-lease origin master"), (2, "git push --forc origin master"),
+        (2, "git push --force-with-lease=master:abc origin master"), (2, "git push origin +master"),
+        (2, "git push origin +HEAD:refs/heads/master"), (2, "git push --mirror origin"), (2, "git push --m origin"), (2, "git -C /opt/app push -f"),
+        (2, "git send-pack --force origin master"), (2, "git -c alias.x='push -f' x origin"),
+        (2, "git -c remote.origin.push=+refs/heads/master push origin"), (2, "bash -c 'git push -f'"),
+        (2, 'echo "$(git push -f)"'), (2, "F=--force; git push $F origin master"), (2, exact), (2, f"{why} git push -f origin master"),
+        (0, "git push origin master"), (0, "git push"), (0, "git push -u origin master"), (0, "git push origin HEAD:refs/heads/master"),
+        (0, "git push --force-if-includes origin master"), (0, "git push -o fast origin master"), (0, "git push -ofast origin master"), (0, "git push --follow-tags"),
+        (0, "git fetch -f origin"), (0, "git commit -m 'git push --force — нельзя'"),
+    ]
+
+
+def _volume_places(yard: pathlib.Path) -> list[pathlib.Path]:
+    """Каталоги, откуда зовут docker compose: чем файлы рядом уводят команду к чужому тому."""
+    places = [
+        yard / name for name in ("log", "stend", "produkt", "include", "dotenv", "bitiy", "ssylka", "context")]
+    _, stand, product, included, dotenv, broken, linked, context = places
+    for folder in (*places, product / "vnutri", context / ".docker"):
+        folder.mkdir()
+    (stand / "compose.yaml").write_text("services: {}\nvolumes:\n  db: {}\n", encoding="utf-8")
+    (product / "compose.yaml").write_text("services: {}\nvolumes:\n  db: {name: shop_db}\n", encoding="utf-8")
+    (included / "docker-compose.yml").write_text("include: [../produkt/compose.yaml]\n", encoding="utf-8")
+    (dotenv / ".env").write_text("A=1\nexport COMPOSE_FILE=../produkt/compose.yaml\n", encoding="utf-8")
+    (broken / "compose.yaml").write_text("volumes: [\n", encoding="utf-8")
+    (linked / "compose.yaml").symlink_to(yard / "net-takogo.yaml")
+    (context / ".docker" / "config.json").write_text('{"currentContext": "prod"}', encoding="utf-8")
+    return places
+
+
+def check_docker_volumes_and_force_push() -> tuple[int, int]:
+    """Том — данные продукта вне файловых путей, push силой стирает чужие коммиты: то же необратимое И-1,
+    что rm данных, и дверь та же — «Да» кнопкой на предмет и причина в команде. Судья кнопки подменён:
+    он записывает предмет, а предметы затем принимает ask-consent. Живой docker и сеть не зовутся.
+    """
+    from unittest import mock
+    bad = total = 0
+
+    def report(ok: bool, name: str) -> None:
+        nonlocal bad, total
+        total, bad = total + 1, bad + (not ok)
+        print(f"  {'ок ' if ok else 'ПЛОХО'} тома и push силой: {name}")
+
+    with tempfile.TemporaryDirectory(prefix="проба-томов-", dir=НЕ_ВРЕМЕННОЕ) as raw_yard:
+        yard = pathlib.Path(os.path.realpath(raw_yard))
+        logs, stand, product, included, dotenv, broken, linked, context = _volume_places(yard)
+        (yard / "install.conf").write_text(f'LOG_DIR="{logs}"\nAUTONOMY="full"\n', encoding="utf-8")
+        (yard / "harness.conf").write_text("", encoding="utf-8")
+        env = dict(os.environ, HARNESS_INSTALL_CONF=str(yard / "install.conf"), HARNESS_CONF=str(yard / "harness.conf"),
+                   GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", HOME=str(yard))
+        env = {name: value for name, value in env.items() if not name.startswith(("COMPOSE_", "DOCKER_"))}
+
+        git = functools.partial(shared_stand.git, None, env=env, inherit_env=False,
+                                config=("user.name=proba", "user.email=proba@localhost"))
+
+        repo = yard / "repo"
+        git("init", "-q", "--bare", "-b", "master", str(yard / "origin.git"))
+        git("init", "-q", "-b", "master", str(repo))
+        git("-C", str(repo), "remote", "add", "origin", str(yard / "origin.git"))
+        git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "a")
+        git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "b")
+        git("-C", str(repo), "push", "-q", "origin", "master")
+        base = git("-C", str(repo), "rev-parse", "HEAD")
+        git("-C", str(repo), "commit", "-q", "--allow-empty", "--amend", "-m", "c")
+        head = git("-C", str(repo), "rev-parse", "HEAD")
+
+        why = "HARNESS_DATA_DELETE_WHY='слово'"
+        own, lease = "harness-sreda-proba-7", f"--force-with-lease=master:{base}"
+        exact = f"{why} git -C {repo} push {lease} origin {head}:refs/heads/master"
+        cases = _volume_wipe_cases(why, product) + _force_push_cases(why, exact)
+        asked: list[str] = []
+        opened: set[str] = set()
+        gate: list[str | None] = [None]     # ответ ворот отправки: None — свободны
+
+        def judge(kind: str, subject: str, *_, **__) -> tuple[bool, str]:
+            asked.append(subject)
+            return kind == "удаление" and subject in opened, "проба"
+
+        here = os.getcwd()
+        with mock.patch.object(ГВАРД.слово_вл, "судить_кнопкой", judge), \
+                mock.patch.object(ГВАРД, "deploy_gate_busy", lambda *_, **__: gate[0]):
+            os.chdir(yard)       # каталог без файла compose
+            try:
+                for want, command in cases:
+                    got = run(command, env=env)
+                    report(got == want, f"ждали={want} получили={got}  {command[:100]!r}")
+                down, host = f"docker compose -p {own} down -v", os.uname().nodename
+                for want, place, extra, name in (
+                        (0, stand, {}, "файл стенда без имён"), (2, product, {}, "файл рядом называет чужой том"),
+                        (2, product / "vnutri", {}, "такой файл выше"), (2, included, {}, "include"), (2, dotenv, {}, ".env с COMPOSE_FILE"),
+                        (2, broken, {}, "файл не разобран"), (2, linked, {}, "файл не прочитан"), (2, stand, {"COMPOSE_FILE": "x"}, "COMPOSE_FILE в окружении"),
+                        (2, stand, {"DOCKER_HOST": "ssh://prod"}, "DOCKER_HOST в окружении"), (2, stand, {"HOME": str(context)}, "контекст в настройках docker")):
+                    os.chdir(place)
+                    report(run(down, env=env | extra) == want, f"свой стенд, {name}: ждали {want}")
+                os.chdir(yard)
+                volumes = [f"{why} docker volume rm shop_db shop_files", f"{why} docker compose -p shop down -v", f"{why} docker rm -v shop"]
+                subjects = [*([f"docker-volumes:{host}:{one.removeprefix(why + ' ')}"] for one in volumes),
+                            [f"git-force:{base}..{head} {yard}/origin.git refs/heads/master {repo}"]]
+                for command, wanted in zip([*volumes, exact], subjects):
+                    asked.clear()
+                    run(command, env=env)
+                    report(asked == wanted, f"сторож просит кнопку на {wanted}, вышло {asked}")
+                    opened.update(wanted[:-1])
+                    report(not wanted[1:] or run(command, env=env) == 2, f"«Да» не на все предметы не открывает: {wanted}")
+                    opened.update(wanted)
+                    ГВАРД.ПРОПУЩЕНО_КНОПКОЙ.clear()
+                    got = run(command, env=env)
+                    left = sorted(ГВАРД.ПРОПУЩЕНО_КНОПКОЙ)
+                    report(got == 0 and left == sorted(wanted), f"«Да» на {wanted} открывает и гасится следом: код {got}, след {left}")
+                gate[0] = "нет кнопки на пуш"
+                report(run(exact, env=env) == 0, "после «Да» на перезапись вторую кнопку, на пуш, не ждут")
+                report(run("git push origin master", env=env) == 2, "обычный push по-прежнему спрашивает ворота")
+                gate[0] = None
+                shut = [volumes[0].replace(why + " ", ""), f"bash -c \"{volumes[1]}\"", volumes[0].replace("docker ", "docker -H tcp://x ", 1),
+                        *(volumes[1].replace(*pair) for pair in (
+                            ("shop", "bank"), ("-p shop", "-p shop --project-name bank"), ("-p shop", f"-p shop -f {product}/compose.yaml"),
+                            (why, f"docker context use prod; {why}"), (why, f"export DOCKER_HOST=ssh://prod; {why}"), ("'слово'", "' '"))),
+                        volumes[1] + "; docker volume rm x", volumes[1] + "\ndocker volume rm x", volumes[0].replace(" shop_files", "\nshop_files"),
+                        volumes[0] + " bank_db", f"cd {product} && {volumes[1]}",
+                        exact.replace("'слово'", "''"), exact + " && ls", exact.replace("=master:", "=other:")]
+                for command in shut:
+                    got = run(command, env=env)
+                    report(got == 2, f"при живом «Да» закрыто: {command[:90]!r}")
+                (product / "compose.yaml").write_text("volumes:\n  db: {name: other_db}\n", encoding="utf-8")
+                for place, extra in ((product, {}), (dotenv, {}), (yard, {"DOCKER_CONTEXT": "prod"}), (yard, {"HOME": str(context)})):
+                    os.chdir(place)
+                    report(run(volumes[1], env=env | extra) == 2, f"при живом «Да» закрыто: из {place.name} с {extra}")
+            finally:
+                os.chdir(here)
+                ГВАРД.ПРОПУЩЕНО_КНОПКОЙ.clear()
+        door = importlib.util.spec_from_file_location("ask_consent_volumes", _BASE.parent / "ask-consent.py")
+        ask = importlib.util.module_from_spec(door)
+        door.loader.exec_module(ask)
+        for subject in (one for group in subjects for one in group):
+            try:
+                got = ask.предмет_удаления("", None, subject)[0]
+            except ask.Отказ as refusal:
+                got = str(refusal)
+            report(got == subject, f"ask-consent принимает предмет сторожа {subject[:60]}: {got[:80]}")
+        git("-C", str(repo), "push", "-q", "origin", f"{base}~1:refs/heads/other")
+        git("-C", str(yard / "origin.git"), "update-ref", "refs/heads/master", f"{base}~1")
+        try:
+            got = ask.предмет_удаления("", None, subjects[-1][0])[0]
+        except ask.Отказ as refusal:
+            got = f"отказ: {refusal}"
+        report(got.startswith("отказ"), "вершина на удалённом сменилась — кнопку на старый предмет не просят")
+        texts = [door_text.named_subject_text(one) for one in (subjects[0][0], subjects[-1][0], "/x/backups/a")]
+        report("volume rm shop_db shop_files" in texts[0] and host in texts[0] and "ПЕРЕЗАПИСАТЬ ветку master" in texts[1] and texts[2] == "", "владелец видит в вопросе предмет, а не «файл»")
     return bad, total
 
 
@@ -4605,6 +4857,11 @@ def check_own_deadline() -> tuple[int, int]:
         ("сон", 2, True, "tmux kill-server"), ("сон", 2, True, "tmux send-keys -t agent /exit Enter"),
         ("сон", 2, True, "pkill claude"), ("сон", 2, True, "scripts/session-warden.sh --rotate-now --owner"),
         ("сон", 0, True, "systemctl status nginx"),
+        # Тома docker и подъём продукта: стенд объявляет продукт shopfront.
+        ("сон", 2, True, "docker compose down -v"), ("сон", 2, True, "docker-compose down --volumes"),
+        ("сон", 2, True, "docker volume rm x"), ("сон", 2, True, "docker system prune --volumes"), ("сон", 2, True, "docker rm -fv x"),
+        ("сон", 2, True, "docker compose up -d"), ("сон", 2, True, "docker compose -p shopfront pull"),
+        ("сон", 0, True, "docker compose down; ls -v"), ("сон", 0, True, "docker compose ps"),
         # Чтение секрета и запись согласий: сам отказ — у полных правил, здесь только признак.
         ("сон", 2, True, 'cat "$SECRETS_DIR"/key'), ("сон", 2, True, "cat {yard}/./vault/key"),
         ("сон", 2, True, "bash <<'E'\ncat $SECRETS_DIR/key\nE"), ("сон", 2, True, 'rm -rf "$BACKUP_DIR"/x'),
@@ -4633,6 +4890,8 @@ def check_own_deadline() -> tuple[int, int]:
         with open(env["HARNESS_INSTALL_CONF"], "a", encoding="utf-8") as conf:
             conf.write(f'SECRETS_DIR="{yard}/vault"\nBACKUP_DIR="{yard}/store"\n')
         env["HARNESS_GUARD_NOLOG"] = "1"
+        env["HARNESS_CONF"] = str(pathlib.Path(yard, "harness.conf"))
+        pathlib.Path(env["HARNESS_CONF"]).write_text('PRODUCT_ALIASES="shopfront"\n', encoding="utf-8")
         hooks = pathlib.Path(yard, "scripts", "hooks")
         hooks.mkdir(parents=True)
         (hooks.parent / "lib").symlink_to(_BASE.parent / "lib")
@@ -4941,7 +5200,7 @@ def main() -> int:
     total += _путей_д
     bad += _плохо_дан
     total += _путей_дан
-    for check_holes in (check_protected_paths, check_delete_door_targets,
+    for check_holes in (check_protected_paths, check_delete_door_targets, check_docker_volumes_and_force_push,
                         check_consent_log_writes, check_gates_summary_log_writes,
                         check_train_log_writes, check_train_consent_writer,
                         check_train_doors_wrapped, check_code_brakes, check_escaped_comment,
@@ -5296,6 +5555,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "окружение"]:
         плохо, путей = map(sum, zip(проверить_окружение_контейнера(), проверить_фон_за_выводом()))
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "тома"]:
+        плохо, путей = check_docker_volumes_and_force_push()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "13"]:

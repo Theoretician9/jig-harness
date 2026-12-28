@@ -508,6 +508,35 @@ fi
 }
 осмотреть_журналы_root
 
+# ── 3д. Резервная копия свежая? Судим сами копии, а не их расписание ────────
+# Сняли демона копии вместе с меткой — сторож меток молчит: он судит только метки из списка.
+# Здесь, потому что sentinel ходит таймером systemd: ни crontab, ни HEARTBEAT_PERIODS его не
+# гасят. Напоминание раз в сутки; помета .told — только после кода 0 двери (доставлено или легло
+# в очередь досыла). Копия снова свежая — пометы сняты, следующая беда скажет о себе сразу.
+check_backup_age() {
+    local text="" code=0 key=sentinel:backup-age
+    local told="$LOG_DIR/sentinel.backup-age.told" open="$LOG_DIR/sentinel.backup-age-open.stamp"
+    if [ "${BACKUP_AGE_WATCH:-1}" = 1 ]; then
+        text=$(timeout 60 python3 "$PROJECT_DIR/scripts/lib/backup_age.py" --copies "${BACKUP_DIR:-}" \
+               --mark "$HEARTBEAT_DIR/backup" --seen "$LOG_DIR/backup-age-seen.stamp" \
+               --paths "${BACKUP_AGE_PATHS:-}" --max-hours "${BACKUP_AGE_MAX_HOURS:-}" 2>> "$LOG_DIR/sentinel.log") || code=$?
+    fi
+    case "$code" in
+        0)  [ -f "$open" ] || return 0
+            python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve sentinel:backup-age </dev/null >/dev/null 2>&1 \
+                || { say "снятие $key: код $?"; return 0; }
+            rm -f "$told" "$open"
+            return 0 ;;
+        10) ;;
+        # Осмотр не ответил (висит диск, нет python) — это тоже не «свежо».
+        *)  text="Возраст резервной копии данных проверить не удалось (код $code), разбираюсь." ;;
+    esac
+    [ -f "$open" ] || say "$text"
+    touch "$open"
+    SENTINEL_COOLDOWN_MIN=1440 сказать_раз backup-age "$text" --вид авария --task sentinel:backup-age
+}
+check_backup_age
+
 # ── 4. Обычный прогон на этом заканчивается ─────────────────────────────────
 if [ "${1:-}" != "--boot" ]; then
     # --boot мог не стартовать или упасть: метка без доклада не должна молчать.

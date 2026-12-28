@@ -193,10 +193,14 @@ door_copy "$JUDGE_DOOR"
 cat > "$JUDGE_DOOR/service-only-diff.py" <<'PY'
 import os, sys
 args = sys.argv[1:]
+paths = [p for p in sys.stdin.read().split("\0") if p] if args == ["--пути"] else args[1:]
 with open(os.path.join(os.environ["LOG_DIR"], "judge-calls.txt"), "a", encoding="utf-8") as fh:
-    fh.write(" ".join(args) + "\n")
-path = args[args.index("--путь") + 1] if "--путь" in args else ""
-sys.exit(0 if path == "scripts/work.sh" else 1)
+    fh.write(" ".join([args[0], *paths]) + "\n")
+if os.path.exists(os.path.join(os.environ["LOG_DIR"], "judge-broken")):
+    sys.exit(1)
+foreign = [p for p in paths if p != "scripts/work.sh"]
+sys.stdout.write("".join(p + "\0" for p in foreign))
+sys.exit(1 if foreign else 0)
 PY
 new_stand "$KEY"
 STAND_HOOK="$JUDGE_DOOR/hooks/stop_reminder.sh"
@@ -205,8 +209,8 @@ out=$(run_hook)
 verdict "$(printf '%s' "$out" | grep -q "$DIRTY_WORDS" && echo 0 || echo 1)" \
     "судья: scripts/work.sh, который судья назвал классом, — не «работа без коммита»" \
     "хук сказал: $(printf '%s' "$out" | grep "$DIRTY_WORDS")"
-verdict "$(grep -qF -- '--путь scripts/work.sh' "$T/log/judge-calls.txt" 2>/dev/null && echo 1 || echo 0)" \
-    "судья: хук спросил судью «--путь scripts/work.sh»" \
+verdict "$(grep -qxF -- '--пути scripts/work.sh' "$T/log/judge-calls.txt" 2>/dev/null && echo 1 || echo 0)" \
+    "судья: хук спросил судью «--пути» о scripts/work.sh" \
     "вызовы судьи: $(tr '\n' ';' < "$T/log/judge-calls.txt" 2>/dev/null || echo нет)"
 new_stand "$KEY"
 STAND_HOOK="$JUDGE_DOOR/hooks/stop_reminder.sh"
@@ -215,6 +219,31 @@ out=$(run_hook)
 verdict "$(printf '%s' "$out" | grep -q "$DIRTY_WORDS: 1\$" && echo 1 || echo 0)" \
     "судья: память/.tasks-triaged, который судья назвал не классом, — «изменённых без коммита: 1»" \
     "хук сказал: ${out:-ничего}"
+
+# Судья падает без ответа — считается всё: молчание сломанного судьи не прячет работу.
+new_stand "$KEY"
+STAND_HOOK="$JUDGE_DOOR/hooks/stop_reminder.sh"
+: > "$T/log/judge-broken"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+verdict "$(grep -q "$DIRTY_WORDS: 1\$" <<< "$out" && echo 1 || echo 0)" \
+    "судья сломан: ответа нет — файл считается" "хук сказал: ${out:-ничего}"
+
+# Беда: судья запускался на каждый изменённый файл, и при сотнях файлов хук убивал
+# срок settings.json раньше метки конца хода. Судятся запуски, а не секунды: секунды
+# меряли бы машину.
+new_stand "$KEY"
+STAND_HOOK="$JUDGE_DOOR/hooks/stop_reminder.sh"
+for i in $(seq 300); do printf 'x\n' > "$T/repo/scripts/много $i.sh"; done
+git -C "$T/repo" add -A
+git -C "$T/repo" commit -q -m 'много файлов'
+for i in $(seq 300); do printf 'правка\n' >> "$T/repo/scripts/много $i.sh"; done
+out=$(run_hook)
+calls=$(grep -c '' "$T/log/judge-calls.txt" 2>/dev/null)
+verdict "$([ "$calls" = 1 ] && echo 1 || echo 0)" \
+    "300 изменённых файлов — судья запущен один раз" "запусков: ${calls:-0}"
+verdict "$(grep -q "$DIRTY_WORDS: 300\$" <<< "$out" && echo 1 || echo 0)" \
+    "300 изменённых файлов — сосчитаны все" "хук сказал: $(printf '%s' "$out" | grep "$DIRTY_WORDS")"
 
 # ══ «СЛЕДУЮЩАЯ РАБОТА» не называет сделанную задачу (п.6 отчёта чужого сервера 25.10) ══
 # Беда: хук после каждого хода писал «<id> — внимание владельца: «первым

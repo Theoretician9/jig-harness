@@ -20,6 +20,8 @@
       сам корень и каталог глубже корня копий — отказ даже с «Да»; каталог, внутри
       которого лежит другой корень, — отказ;
   5 — ask-consent просит кнопку на каталог под каждым корнем; на корень и не-корень — нет;
+  8 — на каждый предмет, по которому сторож ждёт кнопку, ask-consent её просит; где дверь закрыта
+      нарочно, отказ называет причину, а не «кнопка не нужна»;
   6 — суд имени у сторожа и двери один: временный /tmp/…/data удаляется без кнопки, данные вне
       корней — по кнопке, а ссылка, `..`, cd, переменная и чужая машина защиту не снимают.
 
@@ -93,6 +95,22 @@ print(json.dumps(codes))
 """
 
 
+# Предметы кнопки берутся у самого сторожа: записывается всё, о чём он спросил судью согласия.
+SUBJECTS_RUNNER = ROOTS_RUNNER.split("guard = load")[0] + r"""
+import contextlib, io
+guard = load("guard_bash_proba", sys.argv[1])
+asked = []
+guard.слово_вл.судить_кнопкой = lambda kind, subject: (asked.append(subject), (False, "проба"))[1]
+found = []
+for cmd in json.loads(sys.argv[2]):
+    asked.clear()
+    guard.ПРОВЕРЯЕМАЯ = ""
+    with contextlib.redirect_stderr(io.StringIO()):
+        code = guard.check(cmd)
+    found.append([code, sorted(set(asked))])
+print(json.dumps({"names": sorted(guard.door_subjects.PROTECTED_NAMES), "roots": guard._защищённые_корни(), "found": found}))
+"""
+
 class Stand(base.Door):
     """Стенд с тремя корнями из РАЗНЫХ источников и каталогом-приманкой в окружении."""
 
@@ -151,6 +169,15 @@ class Stand(base.Door):
             return json.loads(done.stdout.strip().splitlines()[-1])
         except (IndexError, json.JSONDecodeError):
             return [f"раннер упал: {(done.stdout + done.stderr)[-200:]}"] * len(commands)
+
+    def subjects(self, commands: list[str]) -> dict:
+        """{names, roots, found: [код сторожа, предметы кнопки]} — всё из самого сторожа."""
+        done = subprocess.run(["python3", "-c", SUBJECTS_RUNNER, str(GUARD), json.dumps(commands)],
+                              capture_output=True, text=True, env=self.env, timeout=300, cwd=self.dir)
+        try:
+            return json.loads(done.stdout.strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError):
+            return {"names": [], "roots": [], "found": [], "error": (done.stdout + done.stderr)[-300:]}
 
     def ask_refusals(self, targets: list[Path]) -> list[str]:
         spec = dict(self.carrier, ask=str(ASK), targets=[str(t) for t in targets])
@@ -366,12 +393,54 @@ def probe_named_guards(yard: Path) -> None:
         check(f"7) точки монтирования: {name}", want, subjects.is_disposable(str(copy), []))
 
 
+def probe_guard_and_door_agree(yard: Path) -> None:
+    print("— 8. сторож ждёт кнопку — ask-consent её просит")
+    outside = Path(tempfile.mkdtemp(prefix="proba-dannye-", dir="/dev/shm")).resolve()
+    atexit.register(shutil.rmtree, outside, True)
+    s = Stand(yard, "agree")
+    base_file, absent = s.put(outside / "zakaz" / "uchet.db"), outside / "net-takogo-kornya"
+    with (s.dir / "harness.conf").open("a", encoding="utf-8") as fh:
+        fh.write(f'PROTECTED_PATHS="{s.protected} {base_file} {absent}"\n')
+    s.carrier["ручки"] = base.config.из_файла(str(s.dir / "harness.conf"))
+    # Имена и корни называет сторож: новое имя данных или новый корень попадут сюда сами.
+    known = s.subjects([])
+    root_dirs = [Path(r) for r in known["roots"] if os.path.isdir(r)]
+    check("8) сторож назвал имена данных и корни стенда", (True, 3, True, True),
+          (bool(known["names"]), len(root_dirs), str(base_file) in known["roots"], str(absent) in known["roots"]))
+    tops = [s.tree(outside / f"sosed-{name}" / name / "staroe") for name in known["names"]]
+    tops += [top.parent for top in tops] + [s.tree(r / "staroe") for r in root_dirs]
+    targets = [*tops, *(t / "staroe" / "a.key" for t in tops if (t / "staroe").is_dir()), base_file]
+    commands = [form.format(t) for t in targets for form in ("rm -rf {}", "HARNESS_DATA_DELETE_WHY='проба' rm -rf {}")]
+    got = s.subjects(commands)["found"]
+    check("8) сторож отменяет каждую цель, с причиной и без", [2] * len(commands), [code for code, _ in got])
+    asked = [subject for _code, subjects in got[1::2] for subject in subjects]
+    check("8) сторож спросил кнопку ровно на эти цели", [str(t) for t in targets], asked)
+    refusals = s.ask_refusals(asked)
+    check("8) на каждую цель кнопку просить можно", {}, {a: r for a, r in zip(asked, refusals) if r})
+    s.yes(base_file)
+    check("8) файл, названный в PROTECTED_PATHS, по «Да» — удалён", base.OPENED, s.delete(base_file))
+    # Закрыто нарочно: корень-каталог целиком, предок корня, корень, которого нет.
+    shut = [*root_dirs, s.dir, base_file.parent, absent]
+    check("8) закрытое нарочно сторож отменяет", [2] * len(shut), s.judge([f"rm -rf {t}" for t in shut]))
+    refusals = s.ask_refusals(shut)
+    check("8) и дверь там отказывает, не говоря «кнопка не нужна»", [True] * len(shut),
+          [bool(r) and "не нужна" not in r for r in refusals])
+
+    s = Stand(yard, "no-backups")
+    token = s.put(s.secrets / "tok", "ключ")
+    s.yes(token)
+    os.rmdir(s.backups)
+    code, alive, _out = s.run(token)
+    check("8) корня копий нет на диске — секрет цел, слепок не ложится мимо", (2, True, False),
+          (code, alive, s.backups.exists()))
+
+
 def main() -> int:
     yard = Path(tempfile.mkdtemp(prefix="proba-dir-delete-door-")).resolve()
     atexit.register(shutil.rmtree, yard, True)
     print(f"дверь: {DELETE}")
     for probe in (probe_roots, probe_files_by_roots, probe_dirs, probe_dir_refusals, probe_ask_consent,
-                  probe_named_paths, probe_named_guards):
+                  probe_named_paths, probe_named_guards, probe_guard_and_door_agree):
         probe(yard)
     if cases.paths == 0:
         print("ПРОБА КРАСНАЯ: ни одного пути не прогнано")

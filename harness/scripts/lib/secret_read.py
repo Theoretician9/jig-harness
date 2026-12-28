@@ -19,6 +19,7 @@
 проба подсовывала свои. Сам секрет и имена его файлов в отказ не попадают (И-3).
 """
 import functools
+import itertools
 import os
 import re
 import shlex
@@ -36,6 +37,7 @@ DENIAL = ("Чтение файла секрета (SECRETS_DIR) из сесси�
 # защита путей И-1: «унести секрет» там называет свою причину).
 NO_CONTENT_VERBS = {"ls", "stat", "test", "[", "[[", "echo", "printf", "touch", "mkdir", "chmod", "chown", "mv", "rm", "rmdir"}
 INTERPRETERS = re.compile(r"python[\d.]*|bash|sh|zsh|dash|ksh|node|perl|ruby|php")
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 # Путь предка каталога секретов эти глаголы читают рекурсивно — это то же чтение.
 RECURSIVE_VERBS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "tar", "zip", "7z", "rsync", "cp", "scp"}
 GREP_VERBS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
@@ -170,12 +172,24 @@ def split_links(words: list[str]) -> list[tuple[list[str], list[str]]]:
 
 def interpreter_script(argv: list[str]) -> str | None:
     """Скрипт, который запускает интерпретатор; None — он читает stdin или код из -c/-m."""
-    for arg in argv[1:]:
+    shell = os.path.basename(argv[0]) in SHELLS
+    args = iter(argv[1:])
+    for arg in args:
         if arg in ("-c", "-m", "-"):
             return None
-        if not arg.startswith("-"):
+        if shell and re.fullmatch(r"[-+]\w*[oO]", arg):
+            next(args, None)        # имя настройки: -o pipefail, -euo pipefail, +o noexec
+        elif not arg.startswith("-") and not (shell and arg.startswith("+")):
             return arg
     return None
+
+
+def syntax_only(argv: list[str]) -> bool:
+    """`bash -n файл`: читается, но не исполняется. Знакомы только простые ключи до файла: -i отменяет -n, +n снимает."""
+    if os.path.basename(argv[0]) not in ("bash", "sh"):
+        return False
+    flags = list(itertools.takewhile(lambda arg: arg.startswith(("-", "+")), argv[1:]))
+    return all(re.fullmatch(r"-[nvxeu]+", f) for f in flags) and any("n" in f for f in flags)
 
 
 def product_dir(name, top: str) -> str:
@@ -288,7 +302,9 @@ def without_pattern(args: list[str]) -> list[str]:
 
 
 def launched_script(argv: list[str], verb: str, cwd: str) -> str | None:
-    """Скрипт, который звено запускает: интерпретатором или сам по пути."""
+    """Скрипт, который звено запускает: интерпретатором или сам по пути; проверка синтаксиса — не запуск."""
+    if syntax_only(argv):
+        return None
     script = interpreter_script(argv) if INTERPRETERS.fullmatch(verb) else None
     if script is None and "/" in argv[0] and os.path.isfile(os.path.join(cwd, argv[0])):
         script = argv[0]    # сам исполняемый скрипт: ./scripts/x.sh <путь>
@@ -304,6 +320,21 @@ def script_names_secrets(script: str, secrets: str, cwd: str) -> bool:
     except OSError:
         return False
     return mentions_text(text, secrets) or "SECRETS_DIR" in text
+
+
+def shown(word: str, secrets: str, cwd: str) -> str:
+    """Имя программы или скрипта для отказа; «…», если оно может быть именем файла секрета (И-3)."""
+    name = os.path.basename(word)
+    plain = re.fullmatch(r"[\w.+-]{1,60}", name) and not touched(word, secrets, cwd)
+    return name if plain and not os.path.lexists(os.path.join(secrets, name)) else "…"
+
+
+def link_title(argv: list[str], secrets: str, cwd: str) -> str:
+    """Звено словами отказа: программа и скрипт, прочие доводы не печатаются."""
+    if not argv:
+        return "перенаправление ввода"
+    script = interpreter_script(argv) if INTERPRETERS.fullmatch(os.path.basename(argv[0])) else None
+    return " ".join(shown(word, secrets, cwd) for word in (argv[0], script) if word)
 
 
 def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str,
@@ -331,14 +362,18 @@ def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str,
     return True
 
 
-def reads(text: str, secrets: str, cwd: str, mechanism: Callable[[str], bool]) -> bool:
+def reads(text: str, secrets: str, cwd: str, mechanism: Callable[[str], bool]) -> str:
+    """Звено, которое читает секрет, — словами для отказа; пусто — такого нет."""
     outer, inner = split_substitutions(text)
-    if any(reads(sub, secrets, cwd, mechanism) for sub in inner):
-        return True
+    for sub in inner:
+        if found := reads(sub, secrets, cwd, mechanism):
+            return f"{found} внутри подстановки"
     words = to_words(outer)
-    if words is None:
-        return mentions_text(text, secrets)     # не разобрали — судим строго, по тексту
-    return any(link_reads(argv, r, secrets, cwd, mechanism) for argv, r in split_links(words))
+    if words is None:       # не разобрали — судим строго, по тексту
+        return "команда целиком: на звенья она не разобрана" if mentions_text(text, secrets) else ""
+    links = [link for link in split_links(words) if any(link)]
+    return next((f"звено {number} ({link_title(argv, secrets, cwd)})" for number, (argv, r) in enumerate(links, 1)
+                 if link_reads(argv, r, secrets, cwd, mechanism)), "")
 
 
 def body_to_interpreter(bare: str, bodies: list[str], secrets: str) -> bool:
@@ -371,9 +406,12 @@ def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str,
     # Звено «скрипт называет секреты и получает путь в них» судит один файл дважды: без
     # запоминания на команду окно раскладки стоит вдвое больше вызовов git.
     mechanism = functools.cache(lambda script: is_mechanism(script, secrets, cwd, package_dir, own_dirs))
-    if secrets and (reads(bare, secrets, cwd, mechanism) or body_to_interpreter(bare, bodies, secrets)):
-        return DENIAL
-    return None
+    if not secrets:
+        return None
+    found = reads(bare, secrets, cwd, mechanism)
+    if not found and body_to_interpreter(bare, bodies, secrets):
+        found = "тело heredoc, отданное интерпретатору"
+    return f"{DENIAL}\nОтменило команду {found}." if found else None
 
 
 def tool_denial(tool: str, tool_input: dict, secrets_dir: str, cwd: str) -> str | None:

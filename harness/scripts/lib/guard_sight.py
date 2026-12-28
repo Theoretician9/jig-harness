@@ -13,6 +13,7 @@ def необратимое_в(cmd: str, место: str | None = "", расск�
     return bool(GIT_PUSH.search(видимое) or DEPLOY_SH.search(видимое) or RMI_PREVIOUS.search(видимое)
                 or ДВЕРЬ_ПО_ИМЕНИ.search(видимое) or _зов_двери(cmd)
                 or защищённая_цель(cmd, _закрыто) or удаление_вне_места(cmd, место, рассказ)
+                or volume_wipe_refusal(cmd, True, место) or history_rewrite_refusal(cmd, True, место)[0] or подъём_продукта_мимо_двери(cmd)
                 or дверь_данных_по_имени(cmd, rm_protected_targets, видимое, _закрыто)
                 or дверь_данных_по_имени(cmd, find_delete_targets, видимое, _закрыто))
 
@@ -96,6 +97,17 @@ def _окружение_на_вид(cmd: str) -> bool:
         for строка in cmd.splitlines())
 
 
+# Каждый кусок до разделителя судится сам: ключ -v чужой команды к down не относится.
+_ТОМА_НА_ВИД = re.compile(r"\bvolume\s.*\b(?:rm|remove|prune)\b|\b(?:down|rm|remove|prune)\b.*\s-(?:-volumes\b|\w*v)")
+_ПОДЪЁМ_НА_ВИД = re.compile(r"\bcompose\b.*\s(?:up|pull)\b")
+
+
+def _docker_at_sight(cmd: str) -> bool:
+    куски = [к for к in re.split(r"[\n;|&]", cmd) if "docker" in к]
+    return any(_ТОМА_НА_ВИД.search(к) for к in куски) or (
+        any(_ПОДЪЁМ_НА_ВИД.search(к) for к in куски) and bool(имена_продукта() or путь_продукта()))
+
+
 def _необратимое_на_вид(cmd: str) -> bool:
     cmd = _без_продолжений(cmd)
     текст = f"{cmd}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}"
@@ -103,6 +115,6 @@ def _необратимое_на_вид(cmd: str) -> bool:
                 or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ_НА_ВИД.search(cmd)
                 or _ОБРЫВ_СМЕНЫ_НА_ВИД.search(cmd) or _сброс_на_вид(cmd)
                 or _согласие_на_вид(cmd) or _секрет_на_вид(cmd)
-                or _окружение_на_вид(cmd)
+                or _окружение_на_вид(cmd) or _docker_at_sight(cmd)
                 or _СТИРАЕТ_НА_ВИД.search(cmd) and _ДАННЫЕ_НА_ВИД.search(текст)
                 or any(корень in текст for корень in _защищённые_корни()))

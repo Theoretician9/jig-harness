@@ -78,6 +78,7 @@
   - "проба-блокады-"
   - "проба-двери-всех-целей-"
   - "проба-целей-двери-"
+  - "проба-томов-"
   - "collector-"
   - "demon-"
   - "proba-consent-ask-signs-"
@@ -151,6 +152,8 @@
   - "panel-mode-probe-"       # scripts/test_panel_mode.py:123
   - "process-mode-probe-"     # scripts/test_process_mode_view.py:55
   - "test-git-store-"         # scripts/test_git_store.py:26
+  - "test-task-history-"      # scripts/test_task_history.py
+  - "backup-age-"             # scripts/test_backup_age.py
   - "typical-sandbox-stand-"  # scripts/test_remote_run_typical.py:216
   - "train-takes-master-gates-"  # scripts/test_train_takes_master_gates.py:305
   - "train-takes-typical-"  # scripts/test_train_takes_typical_copy.py:278

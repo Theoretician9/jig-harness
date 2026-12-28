@@ -22,6 +22,14 @@ def _влезть_в_потолок(текст: str) -> str:
     return "\n".join(строки) + хвост + "\n"
 
 
+def _without_traces(текст: str) -> str:
+    """Текст без следов установки: чистит тот же судья, который отказал бы двери. Не смог —
+    текст как есть: в сеть след не уйдёт, на том же судье откажет дверь."""
+    чистка = subprocess.run([sys.executable, str(КОРЕНЬ / "scripts" / "check-public-clean.py"), "--обезличить",
+                             "--пакет", str(пакет())], input=текст, capture_output=True, text=True, timeout=120)
+    return чистка.stdout if чистка.returncode == 0 else текст
+
+
 def _зов_двери(команда: list, *доводы: str) -> subprocess.CompletedProcess:
     return subprocess.run([*команда, *доводы], capture_output=True, text=True, timeout=120,
                           stdin=subprocess.DEVNULL)
@@ -42,9 +50,8 @@ def _послать_находку(текст: str, коммит: str, архи�
     try:
         архив.mkdir(parents=True, exist_ok=True)   # отказ до первой записи раскладчика оставляет архив без каталога
         (архив / f"полный-текст-{файл.name}").write_text(текст, encoding="utf-8")
-        # Своё имя в путях архивов судья следов установки двери не пускает; копию называет путь записи.
-        имя = конф_модуль.конфиг().get("PROJECT_NAME", "")
-        файл.write_text(_влезть_в_потолок(текст.replace(имя, "<копия>") if имя else текст), encoding="utf-8")
+        # Копию называет путь записи, поэтому своё имя в тексте не нужно и вычищается вместе со следами.
+        файл.write_text(_влезть_в_потолок(_without_traces(текст)), encoding="utf-8")
         готово = _зов_двери(команда, "--находка", str(файл))
         if готово.returncode == 0:
             sha = (готово.stdout.strip().splitlines() or [""])[-1]

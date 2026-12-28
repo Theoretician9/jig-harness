@@ -133,22 +133,28 @@ fi
 
 # Файлы, которые пишет демон, — не работа смены: список путей — данные
 # (DAEMON_OWNED_PATHS в harness.conf, «/» на конце — каталог целиком). Класс судит
-# ОДИН судья — service-only-diff.py --путь (его же спрашивает демон памяти): свой
+# ОДИН судья — service-only-diff.py (его же спрашивает демон памяти): свой
 # разбор ключа здесь разошёлся бы с ним молча. Ключа нет — судья отвечает «не
-# класс», и считается всё.
+# класс», и считается всё. Судья запускается один раз на все файлы: запуск на каждый
+# при сотнях файлов съедал срок хука, и метка конца хода не писалась.
 judge="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/service-only-diff.py"
-dirty=0
+paths=()
 skip_next=0
 while IFS= read -r -d '' entry; do
   [ "$skip_next" = 1 ] && { skip_next=0; continue; }
   [ "${#entry}" -ge 4 ] || continue
   case "${entry:0:1}" in R|C) skip_next=1 ;; esac
   [ "${entry:0:2}" = "??" ] && continue
-  # Места двери загрузчик не экспортирует: судье — паспорт этой двери, а не машины.
-  LOG_DIR="${LOG_DIR:-}" HARNESS_CONF="${HARNESS_CONF:-}" python3 -I "$judge" --путь "${entry:3}" >/dev/null 2>&1 \
-    && continue
-  dirty=$((dirty + 1))
+  paths+=("${entry:3}")
 done < <(git status --porcelain -z 2>/dev/null)
+dirty=0
+if [ "${#paths[@]}" -gt 0 ]; then
+  # Места двери загрузчик не экспортирует: судье — паспорт этой двери, а не машины.
+  # Судья отказал и никого не назвал — он сломан: считается всё.
+  dirty=$(printf '%s\0' "${paths[@]}" \
+    | LOG_DIR="${LOG_DIR:-}" HARNESS_CONF="${HARNESS_CONF:-}" python3 -I "$judge" --пути 2>/dev/null \
+    | tr -cd '\0' | wc -c) || [ "$dirty" -gt 0 ] || dirty=${#paths[@]}
+fi
 [ "${dirty:-0}" -gt 0 ] && msgs+=("изменённых файлов без коммита: $dirty")
 
 # Протухшая передача: вердикт даёт scripts/handover-check.sh — ЕДИНЫЙ источник

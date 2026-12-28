@@ -401,11 +401,9 @@ def case_fast_yields_to_release(tmp: Path) -> None:
 
 # Настоящий суд commit-msg в стенде: копия check-pipeline.py и всего, что он грузит до решения
 # по трейлеру. КОРЕНЬ суда — каталог его файла, поэтому копия лежит в проекте стенда (git -C
-# КОРЕНЬ читает карту стенда), а не ссылкой на боевое дерево.
-JUDGE_FILES = ("check-pipeline.py", "hackathon.py", "spec_approval.py", "pipeline.py",
-               "lib/config.py", "lib/cards.py", "lib/spec_review.py", "lib/harness_modes.py",
-               "lib/neighbor.py", "lib/patterns.py", "lib/door_subjects.py", "lib/owner_word.py",
-               "lib/push_subject.py")
+# КОРЕНЬ читает карту стенда), а не ссылкой на боевое дерево. Библиотека едет целиком: перечень её
+# файлов здесь отставал бы от импортов суда.
+JUDGE_SCRIPTS = ("check-pipeline.py", "hackathon.py", "spec_approval.py", "pipeline.py")
 COMMIT_MSG_HOOK = '#!/usr/bin/env bash\nexec python3 scripts/check-pipeline.py --commit-msg "$1"\n'
 HK_MAP = ("lines:\n- id: l1\n  tasks:\n  - id: hk1\n    status: wip\n"
           "    глубина: { уровень: хакатон }\n  - id: t2\n    status: plan\n")
@@ -417,10 +415,12 @@ BYPASS_LOG = "пайплайн-обходы.jsonl"
 def install_judge(s: mq.Stand) -> None:
     """Копия суда в проекте стенда (игнорируется git) и хук commit-msg, который её зовёт."""
     source = Path(__file__).resolve().parent
-    for rel in JUDGE_FILES:
+    library = [f"lib/{path.name}" for path in sorted((source / "lib").glob("*.py"))]
+    files = [rel for rel in (*JUDGE_SCRIPTS, *library) if not (s.proj / "scripts" / rel).exists()]
+    for rel in files:
         s.write(s.proj, f"scripts/{rel}", (source / rel).read_text(encoding="utf-8"))
     with open(s.proj / ".git/info/exclude", "a", encoding="utf-8") as handle:
-        handle.write("".join(f"/scripts/{rel}\n" for rel in JUDGE_FILES))
+        handle.write("".join(f"/scripts/{rel}\n" for rel in files))
     hook = s.proj / ".git/hooks/commit-msg"
     hook.write_text(COMMIT_MSG_HOOK, encoding="utf-8")
     hook.chmod(0o755)

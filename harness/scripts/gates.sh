@@ -714,6 +714,7 @@ done
 проверка "дубли в карте"  python3 scripts/test_weed_duplicates.py
 проверка "донос тревог sentinel" python3 scripts/test_sentinel_drain.py
 проверка "sentinel: журналы root" python3 scripts/test_sentinel_root_logs.py
+проверка "sentinel: возраст копии" python3 scripts/test_backup_age.py
 проверка "сторож меток: стенд" python3 scripts/test_heartbeat_watch_alerts.py
 проверка "сторож меток: только падения" python3 scripts/test_heartbeat_watch_failures.py
 проверка "писатель карты lib" python3 scripts/test_cards_lib.py
@@ -1310,6 +1311,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "обновление: новые ключи образца" python3 scripts/test_update_config_keys.py
     проверка "выключатель модуля" python3 scripts/test_module_switch.py
     проверка "хранилище ответов git" python3 scripts/test_git_store.py
+    проверка "история задачи" python3 scripts/test_task_history.py
     проверка "режим в вести обновления" python3 scripts/test_update_mode_line.py
     проверка "обновление: обрыв постановки" python3 scripts/test_update_interrupted.py
     проверка "обновление: повтор красного" python3 scripts/test_update_retry_red.py

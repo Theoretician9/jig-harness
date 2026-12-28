@@ -43,6 +43,7 @@ import spec_approval                                      # noqa: E402
 import hackathon                                          # noqa: E402
 import cards                                              # noqa: E402
 import spec_review                                        # noqa: E402
+import task_history                                       # noqa: E402
 
 
 def _дерево_коммита() -> Path:
@@ -321,19 +322,10 @@ def начало_по_коммитам(id_задачи: str, корень=None):
     отдавала пусто, и задача молча уезжала в «новые долги» с обвинением
     «работа, прошедшая мимо ворот». Ложное красное с ложным поводом.
     """
-    if not id_задачи:
-        return ""
-    try:
-        вывод = subprocess.run(
-            ["git", "-C", str(корень or КОРЕНЬ), "log", "--format=%cs",
-             f"--grep=^Dev-Map: {id_задачи}$", "--extended-regexp"],
-            capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if вывод.returncode != 0:
+    commits = task_history.commits(корень or КОРЕНЬ, id_задачи)
+    if commits is None:
         return None          # git не ответил — «не прочитали» это не «нет даты»
-    строки = вывод.stdout.split()
-    return строки[-1] if строки else ""
+    return commits[-1].committed if commits else ""
 
 
 # Где живёт артефакт каждого шага. Вопрос владельца 11.09: «По поводу договора
@@ -2201,7 +2193,7 @@ def память_прогона():
     коммиты задач, счёт строк и таблица мутаций от задачи не зависят — один раз на прогон."""
     with (_sibling("check_security", "check-security.py").run_cache_scope(),
           _sibling("acceptance", "acceptance.py").table_cache_scope(),
-          _модуль_цены().run_cache_scope()):
+          _модуль_цены().run_cache_scope(), task_history.run_cache_scope()):
         yield
 
 

@@ -115,6 +115,7 @@
   - harness/scripts/lib/guard_session.py
   - harness/scripts/lib/guard_sight.py
   - harness/scripts/lib/guard_syntax.py
+  - harness/scripts/lib/guard_volumes.py
   - harness/scripts/update.py
   - harness/scripts/release-page.py
   - .github/workflows/release-page.yaml

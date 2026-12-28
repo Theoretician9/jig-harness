@@ -236,7 +236,7 @@ build_stand() {  # $1 = каталог, $2 = файл сторожа, $3 = им�
     printf '%s\n' "$mode" > "$s/mode"
     cp "$src" "$s/tree/harness/demons/$name.sh"
     cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$HERE/lib/channel_send.sh" "$HERE/lib/events.sh" "$HERE/lib/events.py" "$HERE/lib/patterns.py" \
-       "$HERE/lib/repeat_alarm.sh" "$s/tree/scripts/lib/"
+       "$HERE/lib/repeat_alarm.sh" "$HERE/lib/backup_age.py" "$HERE/lib/copy_seal.py" "$s/tree/scripts/lib/"
 
     cat > "$s/tree/scripts/tg_send.sh" <<'DOOR'
 #!/usr/bin/env bash

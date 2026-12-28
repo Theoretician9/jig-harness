@@ -49,6 +49,19 @@ def load(env: dict):
     return module
 
 
+def foreign_copy_name_stays(check, tmp: Path, install: Path, conf: Path) -> None:
+    # 8. Имя чужой копии остаётся: дверь его допускает, а без него отчёт не поймут.
+    net = tmp / "net" / "серверы"
+    net.mkdir(parents=True)
+    (net / "NeighbourCopy.md").write_text("# соседняя копия\n", encoding="utf-8")
+    own_conf = tmp / "net.conf"
+    own_conf.write_text(conf.read_text(encoding="utf-8") + f'EVOLUTION_DIR="{net.parent}"\n', encoding="utf-8")
+    done = subprocess.run([sys.executable, str(HERE / "check-public-clean.py"), "--обезличить", "--паспорт",
+                           str(install), "--конфиг", str(own_conf)], input=f"NeighbourCopy и {ev.COPY_NAME}\n",
+                          capture_output=True, text=True, timeout=120)
+    check("8 имя чужой копии цело, своё вычищено", "NeighbourCopy и <PROJECT_NAME>\n", done.stdout or done.stderr)
+
+
 def main() -> int:
     check = ev.check
     with tempfile.TemporaryDirectory(prefix="update-finding-door-") as tmp:
@@ -152,6 +165,35 @@ def main() -> int:
         full = [p for p in archive.glob("полный-текст-*-layout-commit-*") if ev.COPY_NAME in p.read_text(encoding="utf-8")]
         check("6 находка укладки с именем копии в пути ушла, полный текст в архиве цел", ("", 1, 1),
               (word, len(new), len(full)))
+
+        # 7. Каждый след, который ищет судья двери, вычищен, а не только имя копии. Список следов
+        # спрошен у самого судьи: свой перечень здесь отстал бы от него молча.
+        install = st.root / "install.conf"
+        install.write_text(install.read_text(encoding="utf-8")
+                           + 'TG_CHAT_ID="7700112233"\nPRODUCT_DIR="/srv/stand-shop"\nPRODUCT_ALIASES="standshopalias"\n',
+                           encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("clean_judge", HERE / "check-public-clean.py")
+        judge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(judge)
+        passport = {**judge.из_файла(str(install)), **judge.из_файла(str(conf))}
+        traces = [value for value, name in judge.образцы(passport, st.package, st.project)
+                  if not name.startswith(judge.ОБРАЗЕЦ_КОПИИ)]
+        cards = sorted(judge.карточки_проекта(st.package, st.package, st.project))
+        traces += cards
+        before = set(sent_files(st))
+        word = module._report_install({"поставлено": True, "коммит": SHA, "root-часть": [f"нет {t}/x" for t in traces]},
+                                      "1" * 40, [f"след {t if t in cards else t.upper()} в .tasks/{t}/" for t in traces], 10)
+        new = [n for n in sent_files(st) if n not in before]
+        body = subprocess.run(["git", "-C", str(st.remote), "show", f"main:находки/{ev.COPY_NAME}/{new[0]}"],
+                              env=ev.GIT_ENV, capture_output=True, text=True).stdout if new else ""
+        block = re.search(r"```yaml\n(.*?)```", body, re.S)
+        data = yaml.safe_load(block[1]) if block else {}
+        check("7 отчёт со всеми следами установки ушёл", ("", 1, True), (word, len(new), len(traces) - len(cards) >= 5 and bool(cards)))
+        check("7 ни одного следа в отправленном", [], [t for t in traces if t.lower() in body.lower()])
+        check("7 машинный блок после чистки читается", ("встало" if not traces else "частично", len(traces)),
+              (data.get("итог"), len(data.get("root-часть") or [])))
+
+        foreign_copy_name_stays(check, Path(tmp), install, conf)
 
         # 2. Отказ двери (код 2: в клоне крючок) — в слове текст отказа двери, а не «нет отправителя».
         hooks = st.clone / ".git" / "hooks"

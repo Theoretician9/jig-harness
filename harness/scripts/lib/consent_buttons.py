@@ -125,10 +125,27 @@ def in_secrets(target: Path, secrets_dir: str) -> bool:
     return bool(secrets_dir) and target.is_relative_to(os.path.realpath(secrets_dir))
 
 
+def named_subject_text(subject: str) -> str:
+    """Вопрос о предмете, который не файл: том docker или перезапись ветки; для пути — пусто."""
+    if subject.startswith(push_subject.FORCE_PREFIX):
+        push = push_subject.parse_subject(subject.removeprefix(push_subject.FORCE_PREFIX))
+        return (f"Сессия просит ПЕРЕЗАПИСАТЬ ветку {push['ref'].removeprefix('refs/heads/')} в {push['address']}: "
+                f"вершина {push['base'][:8]} сменится на {push['head'][:8]}. Коммиты, которых в новой нет, пропадут.")
+    volumes = door_subjects.VOLUME_SUBJECT.fullmatch(subject)
+    if not volumes:
+        return ""
+    what = f"все тома проекта {volumes['project']}" if volumes["project"] else "названные тома или безымянные тома названных контейнеров"
+    return (f"Сессия просит стереть данные docker на машине {volumes['host']}: {what}. Копия не снимается.\n"
+            f"Команда: {volumes['command']}")
+
+
 def delete_text(request: dict, secrets_dir: str, ttl: int) -> str:
     """Для секрета — каталог, размер и дата, без имени файла: имя может быть ключом доступа."""
     target = Path(str(request["цель"]))
     why = str(request.get("почему") or "")[:WHY_LIMIT]
+    named = named_subject_text(str(request["цель"]))
+    if named:
+        return f"{named}\nПочему: {why}\nКнопка действует {ttl_phrase(ttl)}."
     if in_secrets(target, secrets_dir):
         try:
             info = target.stat()

@@ -75,6 +75,7 @@ import events                                           # noqa: E402
 import cards as разбор_карточки                     # noqa: E402
 import layout_manifest                                  # noqa: E402
 import patterns as формы                            # noqa: E402
+import task_history                                     # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 КАРТА = КОРЕНЬ / "dev-map.yaml"
@@ -472,6 +473,13 @@ def _git_lines(корень: Path, *args: str) -> list[str] | None:
     return answer
 
 
+def _task_commits(корень: Path, ид: str, path: str | None = None) -> list | None:
+    """Коммиты задачи (по файлу); None — git молчит. Запись ответов в файл и чтение из него
+    идут запросом одной задачи: общего прохода истории в файле нет."""
+    shared = _recorded is None and _answers_from_file() is None
+    return task_history.commits(корень, ид, path, read=_git_lines, shared=shared)
+
+
 # Кэш живёт только внутри table_cache_scope (одна сборка доски); вне её — None,
 # и таблица читается заново на каждый вызов. Ключ-строка — таблица корня,
 # ключ-тройка — ответ `_once`.
@@ -715,12 +723,11 @@ def долг_мутаций_задачи(задача: dict, корень: Path)
 
 def файлы_задачи(ид: str, корень: Path) -> list[str] | None:
     """Существующие файлы из коммитов задачи; None — git молчит."""
-    имена = _git_lines(корень, "log", "--format=", "--name-only",
-                       f"--grep=^Dev-Map: {ид}$", "--extended-regexp")
-    if имена is None:
+    commits = _task_commits(корень, ид)
+    if commits is None:
         return None
     laid = _laid_blobs(корень)
-    return [и for и in dict.fromkeys(с for с in имена if с.strip())
+    return [и for и in dict.fromkeys(name for commit in commits for name in commit.files)
             if (корень / и).is_file() and laid.get(и) != layout_manifest.git_blob(str(корень / и))]
 
 
@@ -738,10 +745,10 @@ def task_changed_lines(ид: str, корень: Path, файл: str) -> str | No
     """Номера строк файла (как в рабочем дереве), изменённых задачей, через запятую.
     None — сужать нельзя: файл задача не правила, база не найдена или строк нет.
     Git смолчал — HistoryUnread: «строк нет» сняло бы с задачи механизм, и она стала бы чистой."""
-    commits = _git_lines(корень, "log", "--reverse", "--format=%H", f"--grep=^Dev-Map: {ид}$",
-                         "--extended-regexp", "--", файл)
-    if commits is None:
+    found = _task_commits(корень, ид, файл)
+    if found is None:
         raise HistoryUnread(f"коммиты задачи {ид} по {файл}")
+    commits = [commit.sha for commit in reversed(found)]
     if not commits:
         return None
     diff_lines = _git_lines(корень, "diff", "-U0", f"{commits[0]}^", "--", файл)
