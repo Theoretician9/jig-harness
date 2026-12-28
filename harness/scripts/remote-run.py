@@ -82,6 +82,7 @@ import config  # noqa: E402
 import events  # noqa: E402
 import git_redirect  # noqa: E402
 import layout_lock  # noqa: E402
+import outgoing_secrets  # noqa: E402
 
 SRC = "scripts/remote-run.py"
 UNAVAILABLE = 10
@@ -362,6 +363,7 @@ class Request(NamedTuple):
     package: str = ""     # sha пакета: вид после слияния (очередь), свой срез (поезд); "" — HEAD
     place: Place = Place()
     place_mark: Path | None = None
+    attached: tuple[Path, ...] = ()  # файлы вне дерева: в снимок ложатся в корень под своим именем
 
 
 def number(values: dict, key: str, default: int) -> int:
@@ -384,7 +386,7 @@ def git_out(repo: Path, *args: str, env: dict | None = None) -> str:
     return done.stdout.strip()
 
 
-def take_snapshot(tree: Path) -> str:
+def take_snapshot(tree: Path, attached: tuple[Path, ...] = ()) -> str:
     """Коммит снимка ОТСЛЕЖИВАЕМЫХ файлов дерева, ни на какой ветке; новый файл после git add — тоже.
 
     Копия индекса дерева: общий индекс и stash общего дерева помощников не трогаются, а неотслеживаемое
@@ -393,6 +395,9 @@ def take_snapshot(tree: Path) -> str:
         env = clean_git_env(GIT_INDEX_FILE=f"{tmp}/index", **SNAPSHOT_IDENTITY)
         shutil.copy2(tree / git_out(tree, "rev-parse", "--git-path", "index"), f"{tmp}/index")
         git_out(tree, "add", "-u", env=env)
+        for path in attached:
+            blob = git_out(tree, "hash-object", "-w", "--no-filters", str(path), env=env)
+            git_out(tree, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path.name}", env=env)
         written = git_out(tree, "write-tree", env=env)
         return git_out(tree, "commit-tree", written, "-p", "HEAD", "-m", "снимок дерева для runner", env=env)
 
@@ -891,14 +896,29 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     return job, answer
 
 
+def refuse_secrets(req: Request) -> None:
+    """Мимо снимка едут слова ступеней и среда, а путь каталога секретов в приложенном файле снимок не судит."""
+    root, values = passport()
+    folder = values.get("SECRETS_DIR") or config._места(root, values.get("STATE_DIR", ""))["SECRETS_DIR"]
+    words = [str(word) for step in req.stages for word in step.get("команда") or []]
+    words += [f"{name}={value}" for name, value in task_environment().items()]
+    found = outgoing_secrets.finding(words, folder)
+    if found:
+        raise Unavailable(f"в команде или среде {found}")
+    for path in req.attached:
+        if outgoing_secrets.finding([path.read_text(encoding="utf-8")], folder):
+            raise Unavailable("снимок с секретом")
+
+
 def send_versions(d: Door, req: Request, run_id: str, package_sha: str, late_stages, extras) -> tuple:
     """Готовность входа, снимок и версии на runner. Возврат — задание (None — отправлять нечего) и ответ входа."""
     tree = req.tree or d.project
+    refuse_secrets(req)
     master = master_entry(d.project)
     answer = ready(d, master)
     subject = req.subject
     if not subject:
-        subject = take_snapshot(tree)
+        subject = take_snapshot(tree, req.attached)
         if not check_secrets("--range", f"HEAD..{subject}", str(tree), cwd=tree):
             raise Unavailable("снимок с секретом")
     refuse_redirects(tree)
@@ -913,6 +933,7 @@ def send_versions(d: Door, req: Request, run_id: str, package_sha: str, late_sta
         req = req._replace(stages=late_stages())
         if not req.stages:
             return None, answer
+        refuse_secrets(req)
     return build_job(d, req, run_id, subject, package_sha, master), answer
 
 
@@ -1045,6 +1066,7 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
         parser.add_argument("--знак-места", type=Path)
         parser.add_argument("--билет", default="0-0")
         parser.add_argument("--вне-очереди")
+        parser.add_argument("--вложить", type=Path, action="append", default=[])
     args = vars(parser.parse_args(argv))
     shadow = bool(args.get("тень"))
     if not shadow and not (args["итог_в"] and args["ступени"]):
@@ -1062,7 +1084,7 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
               for step in stages]
     return Request(kind, tree, head, "", head, stages, out_dir,
                    place=Place(args["ждать_места"], came, pid, args["вне_очереди"] or ""),
-                   place_mark=args["знак_места"]), shadow
+                   place_mark=args["знак_места"], attached=tuple(args["вложить"])), shadow
 
 
 def cmd_run(kind: str, argv: list[str]) -> int:

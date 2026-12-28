@@ -13,6 +13,7 @@ import os
 import pwd
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,8 @@ plan = json.loads((stand / "plan").read_text())
 done = sum("команда" in json.loads(l) for l in open(stand / "calls")) if (stand / "calls").exists() else 0
 step = plan[min(done, len(plan) - 1)]
 stage = json.loads(args["--ступени"])[0]
-note(команда=stage["команда"], потолок=stage["потолок_с"], ждать=args["--ждать-места"],
+attached = [Path(args["--вложить"])] if "--вложить" in args else []
+note(вложено={path.name: path.read_text() for path in attached}, переменная=os.environ.get("THING_UNDER_TEST"), команда=stage["команда"], потолок=stage["потолок_с"], ждать=args["--ждать-места"],
      билет=args.get("--билет", ""), вне=args.get("--вне-очереди", ""))
 # Как настоящий: отказ оставляет билет назвавшегося в очереди клиента, взятое место его снимает.
 line = stand / "state/runner/очередь"; line.mkdir(parents=True, exist_ok=True)
@@ -81,14 +83,14 @@ class Stand:
         shutil.copytree(SCRIPTS / "lib", self.tree / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(DOOR, self.tree / "scripts/lib/remote_probe.py")
         shutil.copy2(SLOT, self.tree / "scripts/heavy-slot.sh")
-        for name in ("scripts/gates.sh", "scripts/select-checks.py", "harness/config/runner.yaml",
+        for name in ("scripts/gates.sh", "scripts/select-checks.py", "scripts/check-secrets.sh", "harness/config/runner.yaml",
                      "harness/config/gates-live.yaml"):
             shutil.copy2(SCRIPTS.parent / name, self.tree / name)
         rules = self.tree / "harness/config/runner.yaml"
         text = rules.read_text(encoding="utf-8").replace("  сессии: [", f"  сессии: [{', '.join(STAND_ENV)}, ")
         rules.write_text(text.replace("\nздесь:\n", "\nздесь:\n  - scripts/test_named.sh\n"), encoding="utf-8")
         for name, text in {"scripts/remote-run.py": CLIENT, "scripts/test_fresh.py": FRESH, "scripts/build-thing.py": "",
-                           "scripts/check-own-thing.py": "", "scripts/test_named.sh": "", "scripts/lib/doors.sh": "echo ${THING_UNDER_TEST:-}\n",
+                           "scripts/check-own-thing.py": "", "scripts/test_named.sh": "", "scripts/lib/doors.sh": "echo ${THING_UNDER_TEST:-} ${THING_KEY:-} ${HARNESS_HOME:-}\n",
                            "scripts/check-secrets-perms.py": "", "sub/test_inner.py": ""}.items():
             (self.tree / name).write_text(text, encoding="utf-8")
         self.env = {"PATH": os.environ["PATH"], "HOME": pwd.getpwuid(os.getuid()).pw_dir, "LC_ALL": "C.UTF-8"}
@@ -133,6 +135,11 @@ class Stand:
         out, _ = proc.communicate(timeout=HANG_SEC)
         return proc.returncode, out
 
+    def verdict(self, *command: str, cwd: str = ".", stdin=subprocess.DEVNULL, **env: str) -> str:
+        done = subprocess.run([sys.executable, "-I", str(self.tree / "scripts/lib/remote_probe.py"), "можно", "--", *command],
+                              cwd=self.tree / cwd, env={**self.env, **env}, stdin=stdin, capture_output=True, text=True)
+        return "едет" if done.returncode == 0 else done.stdout.strip() or done.stderr[-300:]
+
     def lines(self, name: str) -> list[str]:
         path = self.root / name
         return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
@@ -169,11 +176,7 @@ PROBE = ("python3", "scripts/test_fresh.py")
 
 
 def judge_cases(check, st: Stand) -> None:
-    def verdict(*command: str, cwd: str = ".", stdin=subprocess.DEVNULL, **env: str) -> str:
-        done = subprocess.run([sys.executable, "-I", str(st.tree / "scripts/lib/remote_probe.py"), "можно", "--", *command],
-                              cwd=st.tree / cwd, env={**st.env, **env}, stdin=stdin, capture_output=True, text=True)
-        return "едет" if done.returncode == 0 else done.stdout.strip() or done.stderr[-300:]
-
+    verdict = st.verdict
     tree = str(st.tree)
     git_programs = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
     for name, command in {
@@ -190,8 +193,6 @@ def judge_cases(check, st: Stand) -> None:
             ("проба вне ворот, названная путём", "scripts/test_named.sh", ("bash", "scripts/test_named.sh")),
             ("ворота целиком", "целиком", ("bash", "scripts/gates.sh")),
             ("сборщик", "не проба", ("python3", "scripts/build-thing.py")),
-            ("bash -c", "строкой", ("bash", "-c", "python3 scripts/test_fresh.py")),
-            ("сценарий вне дерева", "вне дерева", ("bash", "/tmp/run.sh")),
             ("довод вне дерева", "путь вне дерева", (*PROBE, "--журнал=/var/log/harness/x")),
             ("сосед дерева с тем же началом имени", "путь вне дерева", (*PROBE, f"{tree}-2/x")),
             ("файл не в git", "git add", ("python3", "scripts/test_untracked.py")),
@@ -216,9 +217,6 @@ def judge_cases(check, st: Stand) -> None:
           verdict(*PROBE, ZZ_NOBODY_READS="1", HARNESS_THING="1"))
     check("(здесь) check-* вне ворот", "не из ворот", "не из ворот" if "не из ворот" in (
         got := verdict("python3", "scripts/check-own-thing.py")) else got)
-    with open(st.tree / "scripts/gates.sh", encoding="utf-8") as text:
-        said = verdict(*PROBE, stdin=text)
-    check("(здесь) файл на входе", "на входе", "на входе" if "на входе" in said else said)
     spec = importlib.util.spec_from_file_location("remote_probe", st.tree / "scripts/lib/remote_probe.py")
     judge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(judge)
@@ -235,6 +233,111 @@ def judge_cases(check, st: Stand) -> None:
           "scripts/test_pre_commit_snapshot.sh" in here)
 
 
+def input_cases(check, st: Stand) -> None:
+    verdict = st.verdict
+    line = ("bash", "-c", "python3 scripts/test_fresh.py")
+    ours, theirs = socket.socketpair()
+    reader, writer = os.pipe()
+    with ours, theirs, open(st.tree / "scripts/gates.sh", encoding="utf-8") as full, open(os.devnull) as empty:
+        check("(вход) пробе он не нужен: файл и труба её не держат", ["едет", "едет"],
+              [verdict(*PROBE, stdin=full), verdict(*PROBE, stdin=reader)])
+        check("(вход) строка с пустым сокетом сессии и с /dev/null едет", ["едет", "едет"],
+              [verdict(*line, stdin=theirs), verdict(*line, stdin=empty)])
+        ours.send(b"x")
+        for name, source in (("файл", full), ("труба", reader), ("сокет с данными", theirs)):
+            said = verdict(*line, stdin=source)
+            check(f"(вход) строка, которой есть что прочесть, остаётся: {name}", "на входе", "на входе" if "на входе" in said else said)
+    os.close(reader)
+    os.close(writer)
+
+
+def text_cases(check, st: Stand) -> None:
+    verdict = st.verdict
+    tree, probe = str(st.tree), "python3 scripts/test_fresh.py"
+    outer = st.root / "outer"
+    outer.mkdir()
+
+    def script(text: str, name: str) -> tuple[str, str]:
+        (outer / name).write_text(text, encoding="utf-8")
+        return "python3" if name.endswith(".py") else "bash", str(outer / name)
+
+    for name, command in {
+            "строка": ("bash", "-c", f"{probe}; echo КОД $?"),
+            "строка с путём своего дерева": ("bash", "-c", f"cd {tree} && {probe} 2>&1 | tail -3 > /dev/null"),
+            "сценарий вне дерева": script(f"# журнал был в /tmp/x\nfor i in 1 2; do {probe} $i; done\n", "a.sh"),
+            "ключи, env, timeout и /dev/null": ("bash", "-c", f"set -u\nA=1 timeout 60 env B=2 python3 -B scripts/test_fresh.py >/dev/null 2>&1 || true"),
+            "самотест": ("bash", "-c", "bash scripts/heavy-slot.sh --selftest | grep -E 'a|b'")}.items():
+        check(f"(текст едет) {name}", "едет", verdict(*command))
+    for name, word, command in (
+            ("путь этой машины", "/tmp/мутант.py", ("bash", "-c", f"HARNESS_X=/tmp/мутант.py {probe}")),
+            ("журнал на этой машине", "пишет файл", script(f"{probe} >/tmp/x.log\n", "b.sh")),
+            ("путь после ключа без пробела", "/tmp/x", ("bash", "-c", f"{probe}; grep -f/tmp/x y")),
+            ("дом", "$HOME", ("bash", "-c", f"{probe} $HOME/x")),
+            ("чужое дерево", f"{tree}-2/x", ("bash", "-c", f"{probe} {tree}-2/x")),
+            ("файл дерева не в git", "git add", ("bash", "-c", f"HARNESS_X={tree}/scripts/test_untracked.py {probe}")),
+            ("файл на выходе", "пишет файл", ("bash", "-c", f"{probe} > итог.txt")),
+            ("файл на выходе через переменную", "пишет файл", ("bash", "-c", f"L=итог.txt; {probe} > $L")),
+            ("подстановка команды", "не разобран", ("bash", "-c", f"{probe} $(touch x)")),
+            ("команда в фоне", "не разобран", ("bash", "-c", f"{probe} & {probe}")),
+            ("heredoc", "не разобран", ("bash", "-c", f"{probe} <<X\nX")),
+            ("проверка из «здесь»", "судит эту машину", ("bash", "-c", f"{probe}; python3 scripts/check-secrets-perms.py --selftest")),
+            ("ни одной пробы", "ни одной пробы", ("bash", "-c", "echo 1")),
+            ("довод вне дерева", "путь", (*script(f"{probe} $1\n", "c.sh"), str(outer))),
+            ("код python", "не для оболочки", script("import subprocess\n", "b.py")),
+            ("код пробы со входа", "ключ python3", ("bash", "-c", "echo x | python3 - scripts/test_fresh.py")),
+            ("код в ключе env", "ключ env", ("env", "-S", "rm x", *PROBE))):
+        said = verdict(*command)
+        check(f"(текст здесь) {name}", word, word if word in said else said)
+    refused = "не из перечня"
+    for command in ("sed -i s/a/b/ harness/config/runner.yaml && PROBE", "PROBE && cp README.md scripts/y.py", "PROBE && rm README.md",
+                    "PROBE && touch flag", "PROBE; kill 12345", "PROBE && npm run build", "PROBE; git diff", "docker ps; PROBE",
+                    "A=1 scripts/deploy.sh; PROBE", "for i in 1; do scripts/deploy.sh; PROBE; done", "exec scripts/deploy.sh; PROBE",
+                    "PROBE; python3 scripts/build-thing.py", 'PROBE; bash "$x"', "PROBE; $x", "PROBE; timeout 5 rm x", "PROBE; env A=1 rm x",
+                    "PROBE; cd sub", "bash scripts/gates.sh; PROBE", "echo 'a\n# '; rm x; PROBE"):
+        said = verdict("bash", "-c", command.replace("PROBE", probe))
+        check(f"(текст здесь) программа не из перечня: {command!r}", refused, refused if refused in said else said)
+    said = verdict("bash", "-c", f"{probe} $ZZ_ONLY_TEXT", ZZ_ONLY_TEXT="1")
+    check("(текст здесь) переменная, которую читает только он", "ZZ_ONLY_TEXT", "ZZ_ONLY_TEXT" if "ZZ_ONLY_TEXT" in said else said)
+
+
+def secret_cases(check, st: Stand) -> None:
+    token = "api" + "_key=" + "Zx81qLm" + "42pR9"
+    folder, probe = "/home/user/" + "secrets/x", " ".join(PROBE)
+    alike, place = "похожий на секрет", "путь каталога секретов"
+    for name, word, command, env in (
+            ("токен в доводе пробы", alike, (*PROBE, token), {}),
+            ("токен в доводе строки", alike, ("bash", "-c", f"{probe} $1", "_", token), {}),
+            ("токен в env", alike, ("env", token, *PROBE), {}),
+            ("токен в тексте", alike, ("bash", "-c", f"{token}; {probe}"), {}),
+            ("токен в комментарии", alike, ("bash", "-c", f"# {token}\n{probe}"), {}),
+            ("токен в среде", "в среде секрет", PROBE, {"HARNESS_ZZ": f"{st.tree}/scripts:{token}"}),
+            ("каталог секретов внутри довода", place, (*PROBE, f"файл {folder}"), {}),
+            ("каталог секретов после ключа", place, (*PROBE, f"-C{folder}"), {}),
+            ("каталог секретов в комментарии", place, ("bash", "-c", f"# {folder}\n{probe}"), {}),
+            ("каталог секретов из паспорта", place, (*PROBE, f"x{st.root}/state/secrets/y"), {}),
+            ("каталог секретов через ..", place, ("bash", "-c", f"{probe} ../../..{folder}"), {})):
+        said = st.verdict(*command, **env)
+        check(f"(секрет) {name}: здесь, значение не названо", (word, False), (word if word in said else said, "Zx81" in said or folder in said))
+    for name, word in (("путь внутри слова", "файл /home/user/x"), ("путь после ключа", "-C/home/user/x"), ("выход из дерева", "../../x")):
+        said = st.verdict(*PROBE, word)
+        check(f"(довод) {name}", "путь", "путь" if "путь" in said else said)
+
+
+def variable_cases(check, st: Stand) -> None:
+    verdict = st.verdict
+    tree = str(st.tree)
+    for name, env, word in (
+            ("путь дерева в своей переменной", {"HARNESS_THING": f"{tree}/scripts/test_fresh.py"}, "едет"),
+            ("два пути дерева через двоеточие", {"HARNESS_THING": f"{tree}/scripts:{tree}/sub"}, "едет"),
+            ("путь дерева в переменной кода", {"THING_UNDER_TEST": tree}, "едет"),
+            ("файл дерева не в git", {"THING_UNDER_TEST": f"{tree}/scripts/test_untracked.py"}, "git add"),
+            ("путь дерева с довеском — не чистый путь", {"THING_UNDER_TEST": f"{tree}/x токен"}, "THING_UNDER_TEST"),
+            ("вычеркнутое паспортом", {"THING_KEY": tree}, "THING_KEY"),
+            ("запрещённая", {"HARNESS_HOME": tree}, "HARNESS_HOME")):
+        said = verdict(*PROBE, **env)
+        check(f"(переменная) {name}", word, word if word in said else said)
+
+
 def run_cases(check, st: Stand) -> None:
     st.plan({"код": 0, "код_пробы": 7})
     check("(итог) код и вывод пробы — вызывающему", (7, "вывод оттуда\n"), st.run(*PROBE))
@@ -245,6 +348,14 @@ def run_cases(check, st: Stand) -> None:
     check("(путь) путь дерева заменён путём коробки, ждать места клиент не станет",
           [(["python3", "/w/project/scripts/test_fresh.py"], "0", 7200)],
           [(row["команда"], row["ждать"], row["потолок"]) for row in st.calls()])
+    st.plan({"код": 0})
+    st.env["THING_UNDER_TEST"] = f"{st.tree}/scripts"
+    st.run("bash", "-c", f"cd {st.tree} && python3 scripts/test_fresh.py $1", "имя", "довод")
+    del st.env["THING_UNDER_TEST"]
+    check("(строка) едет файлом снимка: путь дерева переписан, доводы на месте, переменная — в команде и не у клиента",
+          [(["env", "THING_UNDER_TEST=/w/project/scripts", "bash", "/w/project/.heavy-slot-command.sh", "довод"],
+            {".heavy-slot-command.sh": "cd /w/project && python3 scripts/test_fresh.py $1"}, None)],
+          [(row["команда"], row["вложено"], row["переменная"]) for row in st.calls()])
     st.plan({"код": 11, "код_пробы": 1})
     check("(предел) потолок — 124 с выводом, здесь не перегоняется", ((124, "вывод оттуда\n"), []),
           (st.run(*PROBE), st.lines("here")))
@@ -339,7 +450,8 @@ def closed_cases(check, st: Stand) -> None:
 def main() -> int:
     cases = Cases()
     wanted = sys.argv[1:]
-    for group, kinds in ((judge_cases, "пробы"), (run_cases, "ворота пробы"), (queue_cases, "пробы"), (first_cases, "пробы"),
+    for group, kinds in ((judge_cases, "пробы"), (input_cases, "пробы"), (text_cases, "пробы"), (variable_cases, "пробы"),
+                         (secret_cases, "пробы"), (run_cases, "ворота пробы"), (queue_cases, "пробы"), (first_cases, "пробы"),
                          (signal_cases, "пробы"), (closed_cases, "ворота")):
         if wanted and group.__name__ not in wanted:
             continue

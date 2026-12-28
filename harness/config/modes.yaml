@@ -25,6 +25,7 @@
   - evolution-net-reader
   - evolution-collector
   - heartbeat-watch
+  - heartbeat-failures
   - process-dispatcher
   - heavy-queue
   - disk-cleanup

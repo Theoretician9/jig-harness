@@ -15,10 +15,18 @@ gates-live.yaml «живое»; какой файл за именем, гово�
 «здесь» путём файла. check-* вне ворот никем не
 разобрана и остаётся. Остаётся и проба с переменной, которую код читает, а клиент не везёт: там она
 судила бы не то, что велел вызывающий, и вернула бы ложный зелёный.
+
+Команда строкой (bash -c) и сценарий оболочки вне дерева едут файлом в снимке, если каждая программа в них —
+проба дерева или одна из TEXT_PROGRAMS: прочая меняла бы коробку вместо этой машины и вернула бы успех.
+Не разобранный текст и код python остаются. Доводы, среду и текст судит на секреты outgoing_secrets.py.
+Путь внутри дерева — в доводе, тексте или переменной — переписывается на путь коробки.
+Вход пробе не нужен никогда; строка и чужой сценарий остаются, если им есть что прочесть.
 """
 from __future__ import annotations
 
+import array
 import ctypes
+import fcntl
 import fnmatch
 import functools
 import importlib.util
@@ -32,9 +40,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import termios
 from pathlib import Path
+from typing import NamedTuple
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS / "lib"))
+import config  # noqa: E402
+import outgoing_secrets  # noqa: E402
 
 PROBE_NAME = re.compile(r"(test_|check-).+\.(py|sh)$")
 PROBE_FLAG = re.compile(r"--(selftest|проверить)")
@@ -47,11 +60,39 @@ CLIENT_LIMIT = 11  # LIMIT в remote-run.py: потолок вышел, выво
 OWN_PROGRAMS = ("/usr/", "/bin", "/sbin", "/snap/")  # и дом: там программы самой сессии
 # Меняют программы пробы, не называясь в её коде: поиск имени по дереву их не найдёт.
 UNNAMED = ("BASH_ENV", "LD_PRELOAD", "LD_AUDIT", "GIT_EXEC_PATH", "PYTHONHOME")
+ATTACHED = ".heavy-slot-command"  # имя строки или чужого сценария в снимке, без расширения
+INLINE_FLAG = re.compile(r"-[a-z]*c$")
+WORD = r"[^\s\"'`;|&<>(){}\[\],]"
+# Слэш после буквы, скобки или точки — часть относительного пути или выражения sed; -C/tmp — путь.
+MACHINE_PATH = re.compile(rf"(?:(?<=\s-\w)|(?<![\w.)}}\]/*?\\~-]))/[\w.@+-]{WORD}*")
+SYSTEM_PATHS = ("/usr/", "/bin/", "/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd/")
+HOME_PATH = re.compile(r"(?<![\w/])~/|\$\{?HOME\b|expanduser|Path\.home|environ\W+HOME\b")
+PARENT_PATH = re.compile(r"(?:^|[\s=:/\"'])\.\.(?:/|$)")
+# Ключи запускающих, которые не несут своего кода: env -S, python3 -c, bash -s исполнили бы не файл пробы.
+SAFE_FLAGS = {"python3": re.compile(r"-[BuIEsSOWX]+$"), "bash": re.compile(r"-[euxl]+$"), "sh": re.compile(r"-[eux]+$"),
+              "env": re.compile(r"-[ui]$"), "timeout": re.compile(r"-"), "nice": re.compile(r"-")}
+TEXT_PROGRAMS = {"echo", "printf", "tail", "head", "grep", "wc", "date", "set", "true"}
+TEXT_LAUNCHERS = {"env", "timeout", "python3", "bash", "sh"}
+TEXT_PROBE = re.compile(r"scripts/(?:hooks/)?test_[^/]+$")
+VARIABLE = r"\$(?:\w+|\{\w+\}|[?#@*!$])"
+QUOTED = rf"'[^']*'|\"(?:[^\"\\`$]|\\.|{VARIABLE}|\$(?=[\s\"]))*\"|{VARIABLE}"
+# Подстановка команд, heredoc, фон, функции и экранирование вне кавычек сюда не входят нарочно: такой текст остаётся.
+SHELL_TOKEN = re.compile(rf"(?P<skip>[ \t]+|\\\n|\#[^\n]*)|(?P<redirect>(?:\d*|&)>>?(?:&\d)?|<(?![<(&>]))"
+                         rf"|(?P<end>&&|\|\||[\n;|])|(?P<word>(?:{QUOTED}|[^\s'\"\\`$;&|<>()\#])"
+                         rf"(?:{QUOTED}|[^\s'\"\\`$;&|<>()])*)", re.S)
 LIMIT_CODE = 124  # как у coreutils timeout: им же снимает прогон здешнее место
 
 
 class Stays(Exception):
     """Команда остаётся на этой машине; текст — причина."""
+
+
+class Boxed(NamedTuple):
+    """Прогон, как его увидит коробка."""
+    tree: Path
+    command: list[str]
+    attached: dict[str, str]  # имя в снимке → текст
+    replaced: list[str]       # переменные, чьё значение уже в команде
 
 
 def runner_conf() -> dict:
@@ -60,14 +101,18 @@ def runner_conf() -> dict:
 
 
 def script_index(argv: list[str]) -> int:
-    """Где в команде файл сценария: запускающие (timeout 60, env A=1, python3 -B) пропускаются."""
+    """Где в команде файл сценария или строка после -c: запускающие (timeout 60, env A=1, python3 -B) пропускаются."""
     i = 0
     while i < len(argv) and argv[i] in LAUNCHERS:
         launcher = argv[i]
         i += 1
         while i < len(argv) and argv[i].startswith("-"):
-            if launcher in ("python3", "bash", "sh") and argv[i] in ("-c", "-m", "-lc"):
-                raise Stays("команда строкой, а не файлом пробы")
+            if launcher in ("python3", "bash", "sh") and INLINE_FLAG.match(argv[i]):
+                if i + 1 >= len(argv):
+                    raise Stays("в команде нет файла пробы")
+                return i + 1
+            if not SAFE_FLAGS[launcher].match(argv[i]):
+                raise Stays(f"ключ {launcher} {argv[i][:2]}: файл пробы ли он запускает, не узнать")
             i += 2 if argv[i] in OPTIONS_WITH_VALUE.get(launcher, ()) else 1
         if launcher == "timeout" and i < len(argv) and DURATION.match(argv[i]):
             i += 1
@@ -134,16 +179,120 @@ def judge_probe(script: str, args: list[str], here: list[str], gates: str) -> No
 
 
 def judge_stdin(fd: int = 0) -> None:
+    """Вход строки и чужого сценария. Труба оболочки остаётся и пустой: пишущий мог не успеть. Сокет
+    даёт сессия каждой команде, и без данных он ничего не значит."""
     try:
-        mode = os.fstat(fd).st_mode
+        state = os.fstat(fd)
     except OSError:
         return  # закрыт — читать нечего
-    if not stat.S_ISCHR(mode):
-        raise Stays("на входе труба или файл: туда они не едут")
+    waiting = stat.S_ISFIFO(state.st_mode)
+    if stat.S_ISREG(state.st_mode):
+        waiting = state.st_size > os.lseek(fd, 0, os.SEEK_CUR)
+    elif stat.S_ISSOCK(state.st_mode):
+        size = array.array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, size)
+        waiting = size[0] > 0
+    if waiting:
+        raise Stays("на входе труба или файл, и команда может их читать: туда они не едут")
 
 
-def judge_environment(tree: Path, rules: dict) -> None:
-    """Проба с переменной, которая туда не доедет или назовёт там путь этой машины, остаётся."""
+def to_box(text: str, tree: Path, box: str) -> str:
+    """Пути дерева → пути коробки. Файл, которого нет в снимке, там не нашёлся бы."""
+    inside = re.compile(rf"(?<![\w/.-]){re.escape(str(tree))}(?![\w.-])(?P<rest>(?:/(?:(?!:){WORD})*)?)")
+    for found in inside.finditer(text):
+        path = found["rest"].strip("/")
+        if path and "$" not in path and (tree / path).exists() and not git(tree, "ls-files", "--", path).stdout:
+            raise Stays(f"{path} не в git и в снимок не попадёт — сделай git add")
+    return inside.sub(lambda found: box + found["rest"], text)
+
+
+def machine_path(text: str, box: str) -> str:
+    """Первый путь этой машины в тексте; пусто — нет."""
+    return next((path for path in MACHINE_PATH.findall(text)
+                 if not path.startswith(SYSTEM_PATHS) and not f"{path}/".startswith(f"{box}/")), "")
+
+
+def shell_commands(text: str) -> list[list[str]]:
+    """Команды текста словами без кавычек; Stays — если текст не разобран или пишет в файл."""
+    commands, at, target = [[]], 0, False
+    while at < len(text):
+        found = SHELL_TOKEN.match(text, at)
+        if not found:
+            raise Stays("текст не разобран: в нём не только простые команды")
+        at = found.end()
+        if found["skip"]:
+            continue
+        if target and found["word"] != "/dev/null":
+            raise Stays("текст пишет файл или читает его на вход, а файлы туда и оттуда не едут")
+        if found["redirect"]:
+            target = not found["redirect"][-1].isdigit()
+        elif found["end"]:
+            commands.append([])
+        elif not target:
+            commands[-1].append(re.sub(r"'([^']*)'|\"((?:[^\"\\]|\\.)*)\"", lambda m: m[1] or m[2] or "", found["word"], flags=re.S))
+        else:
+            target = False
+    if target:
+        raise Stays("текст не разобран: перенаправление без файла")
+    return [words for words in commands if words]
+
+
+def judge_text(text: str, tree: Path, box: str, here: list[str], gates: str) -> None:
+    """Строка или чужой сценарий: каждая программа известна, и хоть одна из них — проба дерева."""
+    probes = 0
+    for words in shell_commands(text):
+        for word in words:
+            judge_word(word, box)
+        if words[0] == "for" and words[2:3] == ["in"] or words == ["done"]:
+            continue
+        if words[0] == "do":
+            words = words[1:]
+        while words and ASSIGNMENT.match(words[0]):
+            words = words[1:]
+        if not words or words[0] in TEXT_PROGRAMS or words[0] == "cd" and words[1:] == [box]:
+            continue
+        at = script_index(words)
+        if at and (words[0] not in TEXT_LAUNCHERS or "nice" in words[:at]):
+            raise Stays("в тексте программа не из перечня разрешённых")
+        script = words[at].removeprefix(f"{box}/").removeprefix("./")
+        if words[at] in TEXT_PROGRAMS and words[at - 1] not in ("python3", "bash", "sh"):
+            continue
+        args = words[at + 1:]
+        if not TEXT_PROBE.match(script) and "--selftest" not in args:
+            raise Stays("в тексте программа не из перечня разрешённых")
+        if git(tree, "ls-files", "--error-unmatch", "--", script).returncode:
+            raise Stays("в тексте проба, которой нет в git дерева")
+        judge_probe(script, args, here, gates)
+        probes += 1
+    if not probes:
+        raise Stays("текст не зовёт ни одной пробы дерева")
+
+
+def judge_word(word: str, box: str) -> None:
+    """Довод команды или слово текста: пути этой машины там нет."""
+    foreign = machine_path(f" {word}", box) or (HOME_PATH.search(word) or [""])[0]
+    if foreign:
+        raise Stays(f"путь этой машины: {foreign}")
+    if PARENT_PATH.search(word):
+        raise Stays("путь через «..» может выйти из дерева")
+
+
+def judge_secrets(argv: list[str], text: str, rules: dict) -> None:
+    """Раньше прочих проверок: их причины называют пути и слова, а секрет печатать нельзя."""
+    env = [f"{name}={value}" for name, value in os.environ.items()
+           if not any(fnmatch.fnmatchcase(name, p) for p in [*rules["сессии"], *rules["запрет"]])]
+    found = outgoing_secrets.finding([*argv, *text.splitlines()], config.secrets_dir())
+    if found:
+        raise Stays(f"в команде {found}")
+    if outgoing_secrets.finding(env, config.secrets_dir()):
+        raise Stays("в среде секрет или путь каталога секретов")
+
+
+def boxed_environment(tree: Path, conf: dict, text: str) -> dict[str, str]:
+    """Переменные с путём дерева, переписанные на коробку: их несёт сама команда. Проба с переменной, которая
+    туда не доедет или назовёт там путь этой машины, остаётся. text — строка или сценарий, едущие с пробой."""
+    rules, box, carried = conf["среда"], conf["коробка"]["PROJECT_DIR"], {}
+    never = [*rules["запрет"], *conf["паспорт"]["вычеркнуть"]]
     home = pwd.getpwuid(os.getuid()).pw_dir.rstrip("/")
     if os.environ.get("HOME", "").rstrip("/") not in ("", home):
         raise Stays("переменная HOME подменена, а туда не едет")
@@ -161,12 +310,22 @@ def judge_environment(tree: Path, rules: dict) -> None:
         if any(fnmatch.fnmatchcase(name, p) for p in rules["сессии"]) or not name.isidentifier():
             continue
         goes = name not in rules["запрет"] and any(fnmatch.fnmatchcase(name, p) for p in rules["шаблоны"])
-        if goes and re.search(r"(?:^|[\s:=])/", value):
-            raise Stays(f"переменная {name} называет путь этой машины")
-        if not goes or "\n" in value:
+        # Не из шаблонов едет только чистый путь дерева: в прочем значении мог бы лежать секрет.
+        own_path = re.fullmatch(rf"{re.escape(str(tree))}(?:/[^\s:]*)?", value) \
+            and not any(fnmatch.fnmatchcase(name, p) for p in never)
+        if "\n" in value or not (goes or own_path):
             lost.append(name)
+            continue
+        boxed = to_box(value, tree, box)
+        if any(not f"{path}/".startswith(f"{box}/") for path in re.findall(r"(?:^|(?<=[\s:=]))/[^\s:]*", boxed)):
+            raise Stays(f"переменная {name} называет путь этой машины")
+        if boxed != value:
+            carried[name] = boxed
     if not lost:
-        return
+        return carried
+    named = [name for name in lost if re.search(rf"\b{name}\b", text)]
+    if named:
+        raise Stays(f"переменная {', '.join(named)} туда не едет")
     # Читать переменную может и библиотека пробы, поэтому спрашивается весь код дерева, а не один файл.
     words = [part for name in lost for part in ("-e", name)]
     read = git(tree, "grep", "-howF", *words, "--", "*.py", "*.sh", "scripts", "harness/demons", "harness/runner")
@@ -174,35 +333,71 @@ def judge_environment(tree: Path, rules: dict) -> None:
         raise Stays("не узнать, какие переменные читает код")
     if read.stdout:
         raise Stays(f"переменная {', '.join(sorted(set(read.stdout.split())))} туда не едет")
+    return carried
 
 
-def boxed_command(argv: list[str], cwd: Path) -> tuple[Path, list[str]]:
-    """Дерево и команда, как её увидит коробка; Stays — если команде нужна эта машина."""
-    judge_stdin()
+def attach(argv: list[str], at: int, box: str) -> tuple[list[str], str]:
+    """Команда, где вместо строки или чужого файла — файл снимка, и его имя."""
+    launcher = next((word for word in reversed(argv[:at]) if word in LAUNCHERS), "")
+    if launcher not in ("bash", "sh"):
+        raise Stays("строка или сценарий вне дерева не для оболочки: что делает код, по тексту не узнать")
+    name = f"{ATTACHED}.sh"
+    before, after = argv[:at], argv[at + 1:]
+    if INLINE_FLAG.match(before[-1]):
+        flags = before.pop()[:-1]
+        before += [flags] if flags != "-" else []
+        after = after[1:]  # первый довод bash -c — имя $0
+    return [*before, f"{box}/{name}", *after], name
+
+
+def boxed_command(argv: list[str], cwd: Path) -> Boxed:
+    """Прогон глазами коробки; Stays — если команде нужна эта машина."""
     at = script_index(argv)
     top = git(cwd, "rev-parse", "--show-toplevel")
     if top.returncode:
         raise Stays("команда не из дерева проекта")
     tree = Path(top.stdout.strip()).resolve()
-    script = (cwd / argv[at]).resolve()
-    if not script.is_relative_to(tree):
-        raise Stays("сценарий вне дерева: файла нет в снимке")
-    relative = script.relative_to(tree).as_posix()
-    if git(tree, "ls-files", "--error-unmatch", "--", relative).returncode:
-        raise Stays(f"{relative} не в git и в снимок не попадёт — сделай git add")
-    conf, args = runner_conf(), argv[at + 1:]
-    judge_environment(tree, conf["среда"])
-    if relative == "scripts/gates.sh":
-        judge_gates(args, here_names(conf))
+    conf = runner_conf()
+    box, here = conf["коробка"]["PROJECT_DIR"], here_names(conf)
+    gates = (tree / "scripts/gates.sh").read_text(encoding="utf-8")
+    inline = at > 0 and argv[at - 1].startswith("-") and bool(INLINE_FLAG.match(argv[at - 1]))
+    script = (cwd / argv[at]).resolve() if not inline else None
+    attached = {}
+    text = ""
+    outer = inline or not script.is_relative_to(tree)
+    if outer:
+        try:
+            text = argv[at] if inline else script.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise Stays("сценарий вне дерева не прочитан") from None
+    judge_secrets(argv, text, conf["среда"])
+    if outer:
+        judge_stdin()
+        text = to_box(text, tree, box)
+        argv, name = attach(argv, at, box)
+        judge_text(text, tree, box, here, gates)
+        attached[name] = text
     else:
-        judge_probe(relative, args, here_names(conf), (tree / "scripts/gates.sh").read_text(encoding="utf-8"))
-    box = conf["коробка"]["PROJECT_DIR"]
-    boxed = [re.sub(rf"(?<![\w/.-]){re.escape(str(tree))}(?=/|$)", box, word) for word in argv]
+        relative = script.relative_to(tree).as_posix()
+        if git(tree, "ls-files", "--error-unmatch", "--", relative).returncode:
+            raise Stays(f"{relative} не в git и в снимок не попадёт — сделай git add")
+        if relative == "scripts/gates.sh":
+            judge_gates(argv[at + 1:], here)
+        else:
+            judge_probe(relative, argv[at + 1:], here, gates)
+    carried = boxed_environment(tree, conf, text)
+    boxed = [to_box(word, tree, box) for word in argv]
     outside = [word for word in boxed if re.search(r"(?:^|=)/", word) and not re.search(rf"(?:^|=){re.escape(box)}(?:/|$)", word)]
     if outside:
         raise Stays(f"путь вне дерева: {outside[0]}")
+    for word in boxed:
+        judge_word(word, box)
+    if carried:
+        boxed = ["env", *(f"{name}={value}" for name, value in carried.items()), *boxed]
     inside = cwd.resolve().relative_to(tree).as_posix()
-    return tree, boxed if inside == "." else ["bash", "-c", f"cd {shlex.quote(inside)} && exec \"$@\"", "_", *boxed]
+    if inside != ".":
+        boxed = ["bash", "-c", f"cd {shlex.quote(inside)} && exec \"$@\"", "_", *boxed]
+    return Boxed(tree, boxed, attached, list(carried))
 
 
 def die_with_parent() -> None:
@@ -223,15 +418,20 @@ def run(argv: list[str], mark: Path, limit: int, place: list[str]) -> int:
     die_with_parent()
     if os.getppid() != parent:
         return 128 + signal.SIGTERM
-    tree, command = boxed_command(argv, Path.cwd())
+    boxed = boxed_command(argv, Path.cwd())
     ceiling = min(limit, runner_conf()["потолок_пробы_с"])
-    stages = [{"имя": STAGE, "команда": command, "потолок_с": ceiling}]
+    stages = [{"имя": STAGE, "команда": boxed.command, "потолок_с": ceiling}]
     with tempfile.TemporaryDirectory(prefix="harness-run-") as tmp:
         out = Path(tmp) / "итог"
+        extra = []
+        for name, text in boxed.attached.items():
+            (Path(tmp) / name).write_text(text, encoding="utf-8")
+            extra += ["--вложить", str(Path(tmp) / name)]
         client = subprocess.Popen(
-            [sys.executable, "-I", str(SCRIPTS / "remote-run.py"), "пробы", "--дерево", str(tree),
+            [sys.executable, "-I", str(SCRIPTS / "remote-run.py"), "пробы", "--дерево", str(boxed.tree),
              "--ступени", json.dumps(stages, ensure_ascii=False), "--итог-в", str(out),
-             "--ждать-места", "0", "--знак-места", str(mark), *place],
+             "--ждать-места", "0", "--знак-места", str(mark), *place, *extra],
+            env={name: value for name, value in os.environ.items() if name not in boxed.replaced},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, preexec_fn=die_with_parent)
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             if signal.getsignal(number) is not signal.SIG_IGN:  # nohup и фон оболочки остаются в силе

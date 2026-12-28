@@ -20,8 +20,8 @@
 # выход ненулевой и метку себе сторож НЕ ставит.
 #
 # Запуск: cron, раз в сутки 08:00, от имени $AGENT_USER.
-# С `--по-падениям` (`--failures-only`) — частый cron: только новые падения,
-# без них молчит и ставит метку heartbeat-failures.
+# С `--по-падениям` (`--failures-only`) — частый cron: новое падение, державшееся два
+# прохода, — карточкой смене; владельцу — только о присмотре за продом. Метка своя.
 set -euo pipefail
 
 # shellcheck disable=SC1091
@@ -462,7 +462,7 @@ mkdir -p "$HEARTBEAT_DIR"
 STAMP_AGE_MIN=$(( (NOW - $(stat -c '%Y' "$INSTALL_STAMP")) / 60 ))
 
 DEAD=""; FRESH=""; ALIVE_N=0; DEAD_N=0; FRESH_N=0
-ALIVE_NAMES=(); DEAD_NAMES=(); DEAD_LINES=(); DEAD_KEYS=()
+ALIVE_NAMES=(); DEAD_NAMES=(); DEAD_LINES=(); UNJUDGED=()
 
 # Множитель порога — данные: раздел «запас-порога» system-jobs.yaml (имя метки →
 # множитель). Страховка (копия, проба восстановления) судится строго ×1, гигиена
@@ -602,12 +602,34 @@ failed_copies() {  # $1 = имя метки
     tail -n 20 "$LOG_DIR/backup.log" 2>/dev/null | sed -n 's/.*\(неполных копий [0-9]*, занимают [0-9]* МБ\).*/; \1/p' | tail -1
 }
 
+# Частый режим после простоя машины или паузы (проходов не было дольше двух шагов) не судит
+# службу с меткой старше простоя, пока не выйдет её собственный срок: иначе мёртвыми стали бы все.
+FAILURES_PASS="$HEARTBEAT_DIR/.failures-pass"
+FAILURES_RESUMED="$HEARTBEAT_DIR/.failures-resumed"
+RESUMED_MIN=0
+if [ "$FAILURES_ONLY" = 1 ]; then
+    if [ -n "$(find "$FAILURES_PASS" -mmin -35 2>/dev/null)" ] && [ -f "$FAILURES_RESUMED" ]; then
+        RESUMED_MIN=$(( (NOW - $(stat -c '%Y' "$FAILURES_RESUMED")) / 60 ))
+    elif [ "${HEARTBEAT_DRY_SEND:-0}" != 1 ]; then
+        touch "$FAILURES_RESUMED"
+    fi
+    [ "${HEARTBEAT_DRY_SEND:-0}" = 1 ] || touch "$FAILURES_PASS"
+fi
+
 # Таблица: "имя:период-в-минутах …". Порог тревоги = период × множитель метки.
 for entry in $HEARTBEAT_PERIODS; do
     name="${entry%%:*}"; period_min="${entry##*:}"
     mult="${MULT[$name]:-$DEFAULT_MULT}"
     mark="$HEARTBEAT_DIR/$name"
+    # Службу с суточным сроком и реже частый режим не ускоряет: её называет утренняя сводка.
+    [ "$FAILURES_ONLY" = 1 ] && [ "$period_min" -ge 1440 ] && continue
     note=$(failed_copies "$name") || note=""
+    # Метки ещё не было: срок службы идёт с прохода, который увидел её впервые.
+    if [ "$FAILURES_ONLY" = 1 ] && [ ! -f "$mark" ]; then
+        mark="$HEARTBEAT_DIR/.failures-new.$name"; note="; своей метки ещё не было"
+        [ -f "$mark" ] || [ "${HEARTBEAT_DRY_SEND:-0}" = 1 ] || touch "$mark"
+        [ -f "$mark" ] || continue
+    fi
     if [ ! -f "$mark" ]; then
         if [ "$STAMP_AGE_MIN" -lt $((period_min * mult)) ]; then
             FRESH="${FRESH}
@@ -620,11 +642,14 @@ for entry in $HEARTBEAT_PERIODS; do
 • $name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note"
             DEAD_N=$((DEAD_N + 1))
             DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note")
-            DEAD_KEYS+=("$name мёртв")
         fi
         continue
     fi
     age_min=$(( (NOW - $(stat -c '%Y' "$mark")) / 60 ))
+    if [ "$FAILURES_ONLY" = 1 ] && [ "$age_min" -ge "$RESUMED_MIN" ] && [ "$RESUMED_MIN" -le $((period_min * mult)) ]; then
+        UNJUDGED+=("$name")
+        continue
+    fi
     if [ "$age_min" -gt $((period_min * mult)) ] && switched_off "$name"; then
         OFF_N=$((OFF_N + 1))
     elif [ "$age_min" -gt $((period_min * mult)) ]; then
@@ -632,13 +657,11 @@ for entry in $HEARTBEAT_PERIODS; do
 • $name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note"
         DEAD_N=$((DEAD_N + 1))
         DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note")
-        DEAD_KEYS+=("$name мёртв")
     elif bad_rc=$(failing_rc "$name"); then
         DEAD="${DEAD}
 • $name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc} (метка свежая, но это не здоровье)"
         DEAD_N=$((DEAD_N + 1))
         DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc}")
-        DEAD_KEYS+=("$name код $bad_rc")
     else
         ALIVE_N=$((ALIVE_N + 1))
         ALIVE_NAMES+=("$name")
@@ -679,36 +702,85 @@ tg_deliver() {
     "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" --caption "${head%:} — список во вложении" --вид "$kind"
 }
 
-# ── режим «только падения»: в канал — лишь новое ────────────────────────────
-# Метка состояния — набор ключей последней отправки (имя + вид падения, без
-# возраста: возраст растёт каждый прогон, и одно падение слалось бы вечно).
-# Без падений набор стирается: возврат того же падения — снова новость.
+# ── писатель карточек: его нет — сторож не падает ───────────────────────────
+ALERT_RC=0
+alert_task() {  # $@ = доводы писателя; код писателя — в ALERT_RC
+    ALERT_RC=0
+    [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0
+    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || ALERT_RC=$?
+}
+# Писатель принимает ключ только [a-z0-9][a-z0-9:._-]: имя демона вне формы
+# (кириллица в «session-warden.запуск») получает латинский хвост + хэш имени,
+# чтобы ключ был детерминирован, различал разные имена и годился для гашения.
+dead_slug() {
+    local name="$1" ascii
+    if [[ "$name" =~ ^[a-z0-9][a-z0-9._-]{0,50}$ ]]; then
+        printf '%s' "$name"
+        return
+    fi
+    ascii=$(printf '%s' "$name" | LC_ALL=C tr -c 'a-z0-9._-' '-' | sed 's/^[^a-z0-9]*//' | cut -c1-40)
+    printf '%s-%s' "${ascii:-d}" "$(printf '%s' "$name" | sha1sum | cut -c1-8)"
+}
+# ── режим «только падения» ──────────────────────────────────────────────────
+# Две памяти, по имени службы в строке: о ком уже сказано и кто лежал в прошлый проход.
+# Ожившая служба уходит из обеих молча. Мигание карточек не множит: пока карточка открыта
+# (гасит её утренняя сводка), писатель считает повтор. Сказанное владельцу — своя строка
+# «владельцу:<имя>»: отказ писателя карточек весть о проде не глушит и не множит.
 FAILURES_SENT="$HEARTBEAT_DIR/.failures-sent"
-FAILURES_MARK="$HEARTBEAT_DIR/heartbeat-failures"
+FAILURES_SEEN="$HEARTBEAT_DIR/.failures-seen"
+PROD_WATCH=product-health
+listed() { grep -qxF -- "$1" "$2" 2>/dev/null; }
+card_landed() {  # отказ писателя красит прогон (rc вызвавшего), потолок — нет: повторит следующий проход
+    case "$ALERT_RC" in
+        0|4) return 0 ;;  # 4 — ждёт в очереди писателя
+        5) say "потолок карточек: повторю следующим проходом" ;;
+        *) say "карточка не легла (код $ALERT_RC)"; rc=1 ;;
+    esac
+    return 1
+}
+tell_owner() {  # $1 = имя, $2 = строка беды
+    listed "владельцу:$1" "$FAILURES_SENT" && return 0
+    SUMMARY="Присмотр за продом не работает: если прод ляжет, сообщения не будет.
+$2"
+    tg_deliver
+}
 failures_only_run() {
-    local keys
-    if [ "$DEAD_N" = 0 ]; then
-        rm -f "$FAILURES_SENT"
-        say "падений нет — молчу"
-        touch "$FAILURES_MARK"
-        return 0
+    local i name sent="" seen="" fresh="" held=() mass="" rc=0
+    for name in "${UNJUDGED[@]}" "${UNJUDGED[@]/#/владельцу:}"; do
+        if listed "$name" "$FAILURES_SENT"; then sent+="$name"$'\n'; fi
+    done
+    for i in "${!DEAD_NAMES[@]}"; do
+        name="${DEAD_NAMES[$i]}"
+        seen+="$name"$'\n'
+        if ! listed "$name" "$FAILURES_SENT"; then
+            say "${DEAD_LINES[$i]}"
+            listed "$name" "$FAILURES_SEEN" || continue
+            fresh+="${DEAD_LINES[$i]}"$'\n'
+        fi
+        held+=("$i")
+    done
+    say "лежат $DEAD_N, после простоя ждут срока ${#UNJUDGED[@]}"
+    [ "${HEARTBEAT_DRY_SEND:-0}" != 1 ] || return 0
+    if [ "${#held[@]}" -ge "${ALERT_MASS_MIN:-3}" ] && [ -n "$fresh" ]; then
+        alert_task --key heartbeat-watch:mass --title "Падения служб харнеса (${#held[@]})" --text "$fresh"
+        if card_landed; then mass=landed; else mass=refused; fi
     fi
-    keys=$(printf '%s\n' "${DEAD_KEYS[@]}" | sort)
-    if [ "$keys" = "$(cat "$FAILURES_SENT" 2>/dev/null || true)" ]; then
-        say "падения те же, что в прошлой отправке ($DEAD_N) — молчу"
-        touch "$FAILURES_MARK"
-        return 0
-    fi
-    SUMMARY="Падения служб харнеса ($DEAD_N):$DEAD
-Лечение: лог службы в $LOG_DIR/<имя>.log, прогон вручную в env -i (01-SPEC §9)."
-    say "$SUMMARY"
-    if [ "${HEARTBEAT_DRY_SEND:-0}" = 1 ]; then
-        say "(HEARTBEAT_DRY_SEND=1 — отправка пропущена)"
-        return 0
-    fi
-    tg_deliver || { say "падения НЕ доставлены — прогон ПРОВАЛЕН"; return 1; }
-    printf '%s\n' "$keys" > "$FAILURES_SENT"
-    touch "$FAILURES_MARK"
+    for i in "${held[@]}"; do
+        name="${DEAD_NAMES[$i]}"
+        if [ "$name" = "$PROD_WATCH" ]; then
+            if tell_owner "$name" "${DEAD_LINES[$i]}"; then sent+="владельцу:$name"$'\n'; else rc=1; fi
+        fi
+        if ! listed "$name" "$FAILURES_SENT" && [ "$mass" != landed ]; then
+            [ -z "$mass" ] || continue
+            alert_task --key "heartbeat-watch:dead:$(dead_slug "$name")" --title "Демон $name мёртв" --text "${DEAD_LINES[$i]}"
+            card_landed || continue
+        fi
+        sent+="$name"$'\n'
+    done
+    printf '%s' "$sent" > "$FAILURES_SENT"
+    printf '%s' "$seen" > "$FAILURES_SEEN"
+    [ "$rc" = 0 ] || { say "весть НЕ доставлена — прогон ПРОВАЛЕН"; return 1; }
+    touch "$HEARTBEAT_DIR/heartbeat-failures"
 }
 if [ "$FAILURES_ONLY" = 1 ]; then
     failures_only_run
@@ -984,23 +1056,6 @@ fi
 # Сводка у владельца одна, а ключей несколько, поэтому писатель зовётся прямо:
 # дверь берёт один --task на весть. При массовом падении (≥ ALERT_MASS_MIN)
 # карточка одна на всех — 27 карточек про одно событие заглушили бы очередь.
-# Писателя нет — сторож не падает, сводка владельцу идёт как шла.
-alert_task() {  # $@ = доводы писателя
-    [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0
-    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || true
-}
-# Писатель принимает ключ только [a-z0-9][a-z0-9:._-]: имя демона вне формы
-# (кириллица в «session-warden.запуск») получает латинский хвост + хэш имени,
-# чтобы ключ был детерминирован, различал разные имена и годился для гашения.
-dead_slug() {
-    local name="$1" ascii
-    if [[ "$name" =~ ^[a-z0-9][a-z0-9._-]{0,50}$ ]]; then
-        printf '%s' "$name"
-        return
-    fi
-    ascii=$(printf '%s' "$name" | LC_ALL=C tr -c 'a-z0-9._-' '-' | sed 's/^[^a-z0-9]*//' | cut -c1-40)
-    printf '%s-%s' "${ascii:-d}" "$(printf '%s' "$name" | sha1sum | cut -c1-8)"
-}
 sync_tasks() {
     local i name mass_min="${ALERT_MASS_MIN:-3}"
     if [ "$DEAD_N" -ge "$mass_min" ]; then

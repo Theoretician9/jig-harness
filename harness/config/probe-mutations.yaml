@@ -8830,7 +8830,7 @@
     - 's@    if \[ "$DEAD_N" -ge "$mass_min" \]; then@    if false; then@'
     - 's@^        alert_task --resolve "heartbeat-watch:dead:$(dead_slug "$name")"$@        :@'
     - 's@^        alert_task --resolve heartbeat-watch:mass$@        :@'
-    - 's#^    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || true$#    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>\&1#'
+    - 's#^    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || ALERT_RC=$?$#    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>\&1#'
     - 's@^dead_slug() {$@dead_slug() { printf "%s" "$1"; return;@'
     - 's@    printf ''%s-%s'' "${ascii:-d}"@    printf ''%s-%s'' "${ascii:-d}$RANDOM"@'
     - 's@^        alert_task --resolve "heartbeat-watch:dead:$(dead_slug "$name")"$@        alert_task --resolve "heartbeat-watch:dead:$name"@'
@@ -11212,24 +11212,42 @@
     - 'после обычного прогона в журнале тревог «зелёное» по sentinel:start-red'
     - 'красное условие — «зелёного» по sentinel:start-red нет'
   scripts/test_heartbeat_watch_failures.py:
-    # --по-падениям шлёт лишь новое падение, отказ двери не съедает его.
+    # --по-падениям говорит лишь о новом падении, державшемся два прохода; отказ двери не съедает его.
     механизм: harness/demons/heartbeat-watch.sh
     доказательство: python3 scripts/test_heartbeat_watch_failures.py
     подмена: HEARTBEAT_WATCH_SH
     мутация:
     - 's@    --по-падениям|--failures-only) FAILURES_ONLY=1 ;;@    --по-падениям) FAILURES_ONLY=1 ;;@'
     - 's@^       exit 2 ;;$@       ;;@'
-    - 's@    if \[ "$keys" = "$(cat "$FAILURES_SENT" 2>/dev/null || true)" \]; then@    if false; then@'
-    - 's@^        rm -f "$FAILURES_SENT"$@        :@'
-    - 's@        say "падений нет — молчу"@        say "падений нет — молчу"; return 0@'
-    - 's@    tg_deliver || { say "падения НЕ доставлены — прогон ПРОВАЛЕН"; return 1; }@    tg_deliver || true@'
+    - 's@listed "$name" "$FAILURES_SEEN" || continue@:@'
+    - 's@"$sent" > "$FAILURES_SENT"@"$sent" >> "$FAILURES_SENT"@'
+    - 's@"$seen" > "$FAILURES_SEEN"@"$seen" >> "$FAILURES_SEEN"@'
+    - 's@\[ "$RESUMED_MIN" -le $((period_min \* mult)) \]@false@'
+    - 's@^        UNJUDGED+=("$name")$@        :@'
+    - 's@\[ "$period_min" -ge 1440 \]@false@'
+    - 's@if \[ "$name" = "$PROD_WATCH" \]; then@if true; then@'
+    - 's@^    listed "владельцу:$1" "$FAILURES_SENT" && return 0$@    :@'
+    - 's@(код $ALERT_RC)"; rc=1 ;;@(код $ALERT_RC)" ;;@'
+    - 's@else rc=1; fi$@else :; fi@'
+    - 's@"${ALERT_MASS_MIN:-3}" \] && \[ -n "$fresh" \]; then@99 ]; then@'
+    - 's@^        0|4) return 0 ;;@        0|4|5) return 0 ;;@'
+    - 's@if \[ "$FAILURES_ONLY" = 1 \] && \[ ! -f "$mark" \]; then@if false; then@'
     мутация_случай:
-    - 'en·F1 падений нет: ничего не отправлено'
+    - 'en·F1 падений нет: молчит, метка есть'
     - 'F7·незнакомый флаг: отказ (rc≠0) без отправки'
-    - 'ru·F3 то же падение второй раз: не отправлено'
-    - 'ru·F5 то же падение после выздоровления: отправлено снова'
-    - 'ru·F1 падений нет: метка heartbeat-failures есть'
-    - 'F9·отказ двери: прогон красный'
+    - 'ru·F2 первый проход с падением: молчит'
+    - 'F3·beta упала снова: карточка beta'
+    - 'F4·снова на один проход: счёт начат заново'
+    - 'F5·второй проход после простоя: молчит'
+    - 'F5·срок после простоя вышел: карточка alpha, о beta уже сказано'
+    - 'F6·суточная служба мертва, второй проход: молчит'
+    - 'ru·F2 второй проход: карточка beta, владельцу ничего'
+    - 'F9·писатель ожил: карточка, владельцу не повторяется'
+    - 'F9·отказал писатель: владельцу сказано, прогон красный, метки нет'
+    - 'F9·отказ двери: карточка легла, прогон красный, метки нет'
+    - 'F10·второй проход: одна общая карточка, владельцу — о присмотре'
+    - 'F10·потолок снят, beta: карточка легла'
+    - 'F11·метки нет, второй проход: молчит'
   scripts/test_heartbeat_watch_alerts.py:
     # hr.stale-alerts-fix: dead:* вне таблицы гасятся, чужие ключи не трогаются (hb1 hb2).
     механизм: harness/demons/heartbeat-watch.sh
@@ -21164,8 +21182,8 @@
     - 's@^    if local:$@    if False:@'
     - 's@^    if outside:$@    if False:@'
     - 's@^    die_with_parent()$@    pass@'
-    - 's@^    judge_environment(tree, conf\["среда"\])$@    pass@'
-    - 's@^        if goes and re.search@        if False and re.search@'
+    - 's@^    carried = boxed_environment(tree, conf, text)$@    carried = {}@'
+    - 's@^        if any(not f"{path}/".startswith.*$@        if False:@'
     - 's@return \[\*conf\["здесь"\], .*$@return conf["здесь"]@'
     - 's@^    if Path(script).name.startswith("check-") and .*$@    if False:@'
     - 's@files.get(name, name) == script@files.get(name) == script@'
@@ -21173,6 +21191,11 @@
     - 's@^UNNAMED = .*$@UNNAMED = ()@'
     - 's@^        if name.startswith("BASH_FUNC_"):$@        if False:@'
     - 's@^            own = LIMIT_CODE$@            pass@'
+    - 's@^        judge_stdin()$@        pass@'
+    - 's@^        judge_text(text, .*$@        pass@'
+    - 's@^    judge_secrets(argv, text, .*$@    pass@'
+    - 's@^            and not any(fnmatch.fnmatchcase(name, p) for p in never)$@            and True@'
+    - 's@^        text = to_box(text, tree, box)$@        pass@'
     мутация_случай:
     - '(здесь) проверка из «здесь»'
     - '(здесь) ворота с именем из «здесь»'
@@ -21187,6 +21210,11 @@
     - '(среда) BASH_ENV'
     - '(среда) подменённая функцией оболочки'
     - '(предел) потолок'
+    - '(вход) строка, которой есть что прочесть'
+    - '(текст здесь) программа не из перечня'
+    - '(секрет) токен в доводе пробы'
+    - '(переменная) вычеркнутое паспортом'
+    - '(строка) едет файлом снимка'
   scripts/test_heavy_slot_remote.py#slot:
     механизм: scripts/heavy-slot.sh
     доказательство: python3 scripts/test_heavy_slot_remote.py

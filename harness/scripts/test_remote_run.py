@@ -372,10 +372,10 @@ def gates(st: Stand, steps=None) -> tuple[subprocess.CompletedProcess, Path]:
     return done, out
 
 
-def probes(st: Stand) -> subprocess.CompletedProcess:
+def probes(st: Stand, *keys: str) -> subprocess.CompletedProcess:
     out = Path(tempfile.mkdtemp(dir=st.root, prefix="итог-в-"))
     return st.run("пробы", "--дерево", str(st.project), "--ступени",
-                  json.dumps(PROBE_STEPS, ensure_ascii=False), "--итог-в", str(out))
+                  json.dumps(PROBE_STEPS, ensure_ascii=False), "--итог-в", str(out), *keys)
 
 
 def verb_ids(st: Stand, verb: str) -> list[str]:
@@ -1074,11 +1074,33 @@ def waiting_orphan_cases(check, roots: list[Path]) -> None:
     check("(сирота-тело) тело на runner остановлено", True, until(lambda: not mine()))
 
 
+def secret_cases(check, roots: list) -> None:
+    """Мимо снимка едут доводы и среда, а путь каталога секретов снимок не судит."""
+    root, st = with_server()
+    roots.append(root)
+    token = "api" + "_key=" + "Zx81qLm" + "42pR9"
+    comment = root / ".heavy-slot-command.sh"
+    comment.write_text("# /home/user/" + "secrets/имя\n", encoding="utf-8")
+    step = [{**PROBE_STEPS[0], "команда": [*PROBE_STEPS[0]["команда"], token]}]
+    for name, keys, env in (("токен в доводе", ("--ступени", json.dumps(step, ensure_ascii=False)), {}),
+                            ("токен в среде", (), {"HARNESS_ZZ": token}),
+                            ("каталог секретов в комментарии", ("--вложить", str(comment)), {})):
+        st.env.update(env)
+        done = probes(st, *keys)
+        _, reason, code = fallback_reason(st, done)
+        for key in env:
+            del st.env[key]
+        check(f"(секрет) {name}: прогона и отправки нет, значение не названо", (True, 10, [], False, False),
+              ("секрет" in (reason or ""), code, verb_ids(st, "прогнать"),
+               any(c and c[-1].startswith("git-receive-pack") for c in st.calls()), "Zx81" in done.stderr))
+
+
 def main() -> int:
     cases = Cases()
     check = cases.check
     roots: list[Path] = []
-    alone = {"pool_cases": pool_cases, "line_cases": line_cases, "probe_place_cases": probe_place_cases}.get("".join(sys.argv[1:2]))
+    alone = {"pool_cases": pool_cases, "line_cases": line_cases, "probe_place_cases": probe_place_cases,
+             "secret_cases": secret_cases}.get("".join(sys.argv[1:2]))
     if alone:
         try:
             alone(check, roots)
@@ -1306,7 +1328,9 @@ def main() -> int:
         (st.project / "новый.txt").write_text("новый\n", encoding="utf-8")
         git(st.project, "add", "новый.txt")
         before = git(st.project, "status", "--porcelain")
-        done = probes(st)
+        outer = root / ".heavy-slot-command.sh"
+        outer.write_text("echo строка\n", encoding="utf-8")
+        done = probes(st, "--вложить", str(outer))
         after = git(st.project, "status", "--porcelain")
         ids = verb_ids(st, "прогнать")
         job = received(st, ids[-1]) if ids else {}
@@ -1321,6 +1345,8 @@ def main() -> int:
                ".env" in names, done.returncode))
         check("(л-новый) новый файл после git add едет в снимке", "новый",
               git(bare, "show", f"{subject}:новый.txt") if "новый.txt" in git(bare, "-c", "core.quotepath=false", "ls-tree", "--name-only", subject).splitlines() else None)
+        check("(л-вложено) файл вне дерева едет в корне снимка, в дереве его нет", ("echo строка", False),
+              (git(bare, "show", f"{subject}:{outer.name}") if outer.name in names else None, (st.project / outer.name).exists()))
         check("(л-nice) команда пробы уступает процессор воротам", [["nice", "-n", "19", *PROBE_STEPS[0]["команда"]]],
               [step.get("команда") for step in job.get("ступени", [])])
         check("(л) git status --porcelain дерева до и после снимка равен (прогон был)",
@@ -1336,6 +1362,13 @@ def main() -> int:
               (True, "снимок с секретом", 10, [], False),
               (line, reason, code, verb_ids(st, "прогнать"),
                any(c and c[-1].startswith("git-receive-pack") for c in st.calls())))
+        (st.project / "README").write_text("стенд\n", encoding="utf-8")
+        outer = root / ".heavy-slot-command.sh"
+        outer.write_text("api" + "_key = \"" + "Zx81qLm" + "42pR9\"\n", encoding="utf-8")
+        _, reason, code = fallback_reason(st, probes(st, "--вложить", str(outer)))
+        check("(м-вложено) токен в строке команды — тоже «снимок с секретом», прогона нет", ("снимок с секретом", 10, []),
+              (reason, code, verb_ids(st, "прогнать")))
+        secret_cases(check, roots)
 
         # (н) пакет с незакоммиченной правкой — прогон идёт, задание и ссылка несут HEAD пакета:
         # пакет по порядку работы всегда грязный (sync_package), отказ по грязи снимал каждую тень.
