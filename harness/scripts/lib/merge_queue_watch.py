@@ -57,8 +57,12 @@ def mark_pack(ctx: Context, pack: list | None) -> None:
     скажет — он бьётся и во время долгих ворот). None — пачка кончилась. Раунд ворот растёт
     в run_prefix."""
     if pack is None:
+        ctx.cut_until = 0.0
         pack_mark_file(ctx).unlink(missing_ok=True)
         return
+    # Прерванную однажды второй раз не прерываем: срочные подряд гоняли бы её по кругу.
+    cut_before = any(entry.request.get(RETURN_COUNTERS["срочная"]) for entry in pack)
+    ctx.cut_until, ctx.cut_for = 0.0 if cut_before else time.monotonic() + ctx.urgent_cut_seconds, ""
     write_json_atomic(pack_mark_file(ctx), {
         "пачка": pack_id(pack[0].name), "ветки": [e.branch for e in pack],
         "с": time.time(), "раунд": 0, "причина_раунда": "первый круг", "слиятель": os.getpid()})

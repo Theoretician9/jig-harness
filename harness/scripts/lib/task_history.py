@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import re
 import subprocess
+from pathlib import Path
 from typing import NamedTuple
 
 # Поля делит NUL: в сообщении коммита его быть не может. Не \x1e: str.splitlines()
@@ -102,3 +103,44 @@ def commits(root, task_id: str, path: str | None = None, read=read_git, shared: 
         return list(found)
     inside = path.rstrip("/") + "/"
     return [c for c in found if any(name + "/" == inside or name.startswith(inside) for name in c.files)]
+
+
+# ── Долг бумаг старых карточек ───────────────────────────────────────────────
+# Отметка прощает карточке не больше записанного числа бед и только пока в её истории нет новых
+# коммитов кода: тронутую карточку суд истории судит целиком, как новую. Новую отметку и рост
+# старой против базы судимого диапазона суд называет долгом — иначе файл стал бы дверью.
+DEBT_MARKS = "docs/pipeline-debt.yaml"
+# Бумаги, карта и документы — не код: дописанная бумага не должна отнимать отметку.
+NOT_CODE = (".tasks/", "docs/", "память/", "dev-map.yaml", "STATE.md")
+
+
+def parse_debt_marks(text: str | None) -> dict[str, int]:
+    """Отметки; ValueError — файл не разобран: нечитаемые отметки не «долгов нет»."""
+    import yaml                      # доска и приёмка зовут модуль без отметок
+    try:
+        data = yaml.safe_load(text or "") or {}
+    except yaml.YAMLError as trouble:
+        raise ValueError(f"{DEBT_MARKS} не разобран: {trouble}") from trouble
+    if not isinstance(data, dict) or not all(type(n) is int and n > 0 for n in data.values()):
+        raise ValueError(f"{DEBT_MARKS} не разобран: ждём «карточка: число бед»")
+    return data
+
+
+def read_debt_marks(root) -> dict[str, int]:
+    path = Path(root) / DEBT_MARKS
+    return parse_debt_marks(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def grown_debt_marks(marks: dict[str, int], before: dict[str, int]) -> list[str]:
+    """Отметки, которых в before не было или стало больше."""
+    return [f"{card}: {before.get(card, 0)} → {n}" for card, n in sorted(marks.items()) if n > before.get(card, 0)]
+
+
+def last_code_day(commits) -> str:
+    """День последнего коммита кода; commits — [(день, [пути])], новые первыми. Кода нет — «»."""
+    return next((day for day, paths in commits if any(not p.startswith(NOT_CODE) for p in paths)), "")
+
+
+def debt_covered(mark: int | None, troubles: list, code_day: str, watershed: str) -> bool:
+    """Прощён ли долг карточки: в пределах отметки, и кода после водораздела нет."""
+    return mark is not None and len(troubles) <= mark and bool(watershed) and code_day <= watershed

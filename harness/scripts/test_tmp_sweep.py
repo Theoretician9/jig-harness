@@ -432,7 +432,7 @@ def fake_sudo(stand: Path) -> tuple[Path, Path]:
     bin_dir.mkdir()
     mark = stand / "sudo-звали"
     script = bin_dir / "sudo"
-    script.write_text(f"#!/bin/sh\necho \"$@\" >> '{mark}'\nexit 1\n", encoding="utf-8")
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{mark}'\nexit 1\n", encoding="utf-8")
     script.chmod(0o755)
     return bin_dir, mark
 
@@ -984,6 +984,8 @@ def case_t21_no_sudo():
         env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, f"код {result.returncode}: {result.stderr[-300:]}"
     assert mark.exists(), "sudo из PATH не спрошен — права судились не им"
+    asked = mark.read_text(encoding="utf-8").splitlines()
+    assert all(line.startswith("-n -l ") for line in asked), f"без права позвана сама команда под sudo: {asked}"
     assert "нет права видеть чужие процессы — шаг пропущен" in result.stdout, "нет причины"
     expect_intact(root, before)
     assert not [r for r in journal_rows(journal) if r.get("действие") == "удалено"]

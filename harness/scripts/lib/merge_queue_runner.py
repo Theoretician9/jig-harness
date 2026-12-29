@@ -96,7 +96,7 @@ def await_client(ctx: Context, call: ClientCall, yield_now=lambda: False) -> tup
             beaten = time.monotonic()
         if yield_now():
             stop_client(call)
-            raise ReleaseWaits()
+            raise PackYields()
         try:
             call.proc.wait(timeout=POLL_SECONDS)
             return call.result()
@@ -232,14 +232,14 @@ def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, s
         call = ClientCall(*gates_args(where, base, tip, report.fields["пакет_судили"]), "--ступени",
                           json.dumps(plan.stages, ensure_ascii=False), "--итог-в", out,
                           env=runner_client_env(ctx, env))
-        yield_now = lambda: release_waits(ctx) or cancelled()  # noqa: E731
+        yield_now = lambda: must_yield(ctx) or cancelled()  # noqa: E731
         try:
             # Гейты runner.yaml → здесь_pre_commit коробка пропускает, а коммит в ветке помощника их
             # не гонит (лёгкий путь pre-commit-gate.sh): их единственный судья — этот зов.
             if not same:
                 run_pre_commit(ctx, where, env, report, "--здесь", yield_now=yield_now)
             here = run_here_part(ctx, where, env, spans, plan, yield_now, judged_slot(ctx, report))
-        except (ReleaseWaits, Stop):
+        except (PackYields, Stop):
             stop_client(call)
             raise
         code, stdout, stderr = await_client(ctx, call, yield_now)
@@ -352,16 +352,17 @@ def finish_settling(call: ClientCall | None) -> None:
 def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, report: Report,
                   known: dict, picked: list | None = None) -> None:
     """Нынешний путь: pre-commit (если дерево не судил хук), затем выбор здесь."""
+    yield_now = lambda: must_yield(ctx) or cancelled()  # noqa: E731
     if same:
         report.fields["ворота_с"] = 0
         report.fields["ворота"] = f"то же дерево {same[:8]}"
     else:
-        run_pre_commit(ctx, where, env, report)
+        run_pre_commit(ctx, where, env, report, yield_now=yield_now)
     # Диапазон от master, на который сделан rebase: master идёт вперёд за время ворот, и чужие
     # коммиты иначе попадали бы в выбор ветки.
     try:
         run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,
-                      lambda: release_waits(ctx) or cancelled(), judged_slot(ctx, report), direct_only(ctx))
+                      yield_now, judged_slot(ctx, report), direct_only(ctx))
     except Stop:
         report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
         raise
@@ -444,7 +445,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
                           f"{checkout.stderr.strip()}")
         judge_traces(ctx, where, base, tip, report)
         env["HARNESS_GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
-        with judged_by_master(ctx, where, env, base, tip, report, lambda: release_waits(ctx) or cancelled()):
+        with judged_by_master(ctx, where, env, base, tip, report, lambda: must_yield(ctx) or cancelled()):
             judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
     finally:
         if shadow:

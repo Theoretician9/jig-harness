@@ -119,11 +119,11 @@ def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> 
                 fields.update(причина="не развёрнута", ступень="выбор")
                 raise Stop(3, f"ворота не запущены: ветка не развёрнута: {checkout.stderr.strip()}")
             with contextlib.nullcontext() if gated else judged_by_master(
-                    ctx, where, env, base, tip, entry.report, lambda: release_waits(ctx)):
+                    ctx, where, env, base, tip, entry.report, lambda: must_yield(ctx)):
                 if gated or checked_tree(ctx, tip):
                     fields["ворота_с"] = 0
                 else:
-                    run_pre_commit(ctx, where, env, entry.report)
+                    run_pre_commit(ctx, where, env, entry.report, yield_now=lambda: must_yield(ctx))
             picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
                                      "--диапазон", f"{base}..{tip}", "--прямые"],
                                     capture_output=True, text=True, errors="replace")
@@ -140,7 +140,7 @@ def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> 
             if ctx.slot_package:
                 fields["пакет_судили"] = package_view(ctx, base, tip)
             code, output, fields["выбор_с"] = run_in_slot(where, names, env, ctx.project, lambda: beat(ctx),
-                                                        lambda: release_waits(ctx), judged_slot(ctx, entry.report))
+                                                        lambda: must_yield(ctx), judged_slot(ctx, entry.report))
             fields["тяжёлых_с"] = heavy_seconds(output)
             if code:
                 say("\n".join(output.splitlines()[-40:]))
@@ -168,7 +168,7 @@ def split_fast(ctx: Context, pack: list) -> tuple[list, list]:
 
 def fast_lane_safely(ctx: Context, pack: list, rest: list) -> bool:
     """Исключение вне шагов одной ветки: не получившие итог (и быстрые, и rest той же пачки) — назад
-    в очередь, слиятель выходит с кодом 6; выпуск ждёт замок — все не слитые назад, rest не гоним.
+    в очередь, слиятель выходит с кодом 6; выпуск или срочная ждёт — все не слитые назад, rest не гоним.
     Истина — быстрая дорожка прошла нормально и rest можно вести прежним путём."""
     info = pack_info(pack)
     mark_pack(ctx, pack)
@@ -179,11 +179,11 @@ def fast_lane_safely(ctx: Context, pack: list, rest: list) -> bool:
         for entry in pack:
             if not entry.done:
                 send_back(ctx, entry, info, "лок-карты")
-    except ReleaseWaits:
-        say("выпуск ждёт замок: быстрый путь прекращён, заявки вернулись в очередь")
+    except PackYields:
+        reason = say_yield(ctx, info)
         for entry in pack + rest:
             if not entry.done:
-                send_back(ctx, entry, info, "выпуск")
+                send_back(ctx, entry, info, reason)
         return False
     except Exception as exc:  # noqa: BLE001
         trace = "\n".join(traceback.format_exc().splitlines()[-12:])

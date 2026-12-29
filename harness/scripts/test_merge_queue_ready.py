@@ -19,7 +19,15 @@
   п1 40 минут без слияния при отказах и заявках — одна весть с причиной, слияние прошло — погашена;
   п2 три пачки подряд без слияния — весть раньше порога;
   п3 долгая пачка без отказов, пустая очередь, отказ сразу после слияния — вести нет;
-  п4 дежурный, что сливает сам, следующему ходу не мешает.
+  п4 дежурный, что сливает сам, следующему ходу не мешает;
+  у1 срочная подаётся зовом: слиятеля нет — слита без хода дежурного; красная — код 3 и отметка с причиной;
+  у2 срочная при молодой пачке: ворота прерваны, пачка собрана заново со срочной во главе, счётчики
+     невиновной целы, деревья и дети прерванных ворот убраны; вторая срочная ту же пачку не прерывает;
+  у3 срочная при пачке старше порога и при пороге 0 — пачка доводится;
+  у4 срочная на стадии переноса в master — пачка доводится;
+  у5 ветка уже ждёт в очереди — отметка --первой делает срочной её заявку, второй заявки нет;
+  у6 слиятель-подача получил свой итог и вышел, а срочная ждёт — она слита без хода дежурного;
+  у7 дежурный занят предпроверкой отметок — срочная и поданные до того ветки сливаются, не ждут его.
 
 Стенд — из test_merge_queue.py: свой временный каталог, боевые журналы и канал не трогаются.
 Прогон: python3 scripts/test_merge_queue_ready.py [--случай <часть имени>]
@@ -373,10 +381,190 @@ def case_duty_free_while_merging(tmp: Path) -> None:
     mq.check("п4: первый слил обе", ("a.txt-p4\n", "b.txt-p4b\n"), (s.read("a.txt"), s.read("b.txt")))
 
 
+GATE_SECONDS = "15"   # столько стоят ворота стенда: срочная успевает встать посреди них
+
+
+def slow_duty(s: mq.Stand, **extra: str) -> subprocess.Popen:
+    return subprocess.Popen(s.argv("--дослужить"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=s.base,
+                            env=s.env(HEARTBEAT_DIR=str(s.base / "beats"), **{"MQ_STUB_SLEEP": GATE_SECONDS, **extra}))
+
+
+def urgent(s: mq.Stand, branch: str) -> tuple[int, str]:
+    code, _, out = s.queue(branch, "--готова", "--первой", HEARTBEAT_DIR=str(s.base / "beats"))
+    return code, out
+
+
+def cuts(s: mq.Stand) -> list:
+    return [row["data"]["ради"] for row in s.rows() if row["event"] == "mq.прервана"]
+
+
+def merged_packs(s: mq.Stand) -> list:
+    """Пачки слитых веток по порядку слияния, без повторов."""
+    packs = [row["data"]["пачка"]["ветки"] for row in s.rows() if row["event"] == "mq.слито"]
+    return [pack for number, pack in enumerate(packs) if pack not in packs[:number]]
+
+
+def busy_queue(tmp: Path, name: str, extra: dict | None = None, **keys: str) -> tuple:
+    """(стенд, ветка в пачке, дежурный, чьи ворота уже идут)."""
+    s = stand(tmp, name, **keys)
+    branch, where, _ = helper(s, f"{name}a", "a.txt")
+    mq.write_request(s, "заявки", branch, where, сирота=1, возвратов_хвостом=1, падений=1)
+    slow = slow_duty(s, **(extra or {}))
+    mq.check(f"{name}: стенд — ворота пачки идут", True, mq.wait_for(lambda: bool(s.gate_blocks()), 60, (slow,)))
+    return s, branch, slow
+
+
+def case_urgent_at_once(tmp: Path) -> None:
+    print("у1) срочная подаётся зовом, а не ходом дежурного")
+    s = stand(tmp, "u1", MERGE_QUEUE_PRESUBMIT="1")
+    branch, _, _ = helper(s, "u1", "a.txt")
+    code, _ = urgent(s, branch)
+    mq.check("у1: код 0, слита без хода дежурного", (0, True),
+             (code, mq.wait_for(lambda: s.read("a.txt") == "a.txt-u1\n", 30)))
+    mq.wait_for(lambda: mq.lock_free(s), 30)
+    red, _, _ = helper(s, "u1r", "c.txt")
+    s.change(s.proj, "c.txt", "master\n", "спорная правка")
+    code, out = urgent(s, red)
+    left = [mark for mark in marks(s) if mark["ветка"] == red]
+    mq.check("у1: красная предпроверка — код 3, причина сказана, отметка с ней", (3, True, True),
+             (code, "c.txt" in out, "c.txt" in str((left or [{}])[0].get("причина"))))
+
+
+def case_urgent_cuts_young(tmp: Path) -> None:
+    print("у2) срочная прерывает молодую пачку — один раз")
+    s, plain, slow = busy_queue(tmp, "u2")
+    fix, _, _ = helper(s, "u2b", "b.txt")
+    code, _ = urgent(s, fix)
+    mq.check("у2: прервана ради срочной, ворота не доведены", (0, True),
+             (code, mq.wait_for(lambda: cuts(s) == [fix], 10, (slow,))))
+    mq.check("у2: ворота новой пачки идут", True, mq.wait_for(lambda: len(s.gate_blocks()) == 2, 60, (slow,)))
+    row = (mq.rows_of(s, plain, "mq.возврат") or [{"data": {}}])[0]["data"]
+    mq.check("у2: невиновная возвращена с причиной «срочная», прочие счётчики прежние", ("срочная", 1, 1, 1),
+             tuple(row.get(key) for key in ("причина_возврата", "уступок_срочной", "возвратов_хвостом", "падений")))
+    taken = [mq.read_json(mq.mq_dir(s, "взяты") / name) for name in mq.mq_names(s, "взяты")]
+    mq.check("у2: счётчик «сирота» не вырос", {plain: 1, fix: 0}, {r["ветка"]: r["сирота"] for r in taken})
+    mq.check("у2: дерево прерванных ворот убрано", 1, len(s.mq_trees()))
+    late, _, _ = helper(s, "u2c", "c.txt")
+    urgent(s, late)
+    slow.wait(timeout=180)
+    mq.check("у2: вторая срочная пачку не прервала", [fix], cuts(s))
+    mq.check("у2: срочная во главе новой пачки, вторая — следующей", [[fix, plain], [late]], merged_packs(s))
+    mq.check("у2: ворот три — прерванные и по одним на пачку", 3, len(s.gate_blocks()))
+
+
+def case_urgent_cuts_selection(tmp: Path) -> None:
+    print("у2в) прерваны ворота выбора — их дети погашены")
+    s = stand(tmp, "u2v")
+    branch, where = s.tree("u2v")
+    s.change(where, "scripts/node_lib.py", "def verdict():\n    return 0  # u2v\n")
+    mq.write_request(s, "заявки", branch, where)
+    slow = slow_duty(s, MQ_STUB_SLEEP="", MQ_STUB_GATES_SLEEP=GATE_SECONDS)
+    pid_file = s.logs / "stub-gates-sleep.pid"
+    mq.check("у2в: выбор идёт", True,
+             mq.wait_for(lambda: pid_file.exists() and bool(pid_file.read_text().strip()), 60, (slow,)))
+    child = int(pid_file.read_text())
+    fix, _, _ = helper(s, "u2w", "b.txt")
+    urgent(s, fix)
+    mq.check("у2в: прервана, дитя ворот погашено", (True, False),
+             (mq.wait_for(lambda: cuts(s) == [fix], 10, (slow,)), mq.alive(child)))
+    slow.wait(timeout=180)
+    mq.check("у2в: слиты одной пачкой", [[fix, branch]], merged_packs(s))
+
+
+def case_urgent_spares_old(tmp: Path) -> None:
+    print("у3) пачка старше порога или порог 0 — не прерывается")
+    for name, limit in (("u3", "0.001"), ("u3off", "0")):
+        s, plain, slow = busy_queue(tmp, name, MERGE_QUEUE_URGENT_CUT_MIN=limit)
+        fix, _, _ = helper(s, f"{name}b", "b.txt")
+        urgent(s, fix)
+        slow.wait(timeout=180)
+        mq.check(f"{name}: пачка доведена, срочная — следующей", ([], [[plain], [fix]], 2),
+                 (cuts(s), merged_packs(s), len(s.gate_blocks())))
+
+
+def case_urgent_spares_transfer(tmp: Path) -> None:
+    print("у4) перенос в master и пакет не прерываются")
+    s, plain, slow = busy_queue(tmp, "u4", {"MQ_STUB_SLEEP": "", "MQ_TEST_PAUSE": "после_ff:12"})
+    mq.check("у4: master сдвинут, пакет ещё нет", True, mq.wait_for(mq.pause_mark(s, "после_ff").exists, 60, (slow,)))
+    fix, _, _ = helper(s, "u4b", "b.txt")
+    urgent(s, fix)
+    mq.check("у4: срочная встала, пока пачка переносится", (1, 1),
+             (len(mq.mq_names(s, "заявки")), len(mq.mq_names(s, "взяты"))))
+    slow.wait(timeout=180)
+    mq.check("у4: пачка доведена, срочная — следующей", ([], [[plain], [fix]]), (cuts(s), merged_packs(s)))
+
+
+def case_urgent_from_queue(tmp: Path) -> None:
+    print("у5) ждущая заявка становится срочной")
+    s, plain, slow = busy_queue(tmp, "u5")
+    fix, where, _ = helper(s, "u5b", "b.txt")
+    mq.write_request(s, "заявки", fix, where)
+    urgent(s, fix)
+    mq.check("у5: пачка прервана ради неё", True, mq.wait_for(lambda: cuts(s) == [fix], 10, (slow,)))
+    slow.wait(timeout=180)
+    mq.check("у5: слиты одной пачкой, заявка была одна", ([[fix, plain]], 1),
+             (merged_packs(s), len(mq.rows_of(s, fix, "mq.слито"))))
+
+
+def lands(s: mq.Stand, branch: str, *procs: subprocess.Popen) -> bool:
+    """Ветка слита — по журналу: файл в дереве git на миг снимает, и чтение в этот миг роняет пробу."""
+    return mq.wait_for(lambda: bool(mq.rows_of(s, branch, "mq.слито")), 150, procs)
+
+
+def case_urgent_after_submitter(tmp: Path) -> None:
+    # Поломка: слиятель — чья-то подача; её итог готов, замок отпущен, а срочная лежит до хода крона.
+    print("у6) слиятель вышел со своим итогом — срочная не ждёт крона")
+    s = stand(tmp, "u6", MERGE_QUEUE_URGENT_CUT_MIN="0")
+    branch, _, _ = helper(s, "u6a", "a.txt")
+    beats = str(s.base / "beats")
+    slow = subprocess.Popen(s.argv(branch), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=s.base,
+                            env=s.env(HEARTBEAT_DIR=beats, MQ_STUB_SLEEP="8"))
+    mq.check("у6: стенд — ворота подачи идут", True, mq.wait_for(lambda: bool(s.gate_blocks()), 60, (slow,)))
+    fix, _, _ = helper(s, "u6b", "b.txt")
+    urgent(s, fix)
+    slow.wait(timeout=120)
+    mq.check("у6: срочная слита", True, lands(s, fix))
+    mq.wait_for(lambda: mq.lock_free(s), 30)
+
+
+def case_urgent_duty_busy(tmp: Path) -> None:
+    # Поломка: замок дежурного держит долгая предпроверка чужой отметки, и слить поданное некому.
+    print("у7) дежурный подаёт отметки — поданное сливается рядом")
+    s = stand(tmp, "u7")
+    first, _, _ = helper(s, "u7a", "a.txt")
+    second, where, _ = helper(s, "u7b", "b.txt")
+    for branch in (first, second):
+        s.queue(branch, "--готова")
+        time.sleep(1.1)   # порядок подачи — по секундам отметки
+    # Вторая — без дерева: его заводит дежурный, и хук держит его на ней, как долгая предпроверка.
+    mq.git(s.proj, "worktree", "remove", "--force", str(where))
+    mq.git(s.proj, "config", "core.hooksPath", str(s.base / "hooks"))
+    hold = s.base / "держать"
+    hold.touch()
+    mq.Stand.write(s.base, "hooks/post-checkout", '#!/bin/sh\ncase "$PWD" in */q-u7b) n=0\n'
+                   f'while [ -e "{hold}" ] && [ $n -lt 400 ]; do sleep 1; n=$((n + 1)); done;; esac\n')
+    (s.base / "hooks/post-checkout").chmod(0o755)
+    busy = slow_duty(s, MQ_STUB_SLEEP="")
+    merged = lands(s, first, busy)
+    mq.check("у7: первая слита, пока дежурный на второй", (True, None, [second]),
+             (merged, busy.poll(), [mark["ветка"] for mark in marks(s)]))
+    mq.wait_for(lambda: mq.lock_free(s), 30)
+    fix, _, _ = helper(s, "u7c", "c.txt")
+    urgent(s, fix)
+    merged = lands(s, fix, busy)
+    mq.check("у7: срочная слита при занятом дежурном", (True, None), (merged, busy.poll()))
+    hold.unlink()
+    busy.wait(timeout=180)
+    mq.check("у7: вторая слита следом", "b.txt-u7b\n", s.read("b.txt"))
+
+
 CASES = (case_ready_submitted, case_ready_after, case_ready_moved, case_ready_red, case_ready_idle,
          case_ready_refused, case_ready_poisoned, case_ready_deadlock,
          case_blocked_returns, case_blocked_limits, case_orphan_returns,
-         case_drought, case_drought_packs, case_no_drought, case_duty_free_while_merging)
+         case_drought, case_drought_packs, case_no_drought, case_duty_free_while_merging,
+         case_urgent_at_once, case_urgent_cuts_young, case_urgent_cuts_selection, case_urgent_spares_old,
+         case_urgent_spares_transfer, case_urgent_from_queue, case_urgent_after_submitter,
+         case_urgent_duty_busy)
 
 
 def main() -> int:

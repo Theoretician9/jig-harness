@@ -2,7 +2,7 @@
 """Очередь слияния: ветки помощников → master основного дерева, пачкой под одним замком.
 
     python3 scripts/merge-queue.py <ветка|путь-дерева> [--json]
-    python3 scripts/merge-queue.py <ветка> --готова [--после <ветка>] [--первой]   # подаст дежурный
+    python3 scripts/merge-queue.py <ветка> --готова [--после <ветка>] [--первой]   # подаст дежурный, срочную — сразу
     python3 scripts/merge-queue.py --убрать [--json]
 
 Помощник работает в своём дереве `<проект>/.claude/worktrees/agent-*`; сюда он
@@ -56,7 +56,7 @@ LIB_DIR = HERE / "lib"
 # Тело очереди — части lib/merge_queue_<имя>.py. Все прочитаны здесь, до работы: слияние меняет код на
 # диске под идущим процессом, и часть, взятая позже, была бы уже другой версии.
 PARTS = ("context", "trees", "rebase", "gates", "runner", "master", "package", "watch", "requests",
-         "chain", "speculative", "pack", "held", "fast", "serve", "presubmit", "ready", "submit")
+         "chain", "speculative", "pack", "held", "fast", "serve", "presubmit", "quick", "ready", "submit")
 PART_FILES = tuple(LIB_DIR / f"merge_queue_{part}.py" for part in PARTS)
 RUNNING_CODE = sys._getframe().f_code
 try:
@@ -158,12 +158,15 @@ MERGED_RESULTS = {RESULTS[0], RESULTS[9], RESULTS[10]}
 # её по кругу.
 RETURN_COUNTERS = {"хвост": "возвратов_хвостом", "выпуск": "уступок_выпуску", "исключение": "падений",
                    "лок-карты": "уступок_локу_карты", "сосед": "уступок_соседу",
-                   "замок-индекса": "отказов_замком_индекса", "мешают-правки": "отказов_помехой"}
+                   "замок-индекса": "отказов_замком_индекса", "срочная": "уступок_срочной",
+                   "мешают-правки": "отказов_помехой"}
 # Причина возврата, с которой заявка сразу ложится в держатся/, → код итога её подаче.
 BLOCKED = "мешают-правки"
 HELD_AT_ONCE = {"замок-индекса": 6, BLOCKED: 4}
 # Знак «выпуск ждёт замок» кладёт publish.sh: «<pid> <время>».
 RELEASE_SIGN = "выпуск-ждёт"
+# Знак «встала срочная заявка»: имя её файла в заявки/. Снимает забор пачки.
+URGENT_SIGN = "срочная-ждёт"
 WEED_DETAILS = "docs/dev-map-подробности.yaml"
 QUEUE_DIRS = ("заявки", "взяты", "итоги", "отменены", "битые", HELD)
 POLL_SECONDS = 0.5
@@ -218,7 +221,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--дослужить", action="store_true", dest="duty")
     parser.add_argument("--первой", action="store_true", dest="first",
-                        help="заявка встаёт в голову очереди (ускоритель самой очереди)")
+                        help="срочная: встаёт в голову очереди и прерывает молодую пачку")
     parser.add_argument("--доставить-ключи", nargs=2, metavar=("SHA_ДО", "SHA_ПОСЛЕ"), dest="deliver",
                         help="разовый проход ключей образца для уже влитого изменения, без слияния")
     parser.add_argument("--без-предпроверки", metavar="ПРИЧИНА", dest="skip_presubmit",
@@ -258,8 +261,8 @@ def main(argv: list[str]) -> int:
     if args.duty:
         duty = take_duty(ctx)
         if duty is None:
-            print("merge-queue: дежурный уже идёт — второй не нужен")
-            return 0
+            print("merge-queue: дежурный уже идёт — второй только сливает стоящее")
+            return merge_waiting(ctx) if list_names(ctx.queue_dir / "заявки") else 0
         # Свой журнал: run.* дежурного не мешаются в итоги, которые считают commit-friction и отчёт.
         return events.run(SRC, lambda: serve_orphans(ctx, duty), journal="merge-queue-duty",
                           name="merge-queue-duty", heartbeat="merge-queue")

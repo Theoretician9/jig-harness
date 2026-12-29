@@ -178,15 +178,18 @@ def task_block(out, task_id):
     return "\n".join(rows)
 
 
+def judge(env):
+    done = subprocess.run([sys.executable, str(REPO / "scripts" / "check-pipeline.py"), "--по-истории"],
+                          cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
+    return done.stdout + done.stderr
+
+
 def main():
     try:
         env = environment()
         os.environ.update(env)
         build_repo(SIGNED)
-        done = subprocess.run([sys.executable, str(REPO / "scripts" / "check-pipeline.py"),
-                               "--по-истории"], cwd=REPO, env=env, capture_output=True,
-                              text=True, timeout=600)
-        out = done.stdout + done.stderr
+        out = judge(env)
         clean, touching = task_block(out, "hr.clean"), task_block(out, "hr.touching")
         cases.check("стенд: обе крупные задачи судимы (у них нет бумаг)", (True, True),
                     (bool(clean), bool(touching)))
@@ -207,6 +210,16 @@ def main():
                     WHERE_BAD in task_block(out, "hr.foreign"))
         cases.check("места ответа не было и на подписи — долг", True,
                     WHERE_BAD in task_block(out, "hr.papers"))
+        memory = LOG_DIR / "security-fingerprints.json"
+        known = json.loads(memory.read_text(encoding="utf-8")) if memory.exists() else {}
+        # Подписи hr.foreign, hr.papers, hr.never и дерево HEAD у hr.own и hr.never.
+        cases.check("отпечатки запомнены", 5, len(known))
+        cases.check("прогон с памятью: вердикт тот же", out, judge(env))
+        memory.write_text(json.dumps(dict.fromkeys(known, "f" * 64)), encoding="utf-8")
+        cases.check("ответ берётся из памяти: подменённая память старит бумагу", True,
+                    STALE in task_block(judge(env), "hr.foreign"))
+        memory.write_text("{битый", encoding="utf-8")
+        cases.check("битая память — счёт заново, вердикт тот же", out, judge(env))
         if not cases.ok:
             print(out)
     finally:

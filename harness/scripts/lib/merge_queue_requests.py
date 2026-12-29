@@ -222,6 +222,8 @@ def claim_pack(ctx: Context) -> list[Entry]:
     карту тоже — её правит почти каждая ветка, и пачки выродились бы в одну (конфликт по карте
     остаётся кодом 1). Реестры ctx.pack_registries — тоже: соседей по ним сводит extend_chain.
     Первая берётся всегда, поэтому пропущенная начнёт следующую пачку."""
+    # Знак снимается до чтения заявок: срочная, что лежит, войдёт сюда, а вставшая позже знак положит снова.
+    (ctx.queue_dir / URGENT_SIGN).unlink(missing_ok=True)
     taken: list[Entry] = []
     exempt = set(built_files(ctx.project, "master")) | {MAP, *ctx.pack_registries}
     held: set[str] = set()

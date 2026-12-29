@@ -22,8 +22,8 @@ class IndexBusy(Stop):
     """Замок индекса основного дерева пережил ожидание слияния: отказ, а заявка остаётся лежать."""
 
 
-class ReleaseWaits(Exception):
-    """Выпуск ждёт замок: пачка прекращена между прогонами ворот."""
+class PackYields(Exception):
+    """Пачка прекращена посреди ворот: выпуск ждёт замок или встала срочная заявка (ctx.cut_for)."""
 
 
 class MapLockBusy(Exception):
@@ -38,11 +38,29 @@ def release_waits(ctx: Context) -> bool:
     return True
 
 
+def urgent_waits(ctx: Context) -> bool:
+    """Идущую пачку пора прервать ради срочной заявки (знак кладёт raise_urgent). Спрашивают только
+    ворота, поэтому перенос в master и пакет не прерываются. Ответ «да» держится до конца пачки: два
+    прогона спекулятивной пачки обязаны услышать одно и то же."""
+    if not ctx.cut_for and time.monotonic() < ctx.cut_until:
+        try:
+            name = (ctx.queue_dir / URGENT_SIGN).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        if name and (ctx.queue_dir / "заявки" / name).exists():
+            ctx.cut_for = name
+    return bool(ctx.cut_for)
+
+
+def must_yield(ctx: Context) -> bool:
+    return release_waits(ctx) or urgent_waits(ctx)
+
+
 def yield_to_release(ctx: Context) -> None:
     """Пачка с красной веткой делит себя часами, пачки идут подряд — выпуск ждал бы замок дольше
-    своего предела (30.11). Уступаем между прогонами: начатый прогон доводится."""
-    if release_waits(ctx):
-        raise ReleaseWaits()
+    своего предела. Уступаем и ему, и срочной заявке: между прогонами и посреди них."""
+    if must_yield(ctx):
+        raise PackYields()
 
 
 class Report:
@@ -112,6 +130,10 @@ class Context:
         # Предпроверка подачи (конфликт, карта, трейлер, тексты мутаций) до заявки; "0" — без неё.
         self.presubmit = values.get("MERGE_QUEUE_PRESUBMIT") != "0"
         self.judge_seconds = float(values.get("MERGE_QUEUE_PRESUBMIT_JUDGE_S") or 300)
+        # Быстрая проверка выбора — не дольше стольких секунд по журналу ("0" — предпроверка их не гонит),
+        # а все вместе — не дольше общего потолка.
+        self.quick_seconds = float(values.get("MERGE_QUEUE_PRESUBMIT_QUICK_S") or 10)
+        self.quick_total = float(values.get("MERGE_QUEUE_PRESUBMIT_QUICK_TOTAL_S") or 60)
         self.abandoned_hours, self.abandoned_window = abandoned.settings(values)
         self.mq_dir = self.project / ".claude" / "worktrees"
         self.queue_dir = self.log_dir / "merge-queue"
@@ -134,6 +156,8 @@ class Context:
         self.own_commits: set[str] = set()
         # Пути этих коммитов, которых общий индекс ещё не знает: он был занят.
         self.unindexed: set[str] = set()
+        # До какого мига идущую пачку можно прервать ради срочной (ставит mark_pack) и ради какой прервана.
+        self.cut_until, self.cut_for = 0.0, ""
 
     @property
     def speculative(self) -> bool:
@@ -154,6 +178,8 @@ class Context:
 
     def read_pack_keys(self, values: dict) -> None:
         self.pack_registries = PACK_REGISTRIES if values.get("MERGE_QUEUE_PACK_REGISTRIES") != "0" else ()
+        # Пачку моложе стольких секунд прерывает срочная заявка; "0" — не прерывает никакую.
+        self.urgent_cut_seconds = float(values.get("MERGE_QUEUE_URGENT_CUT_MIN") or 8) * 60
 
     def refresh_pack_keys(self) -> None:
         """До забора, один раз на пачку: забор и сборка цепочки обязаны видеть одно значение."""

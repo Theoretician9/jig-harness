@@ -197,6 +197,10 @@ def read_holders():
     reader = os.environ.get("HARNESS_HOLDERS_READER") or HOLDERS_READER
     cmd = ["sudo", "-n", reader, "--держатели"]
     try:
+        # Право — первым: отказ самой команде sudo шлёт тревогой хозяину машины.
+        allowed = subprocess.run(["sudo", "-n", "-l", *cmd[2:]], capture_output=True, timeout=30)
+        if allowed.returncode:
+            return NoRight(f"sudo -n -l не пускает {reader}: код {allowed.returncode}")
         result = subprocess.run(cmd, capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return NoRight(str(exc))

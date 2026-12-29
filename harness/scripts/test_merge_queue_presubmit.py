@@ -60,9 +60,13 @@
     определения и кириллическое имя в bash; «отправители» в списке названы.
   * п37 крупная работа карточки в wip без spec: — отказ «пайплайн» с ценой, как у ворот; со spec:, с дверью
     коммита и когда объём дал собранный документ — не отказ.
+  * п38 быстрая проверка выбора очереди (судит весь код, как «реестр /tmp») красна на дереве слияния —
+    отказ с её именем и выводом; красна и на master — строка, а не отказ;
+  * п39 долгая по замеру не зовётся; без замера и не вошедшая в общий потолок названы; порог 0 — не зовутся;
+  * п40 проверку, которую берёт только полный выбор (перепись читателей), предпроверка не зовёт: её судит очередь.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
-Прогон: python3 scripts/test_merge_queue_presubmit.py
+Прогон: python3 scripts/test_merge_queue_presubmit.py [--случай <часть имени>]
 """
 from __future__ import annotations
 
@@ -71,6 +75,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -815,6 +820,102 @@ def case_inputs_rebuilt(tmp: Path) -> None:
     mq.check("п35: документ отстал в дереве слияния — пересобран, чисто", (0, []), checked_branch(s, branch)[:2])
 
 
+READER = "scripts/probe_reader.py"
+# Судит все файлы разом: приметы обеих сторон вместе — красная, как создатель каталога без записи в реестре.
+READER_TEXT = ("import pathlib, sys\n"
+               "text = ''.join(p.read_text() for p in sorted(pathlib.Path('scripts').glob('mark_*.py')))\n"
+               "both = 'левая' in text and 'правая' in text\n"
+               "print('приметы вместе' if both else 'чисто')\nsys.exit(both)\n")
+
+
+def quick_stand(tmp: Path, name: str, seconds: dict, **keys: str) -> mq.Stand:
+    """Стенд с проверками-читателями «читатель» и «читатель-второй» и журналом их секунд."""
+    s = stand(tmp, name)
+    anchor = 'проверка "проба-вторая" python3 scripts/probe_other.py\n'
+    gates = s.read("scripts/gates.sh")
+    # Вывод красной — после её строки, как у боевого _gates_print_block; заглушка печатает его раньше.
+    plain, solo = '    "$@" || {', '"$solo"; red=1; }'
+    assert [gates.count(text) for text in (anchor, plain, solo)] == [1, 1, 1]
+    gates = gates.replace(plain, '    said=$("$@" 2>&1) || {').replace(solo, '"$solo"; sed "s/^/       /" <<< "$said"; red=1; }')
+    second = READER.replace("reader", "second")
+    train = s.read("harness/config/release-train.yaml") + "входы_проб:\n" + "".join(
+        f"  {rel}: ['scripts/mark_*.py']\n" for rel in (READER, second))
+    files = {READER: READER_TEXT, second: "print('второй')\n", "harness/config/release-train.yaml": train,
+             "scripts/gates.sh": gates.replace(anchor, anchor + f'проверка "читатель" python3 {READER}\n'
+                                               f'проверка "читатель-второй" python3 {second}\n')}
+    mq.commit_files(s.proj, files, "читатели")
+    mq.commit_files(s.pkg, {"harness/" + rel: text for rel, text in files.items() if rel.startswith("scripts/")},
+                    "читатели в пакете")
+    mq.set_conf(s, **keys)
+    (s.logs / "runner").mkdir()
+    (s.logs / "runner" / "gates-timing.jsonl").write_text("".join(
+        json.dumps({"event": "gate.check", "data": {"name": check, "secs": secs, "rc": 0}}, ensure_ascii=False) + "\n"
+        for check, secs in seconds.items()), encoding="utf-8")
+    return s
+
+
+def quick_verdict(s: mq.Stand, name: str, text: str = "x = 'левая'\n") -> tuple[int, list, str, list]:
+    """(код, отказы, вывод, какие проверки шли)."""
+    branch, wt = s.tree(name)
+    s.change(wt, "scripts/mark_branch.py", text, "правка ветки")
+    if "master" not in mq.git(s.proj, "log", "--format=%s"):
+        mq.commit_files(s.proj, {"scripts/mark_master.py": "y = 'правая'\n"}, "master ушёл")
+    code, data, out = s.queue(branch, "--только-предпроверка", "--json")
+    found = [(f.get("класс"), f.get("где")) for f in data.get("предпроверка") or []]
+    return code, found, out, [line for line in s.gates_sh_log() if line.startswith("проверка=")]
+
+
+def case_quick_red(tmp: Path) -> None:
+    # Поломка: секундная проверка-читатель красна только в очереди — круг ворот и деление пачки.
+    print("п38) быстрая проверка красна на дереве слияния — отказ до заявки")
+    s = quick_stand(tmp, "p38", {"читатель": 1, "читатель-второй": 1})
+    code, found, out, _ = quick_verdict(s, "p38a")
+    mq.check("п38: код 3, названа проверка", (3, [("быстрая проверка", "читатель")]), (code, found))
+    mq.check("п38: вывод проверки показан", True, "приметы вместе" in out)
+    mq.check("п38: зелёная быстрая — чисто", (0, []), quick_verdict(s, "p38b", "x = 'иная'\n")[:2])
+    mq.commit_files(s.proj, {"scripts/mark_other.py": "z = 'левая'\n"}, "master красен")
+    code, found, out, _ = quick_verdict(s, "p38c")
+    mq.check("п38: красна и на master — не отказ, названа", (0, [], True),
+             (code, found, "читатель: красна и на master" in out))
+
+
+def case_quick_limits(tmp: Path) -> None:
+    # Поломка: гонится долгая проверка; пропуск молчит.
+    print("п39) замер решает, что гнать; негнанное названо")
+    second = "проверка=читатель-второй"
+    for name, seconds, keys, ran, said in (
+            ("p39a", {"читатель": 40, "читатель-второй": 1}, {}, [second], ""),
+            ("p39b", {"читатель-второй": 1}, {}, [second], "нет замера: читатель"),
+            ("p39c", {"читатель": 4, "читатель-второй": 3}, {"MERGE_QUEUE_PRESUBMIT_QUICK_TOTAL_S": "5"}, [second],
+             "не вошли в 5 с: читатель"),
+            ("p39d", {"читатель": 4, "читатель-второй": 3}, {"MERGE_QUEUE_PRESUBMIT_QUICK_S": "3.5"}, [second], ""),
+            ("p39e", {"читатель": 1, "читатель-второй": 1}, {"MERGE_QUEUE_PRESUBMIT_QUICK_S": "0"}, [], "")):
+        code, found, out, seen = quick_verdict(quick_stand(tmp, name, seconds, **keys), name)
+        mq.check(f"п39: {name} — шли только быстрые, отказа нет", (0, [], ran), (code, found, seen))
+        mq.check(f"п39: {name} — сказано «{said}»", True, said in out)
+
+
+def case_quick_cheap_rules(tmp: Path) -> None:
+    # Поломка: быстрые ищутся полным выбором — минуты на занятой машине, которые очередь платит ещё раз.
+    print("п40) полный выбор остаётся очереди")
+    s = quick_stand(tmp, "p40", {"читатель": 1, "читатель-второй": 1, "читатель-дальний": 1})
+    far = "scripts/probe_far.py"
+    declared = 'проверка "читатель-второй"'
+    files = {far: "print(open('scripts/mark_branch.py').read())\n", "scripts/gates.sh": s.read("scripts/gates.sh").replace(
+        declared, f'проверка "читатель-дальний" python3 {far}\n{declared}')}
+    mq.commit_files(s.proj, files, "дальний читатель")
+    mq.commit_files(s.pkg, {"harness/" + rel: text for rel, text in files.items()}, "дальний в пакете")
+    branch, wt = s.tree("p40")
+    s.change(wt, "scripts/mark_branch.py", "x = 'левая'\n", "правка ветки")
+    picked = subprocess.run([sys.executable, str(mq.QUEUE.parent / "select-checks.py"), "--корень", str(wt), "--имена",
+                             "--диапазон", "master..HEAD"], capture_output=True, text=True).stdout.strip()
+    mq.check("п40: стенд — полный выбор дальнего берёт", True, "читатель-дальний" in picked.split("|"))
+    code, _, _ = s.queue(branch, "--только-предпроверка", "--json")
+    seen = [line for line in s.gates_sh_log() if line.startswith("проверка=")]
+    mq.check("п40: шли только взятые дешёвыми правилами", (0, ["проверка=читатель", "проверка=читатель-второй"]),
+             (code, sorted(seen)))
+
+
 CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
          case_pipeline_auto, case_pipeline_missing, case_pipeline_ok, case_pipeline_size,
          case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry,
@@ -824,7 +925,7 @@ CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_m
          case_texts_unrun, case_list_broken, case_check_renamed, case_package_moves, case_judge_data,
          case_table_broken, case_built_deleted, case_traces, case_map_judge_crashed,
          case_untracked_in_main, case_inputs_checks, case_inputs_rebuilt,
-         case_listed_reds)
+         case_listed_reds, case_quick_red, case_quick_limits, case_quick_cheap_rules)
 
 
 def run_case(case, tmp: Path) -> None:
@@ -835,6 +936,11 @@ def run_case(case, tmp: Path) -> None:
 
 
 def main() -> int:
+    only = sys.argv[2] if sys.argv[1:2] == ["--случай"] and len(sys.argv) == 3 else ""
+    cases = [case for case in CASES if only in case.__name__]
+    if not cases:
+        print(f"--случай {only}: ни одного случая — провал")
+        return 1
     if not shutil.which("git"):
         print("нет git — проба не судит")
         return 1
@@ -844,9 +950,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="mq-presubmit-") as raw:
         # У каждого случая свой стенд, а время уходит на git и python стенда — случаи идут рядом.
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda case: run_case(case, Path(raw)), CASES))
+            list(pool.map(lambda case: run_case(case, Path(raw)), cases))
     print(f"SELFTEST: {'зелёный' if not mq.failed else 'КРАСНЫЙ'} ({mq.checked} проверок, "
-          f"{len(CASES)} случаев, неудач {mq.failed})")
+          f"{len(cases)} случаев, неудач {mq.failed})")
     return 1 if mq.failed else 0
 
 

@@ -12,7 +12,8 @@ def ready_key(branch: str) -> str:
 
 
 def mark_ready(ctx: Context, target: str, after: str | None, first: bool) -> None:
-    """--готова: отметка файлом, подаёт дежурный. Повторная отметка заменяет прежнюю с её причиной."""
+    """--готова: отметка файлом, подаёт дежурный, а срочную — сам зов. Повторная отметка заменяет
+    прежнюю с её причиной."""
     tree = find_tree(ctx, target)
     require_clean(tree)
     branch = tree["branch"]
@@ -20,10 +21,50 @@ def mark_ready(ctx: Context, target: str, after: str | None, first: bool) -> Non
         raise Stop(2, f"ветка {branch} не может ждать саму себя")
     if after and not rev(ctx.project, f"refs/heads/{after}") and not landed(ctx, after, queue_outcomes(ctx)):
         raise Stop(2, f"зависимости {after} нет ни веткой, ни слитой")
-    write_json_atomic(ready_file(ctx, branch), {
+    mark = {
         "ветка": branch, "sha": rev(ctx.project, f"refs/heads/{branch}"), "после": after, "первой": first,
-        "кто": os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("USER") or "?", "когда": now_iso()})
+        "кто": os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("USER") or "?", "когда": now_iso(),
+        "подаёт": os.getpid() if first else None}
+    write_json_atomic(ready_file(ctx, branch), mark)
+    if first and submit_first(ctx, mark):
+        return
     say("отмечена готовой: подаст дежурный" + (f" после слияния {after}" if after else ""))
+
+
+def submit_first(ctx: Context, mark: dict) -> bool:
+    """Срочная не ждёт захода дежурного: тот же путь подачи, но сразу. Ложь — подавать рано (зависимость
+    не слита, вершина сдвинулась): отметка осталась дежурному. Отказ предпроверки — код 3 и отметка с причиной."""
+    require_main_on_master(ctx)
+    submit_marked(ctx, mark, queue_outcomes(ctx))
+    try:
+        left = json.loads(ready_file(ctx, mark["ветка"]).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        say("срочная подана: встанет первой")
+        wake_merger(ctx)
+        return True
+    if left.get("причина"):
+        raise QueueStop(3, f"срочная не подана: {left['причина']}", {"причина": "не подана"}, journal=False)
+    return False
+
+
+def wake_merger(ctx: Context) -> None:
+    """Слиятеля нет — дежурный зовётся сейчас, а не ходом крона. Своей сессией: слияние переживает зов."""
+    lock = try_lock(ctx)
+    if lock is None:
+        return
+    lock.close()
+    with (ctx.log_dir / "merge-queue-duty.log").open("a", encoding="utf-8") as log:
+        subprocess.Popen([sys.executable, str(HERE / "merge-queue.py"), "--дослужить"], cwd=ctx.project,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def being_submitted(mark: dict) -> bool:
+    """Срочную сейчас подаёт её зов. Умер, не подав, — отметка снова за дежурным."""
+    try:
+        os.kill(int(mark.get("подаёт") or ""), 0)
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 def queue_outcomes(ctx: Context) -> dict:
@@ -90,6 +131,8 @@ def submit_marked(ctx: Context, mark: dict, last: dict) -> None:
     # Подана руками мимо отметки: ждёт в очереди или слита (ветка сдвинута на влитое либо снята).
     if (found and not (ctx.queue_dir / HELD / found[0]).exists()
             or ended.get("итог") in MERGED_RESULTS and ended["ts"] >= requested_at({"подано": mark["когда"]})):
+        if found and mark.get("первой"):
+            make_first(ctx, *found)
         return drop_ready(ctx, branch)
     if tip != mark["sha"]:
         return refuse_ready(ctx, mark, f"вершина сдвинулась после отметки {mark['sha'][:10]}")
@@ -128,6 +171,11 @@ def submit_ready(ctx: Context) -> None:
         return
     last = queue_outcomes(ctx)
     for mark in sorted(marks, key=lambda mark: mark["когда"]):
+        if being_submitted(mark):
+            continue
+        # Предпроверка каждой — минуты: поданное до неё сливает другой процесс, а не этот после последней.
+        if list_names(ctx.queue_dir / "заявки"):
+            wake_merger(ctx)
         try:
             submit_marked(ctx, mark, last)
         except Exception:  # noqa: BLE001 — одна отметка не роняет дежурного: за ним слияние всей очереди

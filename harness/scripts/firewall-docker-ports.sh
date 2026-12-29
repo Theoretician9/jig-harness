@@ -41,6 +41,11 @@ CEPOCHKA="DOCKER-USER"
 POD_ROOT=""
 [ "$(id -u)" = "0" ] || POD_ROOT="sudo -n"
 
+# Право спрашивается первым: отказ самой команде sudo шлёт тревогой хозяину машины.
+est_pravo() {  # $@ = команда
+    [ -z "$POD_ROOT" ] || $POD_ROOT -l "$@" >/dev/null 2>&1
+}
+
 # Внешний интерфейс берётся у ядра, а не вшивается: на чужой машине он не eth0
 # (гейт check-host-independence.py). Переменная окружения — только для проб.
 vneshnij_interfejs() {
@@ -177,6 +182,20 @@ STUB_KONEC
     proba "БОЛЬНОЙ: после сбоя цепочка закрыта (DROP среди поставленных после -F)" "да" \
           "$(sed -n '/^-F/h;/^-F/!H;${x;p}' "$LOG" | grep -q -- '-j DROP' && echo да || echo нет)"
 
+    # БОЛЬНОЙ: без права sudo сама команда не зовётся ни сверкой, ни постановкой.
+    DVOR=$(mktemp -d); trap 'rm -f "$STUB" "$LOG"; rm -rf "$DVOR"' EXIT
+    printf '#!/bin/sh\necho 1000\n' > "$DVOR/id"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/calls"\nexit 1\n' "$DVOR" > "$DVOR/sudo"
+    chmod +x "$DVOR/id" "$DVOR/sudo"
+    for DOVOD in --проверить ""; do
+        : > "$DVOR/calls"; KOD=0
+        SLOVA=$(PATH="$DVOR:$PATH" FIREWALL_IFACE=proba0 bash "$SAM" $DOVOD 2>&1) || KOD=$?
+        proba "БОЛЬНОЙ: нет права sudo (${DOVOD:-постановка}) — спрошено право, команда не звана" "1 0" \
+              "$(grep -c '^-n -l ' "$DVOR/calls" || true) $(grep -vc '^-n -l ' "$DVOR/calls" || true)"
+        proba "нет права (${DOVOD:-постановка}) — код и слова" "$([ -n "$DOVOD" ] && echo '77 не проверено' || echo '1 нет права sudo')" \
+              "$KOD $(grep -o 'не проверено\|нет права sudo' <<< "$SLOVA" | head -1)"
+    done
+
     [ "$ok" = 1 ] && { echo "самотест: всё зелено"; exit 0; }
     echo "самотест: есть красное"; exit 1
 fi
@@ -201,6 +220,11 @@ fi
 if [ "${1:-}" = "--проверить" ]; then
     bedy=0
     for semja in iptables ip6tables; do
+        if ! est_pravo "$semja" -S "$CEPOCHKA"; then
+            printf '%s: не проверено — нет права sudo читать правила (%s -S %s); это НЕ «правил нет»\n' \
+                   "$semja" "$semja" "$CEPOCHKA"
+            exit 77
+        fi
         # «Не прочитал» и «правил нет» — РАЗНЫЕ ответы. Без root iptables
         # отказывает, пустой вывод выглядел бы как «цепочка пуста», и сторож
         # поднял бы тревогу о дыре, которой нет ([[command-failure-read-as-empty]]).
@@ -263,6 +287,9 @@ fi
 # поэтому чистка перед постановкой — не потеря чужого, а единственный способ
 # сделать повтор безвредным.
 MINIMUM="$(pravila "$IFACE" "")"
+for semja in iptables ip6tables; do
+    est_pravo "$semja" -F "$CEPOCHKA" || { echo "$semja: нет права sudo менять правила — ничего не поставлено" >&2; exit 1; }
+done
 for semja in iptables ip6tables; do
     postavit_semju "$semja" "$SPISOK" "$MINIMUM"
 done

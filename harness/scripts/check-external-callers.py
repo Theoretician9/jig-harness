@@ -10,6 +10,9 @@
 Смотрит: crontab пользователя, /etc/cron.d/*, юниты systemd проекта. Из них
 берёт пути, ведущие В КОРЕНЬ ПРОЕКТА (абсолютные и относительные после `cd`),
 и проверяет, что файл на месте. Чужие пути не трогает.
+
+    check-external-callers.py             # расписания, юниты, права sudo и службы на старом коде
+    check-external-callers.py --службы    # только службы на старом коде: так зовёт раскладка
 """
 import os
 import re
@@ -28,6 +31,15 @@ from config import из_файла, корень_машины, путь_install_
 ЗОВУТ = Path(из_файла(путь_install_conf()).get("PROJECT_DIR") or КОРЕНЬ).resolve()
 РАСШИРЕНИЯ = (".sh", ".py")
 КОПИЯ_ПРАВ = Path(os.environ.get("HARNESS_SUDO_RIGHTS_COPY") or f"{корень_машины()}/sudo-rights.txt")
+
+
+def read_as_root(*command: str) -> str | None:
+    """Вывод команды под sudo без пароля; None — права нет. Право спрашивается первым: отказ самой
+    команде sudo пишет в журнал безопасности и шлёт тревогу хозяину машины."""
+    if subprocess.run(["sudo", "-n", "-l", *command], capture_output=True).returncode:
+        return None
+    done = subprocess.run(["sudo", "-n", *command], capture_output=True, text=True)
+    return done.stdout if done.returncode == 0 else None
 
 
 def строки_расписаний():
@@ -50,11 +62,9 @@ def строки_расписаний():
             # Каталог прав закрыт от чтения списком (750 root:root): glob отдаёт
             # ПУСТО, и это неотличимо от «файлов нет». Спрашиваем список законным
             # путём — тем же sudo без пароля, каким читаем сами файлы.
-            перечень = subprocess.run(["sudo", "-n", "ls", "/etc/sudoers.d"],
-                                      capture_output=True, text=True)
-            if перечень.returncode == 0:
-                права = [Path("/etc/sudoers.d") / имя
-                         for имя in перечень.stdout.split()]
+            перечень = read_as_root("ls", "/etc/sudoers.d")
+            if перечень is not None:
+                права = [Path("/etc/sudoers.d") / имя for имя in перечень.split()]
             elif КОПИЯ_ПРАВ.is_file():
                 # Установщик кладёт читаемую копию выданных прав: корневые файлы
                 # агенту не прочесть, а слепой гейт выглядел бы чистым.
@@ -73,10 +83,9 @@ def строки_расписаний():
             # Файл прав читается только root. «Не прочли» ≠ «чисто», поэтому
             # сначала пробуем законный путь — sudo без пароля, — и только если и
             # он не дал, говорим вслух.
-            через_sudo = subprocess.run(["sudo", "-n", "cat", str(файл)],
-                                        capture_output=True, text=True)
-            if через_sudo.returncode == 0:
-                for строка in через_sudo.stdout.splitlines():
+            через_sudo = read_as_root("cat", str(файл))
+            if через_sudo is not None:
+                for строка in через_sudo.splitlines():
                     yield str(файл), строка
             else:
                 непрочитанные.append(str(файл))
@@ -232,7 +241,21 @@ def самотест():
             ok = ok and вышло == ждём
             print(f"  {'ок   ' if вышло == ждём else 'ПЛОХО'} {зачем}" + ("" if вышло == ждём else f": {вышло}"))
 
-    print("САМОТЕСТ %s: 6 путей, три — больные случаи"
+    with tempfile.TemporaryDirectory(prefix="external-callers-") as двор:
+        журнал, прежний = Path(двор) / "calls", os.environ["PATH"]
+        for право, ждём, зачем in ((1, (None, ["-n -l cat /x"]), "БОЛЬНОЙ СЛУЧАЙ: права нет — сама команда под sudo не звана"),
+                                   (0, ("ответ\n", ["-n -l cat /x", "-n cat /x"]), "право есть — команда под sudo прочитана")):
+            журнал.write_text("", encoding="utf-8")
+            (Path(двор) / "sudo").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{журнал}"\n[ "$2" = -l ] && exit {право}\necho ответ\n',
+                                             encoding="utf-8")
+            (Path(двор) / "sudo").chmod(0o755)
+            os.environ["PATH"] = f"{двор}:{прежний}"
+            вышло = (read_as_root("cat", "/x"), журнал.read_text(encoding="utf-8").splitlines())
+            os.environ["PATH"] = прежний
+            ok = ok and вышло == ждём
+            print(f"  {'ок   ' if вышло == ждём else 'ПЛОХО'} {зачем}" + ("" if вышло == ждём else f": {вышло}"))
+
+    print("САМОТЕСТ %s: 8 путей, четыре — больные случаи"
           % ("ПРОЙДЕН" if ok else "ПРОВАЛЕН"))
     return 0 if ok else 1
 
@@ -240,7 +263,8 @@ def самотест():
 def main():
     if "--selftest" in sys.argv:
         return самотест()
-    беды, проверено = находки()
+    # Раскладке нужны только службы на старом коде: расписания и права sudo ей незачем читать.
+    беды, проверено = ([], 0) if "--службы" in sys.argv else находки()
     беды += устаревшие_сервисы(ЗОВУТ)
     if беды:
         print(f"[внешние вызовы] СЛОМАНЫ: {len(беды)} из {проверено}")

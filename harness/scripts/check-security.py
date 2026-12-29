@@ -31,12 +31,15 @@ import re
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECKLIST_NAME = "security-check-list.yaml"
 MARKER = re.compile(r"(?:#|//|--)\s*не-уязвимость(?P<rest>.*)$")
 SERVICE_TIMEOUT = 120
+# Скан секретов читает всё дерево: под нагрузкой он дольше, а отказ по сроку вышел бы долгом карточки.
+SCAN_TIMEOUT = 900
 
 
 class Unreadable(Exception):
@@ -165,16 +168,44 @@ def parse_added(diff: str) -> dict[str, list[tuple[int, str]]]:
     return lines
 
 
-def added_lines(task_id, root, staged=True) -> dict[str, list[tuple[int, str]]] | None:
+def commits_diff(task_id, commits, root, memory=None) -> str | None:
+    """Правки коммитов задачи. memory — каталог: файл на задачу с правками её коммитов, они неизменны."""
+    place = Path(memory) / "cache" / "security-diffs" / task_id if memory else None
+    asked = " ".join(commits).encode()
+    if place:
+        try:
+            known, _, diff = zlib.decompress(place.read_bytes()).partition(b"\0")
+            if known == asked:
+                return diff.decode("utf-8", "replace")
+        except (OSError, zlib.error):
+            pass                         # нет или битый — прочесть у git
+    # Один вызов на все коммиты: git не поднимается заново и помнит базы дельт больших файлов.
+    diff = git(root, "show", "-U0", "--format=", "--no-renames", *commits)
+    if place and diff is not None:
+        try:
+            place.parent.mkdir(parents=True, exist_ok=True)
+            write_whole(place, zlib.compress(asked + b"\0" + diff.encode()))
+        except OSError:
+            pass                         # не записалось — следующий прогон прочтёт снова
+    return diff
+
+
+def write_whole(place, data: bytes) -> None:
+    """Замена целиком: читатель рядом не видит полуфайла."""
+    draft = place.with_name(f"{place.name}.{os.getpid()}.tmp")
+    draft.write_bytes(data)
+    draft.replace(place)
+
+
+def added_lines(task_id, root, staged=True, memory=None) -> dict[str, list[tuple[int, str]]] | None:
     """{путь: [(номер, добавленная строка)]} по коммитам задачи и индексу; None — git молчит.
     task_id None — только индекс (режим --staged). staged=False — без индекса: суд истории
     не знает, чей индекс, а в дереве ворот очереди в нём лежит вся ветка."""
     commits = task_commits(task_id, root)
     if commits is None:
         return None
-    # Один вызов на все коммиты: git не поднимается заново и помнит базы дельт больших файлов.
     # Без коммитов не зовётся: «git show» без доводов показал бы HEAD.
-    diffs = [git(root, "show", "-U0", "--format=", "--no-renames", *commits)] if commits else []
+    diffs = [commits_diff(str(task_id), commits, root, memory)] if commits else []
     if staged:
         diffs.append(git(root, "diff", "--cached", "-U0", "--no-renames"))
     if any(d is None for d in diffs):
@@ -315,7 +346,7 @@ def scan_secrets(root, mode) -> str:
     """Вывод check-secrets.sh по репозиторию root."""
     try:
         done = subprocess.run(["bash", str(HERE / "check-secrets.sh"), *mode, str(root)],
-                              capture_output=True, text=True, timeout=SERVICE_TIMEOUT)
+                              capture_output=True, text=True, timeout=SCAN_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         raise Unreadable("check-secrets.sh не запустился")
     if done.returncode not in (0, 1):
@@ -621,14 +652,14 @@ def own_lines_text(root, path, source, commits) -> str | None:
     return "\n".join(texts)
 
 
-def code_fingerprint(task_id, root, source="index", version=FINGERPRINT_VERSION) -> str | None:
+def code_fingerprint(task_id, root, source="index", version=FINGERPRINT_VERSION, memory=None) -> str | None:
     """sha256 от «путь\\tсвёртка» файлов задачи без служебных и общих реестров;
     None — git молчит. Версия 2: свёртка — тексты строк, которые внесла задача
     (blame); версия 1 (бумаги, подписанные раньше): blob файла целиком, чужая
     строка в общем файле его сдвигала. Реестр в отпечатке устаревал бы от строки
     чужой задачи при неизменном коде этой; свои строки задачи в нём судят правила."""
     commits = task_commits(task_id, root)
-    return None if commits is None else fingerprint_of(commits, root, source, version)
+    return None if commits is None else remembered_fingerprint(commits, root, source, version, memory)
 
 
 def fingerprint_of(commits, root, source, version) -> str | None:
@@ -655,13 +686,53 @@ def fingerprint_of(commits, root, source, version) -> str | None:
     return hashlib.sha256("\n".join(sorted(rows)).encode("utf-8")).hexdigest()
 
 
+def remembered_fingerprint(commits, root, source, version, memory) -> str | None:
+    """fingerprint_of по истории, который помнится в каталоге memory между прогонами: blame больших
+    файлов — главная цена суда истории. В ключе — коммиты, версия формулы и списки исключений, а у
+    дерева HEAD ещё последний коммит, менявший файлы задачи: blame зависит только от него."""
+    if memory is None or source == "index":
+        return fingerprint_of(commits, root, source, version)
+    touched = ""
+    if source == "head":
+        names = files_of(commits, root, source)
+        touched = git(root, "--literal-pathspecs", "log", "-1", "--format=%H", "--", *names) if names else names
+        if touched is None:
+            return None
+    try:
+        checklist = load_checklist()
+    except Unreadable:
+        return None
+    excluded = [checklist.get("excluded_paths"), checklist.get("shared_registries")]
+    key = hashlib.sha256(json.dumps([commits, source, version, touched, excluded]).encode()).hexdigest()
+    place = Path(memory) / "security-fingerprints.json"
+    known = read_memory(place)
+    if isinstance(known.get(key), str):
+        return known[key]
+    value = fingerprint_of(commits, root, source, version)
+    if value is not None:
+        try:
+            write_whole(place, json.dumps({**read_memory(place), key: value}).encode())
+        except OSError:
+            pass                         # не записалось — следующий прогон посчитает снова
+    return value
+
+
+def read_memory(place) -> dict:
+    """Память прошлых прогонов; битая — пустая: ответ посчитают заново."""
+    try:
+        data = json.loads(place.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def signing_commit(root, paper) -> str | None:
     """Последний коммит бумаги; пусто — не закоммичена, None — git молчит."""
     sha = git(root, "log", "-1", "--format=%H", "--", paper)
     return None if sha is None else sha.strip()
 
 
-def signature_holds(task_id, root, paper, signed, version) -> bool | None:
+def signature_holds(task_id, root, paper, signed, version, memory=None) -> bool | None:
     """Бумага верна коду, который подписан: отпечаток сходится на коммите подписи (последнем
     коммите бумаги), и свои коммиты кода после него не шли. None — git молчит.
 
@@ -685,7 +756,7 @@ def signature_holds(task_id, root, paper, signed, version) -> bool | None:
            for path in changed):
         return False
     before = [signing] + [sha for sha in commits if sha not in later and sha != signing]
-    value = fingerprint_of(before, root, "history", version)
+    value = remembered_fingerprint(before, root, "history", version, memory)
     return None if value is None else value == signed
 
 

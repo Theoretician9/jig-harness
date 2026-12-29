@@ -2,6 +2,17 @@
 # Исполняется в пространстве имён merge-queue.py (exec), а не импортом: имена частей и точки
 # входа общие, и подмена функции очереди в пробе видна каждой части.
 
+def say_yield(ctx: Context, info: dict) -> str:
+    """Почему пачка прекращена — словами и причиной возврата; прерывание срочной — ещё и событием."""
+    if not ctx.cut_for:
+        say("выпуск ждёт замок: пачка прекращена, заявки вернулись в очередь")
+        return "выпуск"
+    urgent = (read_request(ctx, "заявки", ctx.cut_for) or {}).get("ветка") or ctx.cut_for
+    say(f"пачка {info['id']} прервана ради срочной {urgent}: заявки вернулись в очередь, пачка собирается заново")
+    events.emit(SRC, "mq.прервана", "skipped", journal=MQ_JOURNAL, data={"пачка": with_steps(info), "ради": urgent})
+    return "срочная"
+
+
 def run_pack_safely(ctx: Context, pack: list) -> None:
     """Исключение вне шагов одной ветки: не получившие итог — назад в очередь, слиятель
     выходит с кодом 6 (сирота не растёт: заявка не виновата)."""
@@ -14,11 +25,11 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
         for entry in pack:
             if not entry.done:
                 send_back(ctx, entry, info, "лок-карты")
-    except ReleaseWaits:
-        # Доказанные зелёные тоже назад: слияние и выпуск в одно время не идут.
-        say("выпуск ждёт замок: пачка прекращена, заявки вернулись в очередь")
-        sent = [send_back(ctx, entry, info, "выпуск") for entry in pack if not entry.done]
-        if max(r["уступок_пачки"] for r in sent) >= RELEASE_YIELD_ALARM:
+    except PackYields:
+        # Доказанные зелёные тоже назад: слияние и выпуск в одно время не идут, а срочная сдвинет master.
+        reason = say_yield(ctx, info)
+        sent = [send_back(ctx, entry, info, reason) for entry in pack if not entry.done]
+        if reason == "выпуск" and max(r["уступок_пачки"] for r in sent) >= RELEASE_YIELD_ALARM:
             write_alarm(ctx, f"merge-queue:release-yield:{info['id']}",
                         f"Очередь слияния: пачка {info['id']} уступает выпуску снова и снова",
                         f"Пачка {info['id']} ({', '.join(info['ветки'])}) уступила выпуску "

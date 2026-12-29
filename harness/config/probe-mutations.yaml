@@ -982,8 +982,24 @@
     подмена: PIPELINE_GATE_UNDER_TEST
     мутация:
     - 's@^    признаки = (цена.признаки_задачи(id_задачи) if коммиты_задачи is None$@    признаки = (цена.признаки_задачи(id_задачи) if True@'
+    - 's@^    base = (os.environ.get("HARNESS_GATE_RANGE") or "").*$@    base = "HEAD"@'
     мутация_случай:
     - 'долг_задачи читает историю задачи сам, а не из общей истории'
+    - 'очередь: новая отметка уже в HEAD, база без неё — красный'
+  scripts/test_pipeline_history_one_pass.py#debt:
+    механизм: scripts/lib/task_history.py
+    доказательство: python3 scripts/test_pipeline_history_one_pass.py
+    подмена: из-копии
+    мутация:
+    - 's@ and bool(watershed) and code_day <= watershed$@@'
+    - 's@ if n > before.get(card, 0)\]$@ if False]@'
+    - 's@^    return mark is not None and @    return @; s@len(troubles) <= mark@len(troubles) <= (mark or 9)@'
+    - 's@if any(not p.startswith(NOT_CODE) for p in paths)@if paths@'
+    мутация_случай:
+    - 'поздний код снимает отметку: карточку судят целиком'
+    - 'отметка выросла против HEAD — красный'
+    - 'отметка прощает свою карточку, новую без отметки судят'
+    - 'поздняя бумага отметку не снимает'
   scripts/test_pipeline_history_scan_once.py:
     механизм: scripts/check-security.py
     доказательство: python3 scripts/test_pipeline_history_scan_once.py
@@ -6913,13 +6929,13 @@
     - 's/not in ("critical", "major")/not in ("critical",)/'
     - 's/if not (свой and файлы is not None and файл in файлы.split()):/if not (файлы is not None and файл in файлы.split()):/'
     - 's/if not (свой and файлы is not None and файл in файлы.split()):/if not свой:/'
-    - 's/^    if len(прогоны) > int(чек_лист.get("max_runs_per_task") or 3):$/    if False:/'
+    - 's/^        if sum(отпечатки.get(sha, отпечаток) == отпечаток for sha in последние.values()) > предел:$/        if False:/'
     - 's/if not включены.get(ш) or начата > str(включены\[ш\])\]/if not включены.get(ш) or начата < str(включены[ш])]/'
     - 's/        начата = начало_по_коммитам((карточка or {}).get("id"), корень) or ""/        начата = ""/'
     - 's/^    # Правила идут ДО решения «бумага не нужна»: находка правила задевает свой$/    if not sec.touched_classes(строки, чек_лист):\n        return []/'
     - 's/^    последние = {п.get("agent"): п.get("sha256") for п in печати}$/    последние = {i: п.get("sha256") for i, п in enumerate(печати)}/'
     - 's/    return \[п for п in печати if guard.род(п.get("model")) == "opus"\], \[\]/    return печати, []/'
-    - 's/ if отпечатки.get(sha, отпечаток) == отпечаток\]/]/'
+    - 's/sum(отпечатки.get(sha, отпечаток) == отпечаток for/sum(True for/'
     - 's/"log", "--all", "--format=%H", "--", относительный/"log", "--format=%H", "--", относительный/'
     - 's/int(данные.get("fingerprint_version") or 1)/int(данные.get("fingerprint_version") or 2)/'
     мутация_случай:
@@ -18366,6 +18382,19 @@
     - '6 БОЛЬНОЙ: срок в harness.conf — предпроверка зовёт'
     - '9 новая проба без хозяина'
     - '7 mechanisms.yaml — обе'
+  # Быстрые проверки выбора судятся до заявки: красная — отказ, красная и на master — нет, потолок действует.
+  scripts/test_merge_queue_presubmit.py#quick:
+    механизм: [scripts/lib/merge_queue_presubmit.py, scripts/lib/merge_queue_quick.py]
+    доказательство: python3 scripts/test_merge_queue_presubmit.py --случай quick
+    подмена: из-копии
+    мутация:
+    - 's@^        jobs.append(pool.submit(quick_findings, .*$@        pass@'
+    - 's@^            for name in reds if name not in known\]$@            for name in reds]@'
+    - 's@^    return fast\[:fits\]$@    return fast@'
+    мутация_случай:
+    - 'п38: код 3, названа проверка'
+    - 'п38: красна и на master — не отказ, названа'
+    - 'п39: p39c — шли только быстрые, отказа нет'
   # Предпроверка подачи очереди: конфликт, карта, пайплайн по трейлеру и тексты мутаций судятся до заявки;
   # красное и на master не судится; дверь --без-предпроверки оставляет след с причиной.
   scripts/test_merge_queue_presubmit.py:
@@ -20934,7 +20963,7 @@
     - 'т12: base в строке журнала есть'
   # Очередь сама подаёт отмеченную ветку: сдвиг вершины, зависимость, одна тревога, замок дежурного.
   scripts/test_merge_queue_ready.py:
-    механизм: [scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_ready.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_ready.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
     доказательство: python3 scripts/test_merge_queue_ready.py
     подмена: из-копии
     мутация:
@@ -20949,6 +20978,12 @@
     - 's@^        elif outcome in RESULTS.values() and pack != merged_pack:$@        elif outcome in RESULTS.values():@'
     - 's@ and len(packs) < DROUGHT_PACKS:$@:@'
     - 's@^    if minutes <= ctx.drought_minutes and @    if @'
+    - 's@^    return release_waits(ctx) or urgent_waits(ctx)$@    return release_waits(ctx)@'
+    - 's@ = 0.0 if cut_before else time.monotonic()@ = time.monotonic()@'
+    - 's@^    if not ctx.cut_for and time.monotonic() < ctx.cut_until:$@    if not ctx.cut_for:@'
+    - 's@^    if first and submit_first(ctx, mark):$@    if False:@'
+    - 's@^                if urgent_queued(ctx):$@                if False:@'
+    - 's@^        if list_names(ctx.queue_dir / "заявки"):$@        if False:@'
     мутация_случай:
     - 'г3: не подана'
     - 'г2: зависимость не слита — ветка не подана, отметка цела'
@@ -20961,6 +20996,12 @@
     - 'п3: отказ соседа по слившейся пачке — вести нет'
     - 'п2: третья — весть'
     - 'п1: тревога и одна весть'
+    - 'у2: прервана ради срочной, ворота не доведены'
+    - 'у2: вторая срочная пачку не прервала'
+    - 'u3: пачка доведена, срочная — следующей'
+    - 'у1: код 0, слита без хода дежурного'
+    - 'у6: срочная слита'
+    - 'у7: первая слита, пока дежурный на второй'
   # Спор карты основного дерева виден до ворот: ветки с картой лежат, остальные едут.
   scripts/test_merge_queue_map_dispute.py:
     механизм: [scripts/lib/merge_queue_fast.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_submit.py]
@@ -21469,7 +21510,7 @@
     подмена: из-копии
     мутация:
     - 's@send_back(ctx, entry, info, "хвост")@send_back(ctx, entry, info, "исключение")@'
-    - 's@send_back(ctx, entry, info, "выпуск") for@send_back(ctx, entry, info, "хвост") for@'
+    - 's@^        return "выпуск"$@        return "хвост"@'
     - 's@send_back(ctx, entry, info, "исключение") for@send_back(ctx, entry, info, "хвост") for@'
     - 's@                причина_возврата=reason,@                причина_возврата="хвост",@'
     мутация_случай:
@@ -21512,7 +21553,7 @@
     доказательство: env MQ_CASES=case_release_yield_alarm,case_release_yield_alarm_per_pack python3 scripts/test_merge_queue.py
     подмена: из-копии
     мутация:
-    - 's@        if max(r\["уступок_пачки"\] for r in sent) >= RELEASE_YIELD_ALARM:@        if False:@'
+    - 's@        if reason == "выпуск" and max(r\["уступок_пачки"\] for r in sent) >= RELEASE_YIELD_ALARM:@        if False:@'
     - 's@        same = entry.request.get("пачка_уступки") == info\["id"\]@        same = True@'
     мутация_случай:
     - '2-в: одна метка тревоги с ключом по id пачки'

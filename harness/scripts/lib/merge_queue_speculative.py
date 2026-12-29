@@ -104,11 +104,11 @@ def run_probes(ctx: Context, base: str, probes: list, shift: tuple) -> list:
     with concurrent.futures.ThreadPoolExecutor(len(probes)) as pool:
         futures = [pool.submit(work, i, p) for i, p in enumerate(probes)]
         errors = [f.exception() for f in futures]
-    real = [e for e in errors if e and not isinstance(e, ReleaseWaits)]
+    real = [e for e in errors if e and not isinstance(e, PackYields)]
     if real:
         raise real[0]
     if any(errors):
-        raise ReleaseWaits()
+        raise PackYields()
     return [f.result() for f in futures]
 
 

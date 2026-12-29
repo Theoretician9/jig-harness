@@ -210,7 +210,7 @@ while read -r unit; do
   else
     echo "ВНИМАНИЕ: $unit работает на старом коде, прав на рестарт нет — выполните: sudo systemctl restart $unit"
   fi
-done < <((( ! derived )) || python3 "$PROJECT_DIR/scripts/check-external-callers.py" 2>/dev/null \
+done < <((( ! derived )) || python3 "$PROJECT_DIR/scripts/check-external-callers.py" --службы 2>/dev/null \
   | sed -n 's/.*Перезапустить: sudo systemctl restart \([^ ]*\).*/\1/p' | sort -u)
 
 # Меню бота живёт на стороне Telegram и ставится по данным (bot-commands.yaml).

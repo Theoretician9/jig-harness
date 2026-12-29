@@ -129,7 +129,7 @@ def run_pre_commit(ctx: Context, where: Path, env: dict, report: Report, *mode: 
                 os.killpg(gate.pid, signal.SIGKILL)
                 gate.wait()
                 if not late:
-                    raise ReleaseWaits()
+                    raise PackYields()
                 report.fields.update(причина="не дошли", ступень="pre-commit", красные=[])
                 raise Stop(3, f"pre-commit не дошёл: дольше предела {ctx.gates_timeout} с")
             time.sleep(0.2)
@@ -346,7 +346,7 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
             if yield_now():
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
-                raise ReleaseWaits()
+                raise PackYields()
             if acquired is None and marker.exists():
                 acquired = now
             if (acquired or began + ceiling) + ceiling < now:

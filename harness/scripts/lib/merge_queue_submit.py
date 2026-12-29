@@ -78,6 +78,9 @@ def await_result(ctx: Context, name: str, requested: float) -> dict:
                 raise Stop(6, f"слиятель упал вне пачки:\n{trace}") from exc
             finally:
                 handle.close()
+                # Подача уходит со своим итогом, а у срочной, отмеченной --готова, ждущего процесса нет.
+                if urgent_queued(ctx):
+                    wake_merger(ctx)
             continue
         if where == "заявки" and stalled(ctx, requested):
             if cancel_request(ctx, name):
@@ -107,6 +110,8 @@ def place_request(ctx: Context, tree: dict, first: bool) -> tuple[str, dict]:
         name, request = found
         if (ctx.queue_dir / HELD / name).exists():
             requeue_held(ctx, name, request)
+        if first:
+            make_first(ctx, name, request)
         return name, request
     name = f"{time.time_ns()}-{os.getpid()}.json"
     request = {"ветка": tree["branch"], "дерево": str(tree["path"] or ""), "pid": os.getpid(),
@@ -114,7 +119,34 @@ def place_request(ctx: Context, tree: dict, first: bool) -> tuple[str, dict]:
                "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
                "первой": first}
     write_json_atomic(ctx.queue_dir / "заявки" / name, request)
+    if first:
+        raise_urgent(ctx, name)
     return name, request
+
+
+def raise_urgent(ctx: Context, name: str) -> None:
+    """Знак слиятелю: встала срочная. Прерывать ли пачку, решает он (urgent_waits)."""
+    (ctx.queue_dir / URGENT_SIGN).write_text(name, encoding="utf-8")
+
+
+def urgent_queued(ctx: Context) -> bool:
+    return any((read_request(ctx, "заявки", name) or {}).get("первой") for name in list_names(ctx.queue_dir / "заявки"))
+
+
+def make_first(ctx: Context, name: str, request: dict) -> None:
+    """Ждущая заявка становится срочной. Файл готов заранее и подменяется двумя rename: слиятель мог
+    забрать заявку в этот миг (тогда менять нечего), а её подача не должна застать место пустым."""
+    folder = ctx.queue_dir / "заявки"
+    ready, claim = folder / f".tmp-first-{name}", folder / f".tmp-claim-{name}"
+    write_json_atomic(ready, {**request, "первой": True})
+    try:
+        os.rename(folder / name, claim)
+    except FileNotFoundError:
+        ready.unlink()
+        return
+    os.rename(ready, folder / name)
+    claim.unlink()
+    raise_urgent(ctx, name)
 
 
 def check_only(ctx: Context, target: str, report: Report) -> None:
@@ -175,14 +207,20 @@ def serve_orphans(ctx: Context, duty) -> int:
     watch_map_dispute(ctx)
     submit_ready(ctx)
     watch_queue_alarms(ctx)
+    # Дальше дежурный — слиятель на часы, и второго не пустит замок очереди. Свой замок отпускаем:
+    # иначе всё это время некому подавать отмеченные ветки и видеть простой.
+    duty.close()
+    return merge_waiting(ctx)
+
+
+def merge_waiting(ctx: Context) -> int:
+    """Слить стоящее, если живого слиятеля нет. Замка дежурного не требует: его держит и тот, кто
+    минуты судит отметки, а поданное до них ждать не должно."""
     if release_waits(ctx):
         return 0
     handle = try_lock(ctx)
     if handle is None:
         return 0
-    # Дальше дежурный — слиятель на часы, и второго не пустит замок очереди. Свой замок отпускаем:
-    # иначе всё это время некому подавать отмеченные ветки и видеть простой.
-    duty.close()
     try:
         catch_up_package(ctx)
         if any(list_names(ctx.queue_dir / sub) for sub in ("заявки", "взяты")) or blocked_requests(ctx):

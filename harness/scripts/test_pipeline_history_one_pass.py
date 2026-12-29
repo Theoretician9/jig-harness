@@ -14,7 +14,9 @@
     прогон считает только новые коммиты, вердикт тот же; битая память — счёт заново;
   * вердикт прежний: крупная задача без спеки названа с ценой 6; три карточки
     коммита пачки делят его объём и долга не получают; задача без коммитов
-    молчит; итог — «задач с долгом: 1 из 4 судимых», код 1.
+    молчит; итог — «задач с долгом: 1 из 4 судимых», код 1;
+  * долг старой карточки прощает только отметка docs/pipeline-debt.yaml: в пределах числа и
+    пока после водораздела нет коммита кода; расти отметка не может.
 
 Окружение своё: временный git-репозиторий с копией scripts/, свой harness.conf,
 LOG_DIR; git — обёртка через PATH-дверь, пишет каждый вызов в журнал стенда.
@@ -25,6 +27,7 @@ PIPELINE_PRICE_UNDER_TEST (pipeline.py) — пути к судимым копи�
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -65,7 +68,7 @@ def environment():
                                        encoding="utf-8")
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "HARNESS_PIPELINE_WHY",
-                        "HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_DEV_MAP")}
+                        "HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_DEV_MAP", "HARNESS_GATE_RANGE")}
     env.update({
         "HARNESS_HOME": str(WORK / "home"),
         "HARNESS_INSTALL_CONF": str(WORK / "install.conf"),
@@ -135,6 +138,59 @@ def run(env):
     return done.returncode, done.stdout + done.stderr, calls
 
 
+def debt_marks(env):
+    """Долги hr.big и hr.silent уже в истории; водораздел — сегодня, поздние коммиты — 2099 год."""
+    config = REPO / "harness" / "config" / "pipeline.yaml"
+    marks = REPO / "docs" / "pipeline-debt.yaml"
+    text, count = re.subn(r'водораздел_долга: "[^"]*"', f'водораздел_долга: "{TODAY}"',
+                          config.read_text(encoding="utf-8"))
+    cases.check("в pipeline.yaml есть водораздел_долга", 1, count)
+    config.write_text(text, encoding="utf-8")
+
+    def judged(content):
+        marks.write_text(content, encoding="utf-8")
+        code, out, _ = run(env)
+        return code, [i for i in ("hr.big", "hr.silent") if f"  {i}: крупная" in out], out
+
+    def late(files, message):
+        os.environ["GIT_COMMITTER_DATE"] = "2099-01-02T00:00:00"
+        try:
+            commit(files, message)
+        finally:
+            del os.environ["GIT_COMMITTER_DATE"]
+
+    cases.check("отметка прощает свою карточку, новую без отметки судят", (1, ["hr.silent"]),
+                judged("hr.big: 1\n")[:2])
+    code, _, out = judged("hr.big: 1\nhr.silent: 1\n")
+    cases.check("все долги по отметкам: код 0, число названо", (0, True), (code, "старых по отметкам: 2" in out))
+    base = git("rev-parse", "HEAD")
+    commit({}, "отметки")
+    ranged = {**env, "HARNESS_GATE_RANGE": f"{base}..HEAD"}
+    cases.check("очередь: файл отметок появился в самой ветке — проходит", 0, run(ranged)[0])
+    base = git("rev-parse", "HEAD")
+    for name, content, want in (
+            ("новая отметка", "hr.big: 1\nhr.silent: 1\nhr.batch-a: 1\n", "hr.batch-a: 0 → 1"),
+            ("выросшая отметка", "hr.big: 2\nhr.silent: 1\n", "hr.big: 1 → 2")):
+        commit({"docs/pipeline-debt.yaml": content}, name)
+        code, out, _ = run({**env, "HARNESS_GATE_RANGE": f"{base}..HEAD"})
+        cases.check(f"очередь: {name} уже в HEAD, база без неё — красный", (1, True), (code, want in out))
+        git("reset", "-q", "--hard", base)
+    code, out, _ = run({**env, "HARNESS_GATE_RANGE": f"{'0' * 39}1..HEAD"})
+    cases.check("очередь: база не читается — красный, а не «файла не было»", (1, True),
+                (code, "база отметок" in out))
+    code, _, out = judged("hr.big: 2\nhr.silent: 1\n")
+    cases.check("отметка выросла против HEAD — красный", (1, True), (code, "hr.big: 1 → 2" in out))
+    code, _, out = judged("hr.big: 1\nhr.silent: 1\nhr.batch-a: 1\n")
+    cases.check("новая отметка против HEAD — красный", (1, True), (code, "hr.batch-a: 0 → 1" in out))
+    cases.check("битые отметки — красный, а не «долгов нет»", 1, judged("- hr.big\n")[0])
+    late({"docs/pipeline-debt.yaml": "hr.big: 1\nhr.silent: 1\n", ".tasks/hr.big/note.md": "бумага\n"},
+         "поздняя бумага\n\nDev-Map: hr.big\n")
+    cases.check("поздняя бумага отметку не снимает", 0, judged("hr.big: 1\nhr.silent: 1\n")[0])
+    late({"app/big.py": "x = 1\n"}, "поздний код\n\nDev-Map: hr.big\n")
+    cases.check("поздний код снимает отметку: карточку судят целиком", (1, ["hr.big"]),
+                judged("hr.big: 1\nhr.silent: 1\n")[:2])
+
+
 def main():
     try:
         env = build_repo(environment())
@@ -179,6 +235,7 @@ def main():
         cases.check("после них память цела, черновиков нет", (json.loads(good), [memory.name]),
                     (json.loads(memory.read_text(encoding="utf-8")),
                      [p.name for p in LOG_DIR.glob("pipeline-numstat*")]))
+        debt_marks(env)
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

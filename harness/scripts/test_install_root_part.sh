@@ -226,7 +226,7 @@ rule=$(agent_sudoers "$fresh" | sed -n "s/^$agent ALL=(root) NOPASSWD: \(.*tmp-s
 [ -n "$rule" ] && ok "В: в 50-agent есть правило читателя держателей ($rule)" \
   || bad "В: в /etc/sudoers.d/50-agent нет правила на читатель держателей — уборка /tmp мертва"
 mkdir -p "$t/sudo-bin"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sudo-args"\nexit 1\n' "$t" > "$t/sudo-bin/sudo"
+printf '#!/bin/sh\n[ "$2" = -l ] && exit 0\nprintf "%%s\\n" "$*" > "%s/sudo-args"\nexit 1\n' "$t" > "$t/sudo-bin/sudo"
 chmod +x "$t/sudo-bin/sudo"
 env -u HARNESS_HOLDERS_READER PATH="$t/sudo-bin:$PATH" python3 -I - "$sweep" <<'PY' >/dev/null 2>&1
 import importlib.util, sys

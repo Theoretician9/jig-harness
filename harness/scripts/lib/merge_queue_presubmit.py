@@ -8,7 +8,7 @@
 # в файлах для пакета, неотслеживаемые файлы основного дерева на месте новых файлов ветки. Судьи те же,
 # что у ворот очереди (pre-commit-gate.sh --devmap-only, mutation-probe.sh --сверить-тексты,
 # check-public-clean.py --файлы), а пайплайн — его трейлерная часть; проверки всего дерева — команды
-# gates.sh по списку предпроверка_дерева, сверки реестра — по предпроверка_по_входам, если их входы задеты. Дерево слияния — git merge-tree, файлы — blob'ами, без
+# gates.sh по списку предпроверка_дерева, сверки реестра — по предпроверка_по_входам, если их входы задеты; быстрые проверки выбора очереди — quick_findings. Дерево слияния — git merge-tree, файлы — blob'ами, без
 # `git worktree`; судьи идут одновременно, каждый под пределом времени.
 # Красное и на master ветку не держит, но называется строкой. Судья без вердикта (упал, снят, не уложился) —
 # находка, а не «чисто».
@@ -453,13 +453,14 @@ def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
     map_raw = blob(ctx.project, tip if MAP in conflicts else tree, MAP)
     with tempfile.TemporaryDirectory(prefix="mq-presubmit-") as raw, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         folder = Path(raw)
         jobs = []
         if MAP in changed and MAP not in conflicts and map_raw is not None \
                 and (ctx.project / "scripts/pre-commit-gate.sh").is_file():
             jobs.append(pool.submit(map_findings, ctx, env, folder, map_raw, blob(ctx.project, master, MAP)))
         jobs.append(pool.submit(tree_findings, ctx, master, tip, tree, conflicts, env, folder, changes))
+        jobs.append(pool.submit(quick_findings, ctx, master, tip, tree, conflicts, env, folder, changes))
         if carried:
             jobs.append(pool.submit(trace_findings, ctx, tree, carried, env, folder))
         # Таблицы — до разбора карты: два разбора YAML в одном процессе идут по очереди, а прибор ждёт таблиц.
