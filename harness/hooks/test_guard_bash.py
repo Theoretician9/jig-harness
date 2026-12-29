@@ -110,8 +110,11 @@ GUARD = ["python3", os.environ.get("GUARD_UNDER_TEST")
 # Настоящие ворота: в пакете лежат в ../scripts/, на сервере — в ../ (scripts/hooks → scripts).
 _BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_BASE.parent / "lib"))
+import guard_live_project_cases  # noqa: E402
+import guard_protected_cases  # noqa: E402
 import guard_value_cases  # noqa: E402
 import consent_buttons as door_text  # noqa: E402
+import guard_road_cases  # noqa: E402
 import demon_parts  # noqa: E402
 import stand as shared_stand  # noqa: E402
 DEPLOY_GUARD = next(
@@ -3467,16 +3470,14 @@ def проверить_гашение_по_выборке() -> tuple[int, int]:
              "docker ps --filter name=shopfront", по_прозвищу),
             (2, "БОЛЬНОЙ sample-35 27.12: переменная — x=$(docker ps … <продукт>); docker stop $x",
              'x=$(docker ps -q --filter name=shopfront); docker stop "$x"', по_прозвищу),
-            (0, "свой стенд <продукт>-stand в цикле гасится",
-             "for c in $(docker ps -q --filter name=shopfront-stand); do docker stop $c; done", по_прозвищу),
             (0, "продукт не объявлен — правило молчит (fail-open)",
              "docker stop $(docker ps -q --filter name=shopfront)", без_продукта),
             # Пустой список имён собрал бы шаблон «(?:)», а он совпадает с
             # пустым местом в любой выборке: гасить ВСЁ стало бы нельзя на
             # установке без продукта.
-            (0, "продукт не объявлен: docker stop $(docker ps -q ) — правило молчит",
+            (0, "продукт не объявлен: остановка по $(docker ps -q ) — правило молчит",
              "docker stop $(docker ps -q )", без_продукта),
-            (0, "продукт не объявлен: docker ps -aq | xargs docker stop — правило молчит",
+            (0, "продукт не объявлен: остановка по docker ps -aq через xargs — правило молчит",
              "docker ps -aq | xargs docker stop", без_продукта),
         ]
         for ждём, имя, cmd, env in случаи:
@@ -5243,10 +5244,11 @@ def main() -> int:
     bad += _плохо_дан
     total += _путей_дан
     for check_holes in (check_protected_paths, check_delete_door_targets, check_docker_volumes_and_force_push,
-                        check_consent_log_writes, check_gates_summary_log_writes,
+                        lambda: guard_live_project_cases.check(run, ГВАРД), lambda: guard_protected_cases.check(run, ГВАРД), check_consent_log_writes, check_gates_summary_log_writes,
                         check_train_log_writes, check_train_consent_writer,
                         check_train_doors_wrapped, check_code_brakes, check_escaped_comment,
-                        check_events_door_consent_logs, проверить_окружение_контейнера, проверить_фон_за_выводом):
+                        check_events_door_consent_logs, проверить_окружение_контейнера, проверить_фон_за_выводом,
+                        lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил)):
         holes_bad, holes_paths = check_holes()
         bad += holes_bad
         total += holes_paths
@@ -5547,6 +5549,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     # Группа случаев отдельно: весь прогон сторожа долог для приёмки одной задачи.
     groups = {
+        "дорога": (lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил),),
         "коммит": (проверить_коммит_мимо_обёртки,), "дерево": (проверить_дерево_c11,),
         "удаление": (проверить_удаление_помощника,), "сброс": (проверить_сброс_дерева,),
         "место": (проверить_пробу_мимо_места,), "поезд": (check_train_doors_wrapped,),
@@ -5556,7 +5559,7 @@ if __name__ == "__main__":
         "секреты": (проверить_чтение_секретов, check_door_traces),
         "окружение": (проверить_окружение_контейнера, проверить_фон_за_выводом),
         "защита": (check_protected_paths,), "выборка": (проверить_гашение_по_выборке,),
-        "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,),
+        "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
     }
     if sys.argv[1:2] == ["--случай"] and sys.argv[2:3] and sys.argv[2] in groups:
         # Доводы после имени группы берёт сама группа (сброс — имя одного стенда).

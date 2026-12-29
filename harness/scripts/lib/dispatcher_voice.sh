@@ -101,9 +101,18 @@ voice_pickup() {
 # и собеседник качают одним шагом. Через python3, а не прямым запуском: exec-бит теряется
 # при копировании (та же улика, что в razlozhit-harnes.sh про scp с Windows), и вложения
 # молча перестали бы качаться.
-skachat_vlozhenie() {  # $1 = файл с JSON сообщения
+# Код 4 — в файле ключ аккаунта: на диск он не лёг, в DL итог для account_key_settle.
+skachat_vlozhenie() {  # $1 = файл с JSON сообщения, $2 = true: ключ аккаунта от этого человека принимаем
+    local -a key_flag=()
     DL_RC=0
-    DL=$(python3 "$HERE/download_attachment.py" "$1" 2>&1) || DL_RC=$?
+    if [ "${2:-}" = true ] && ! harness_off_now; then key_flag=(--принять-ключ); fi
+    DL=$(python3 "$HERE/download_attachment.py" "$1" "${key_flag[@]}" 2>&1) || DL_RC=$?
+    if [ "$DL_RC" != 4 ] || [ ${#key_flag[@]} != 0 ]; then return 0; fi
+    if [ "${2:-}" = true ]; then
+        DL=$(printf '%s' "$DL" | jq -c --arg t "$ACCOUNT_KEY_HARNESS_OFF" '.say = $t')
+    elif account_key_channel_is_group; then
+        DL=$(printf '%s' "$DL" | jq -c --arg t "$ACCOUNT_KEY_GROUP" '.say = $t')
+    fi
 }
 
 # Отказ скачивания словами человека: Telegram не отдаёт ботам файлы больше 20 МБ.

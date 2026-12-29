@@ -69,6 +69,10 @@ from pathlib import Path
     # ЧУЖОЙ машины (harness/runner/runner-run box_paths), где нет ни install.conf,
     # ни нашего загрузчика. Дверь TYPICAL_SANDBOX_JOB оставлена для стенда.
     "scripts/typical-sandbox.py": ("TYPICAL_SANDBOX_JOB",),
+    # Дорога к docker — на /bin/sh и зовётся на каждый вызов docker: загрузчик на bash для неё дорог.
+    # Корень она берёт по правилу дверей, без окружения; согласие с konf_dveri_puti держит
+    # test_docker_calls.py, случаи «корень: …».
+    "scripts/lib/docker_road.sh": ("    root=/etc",),
     # Дверь root-акта идёт под root и решает, кому верить: путь из окружения или загрузчика дерева
     # назвал бы агент. Места постоянные, пробе — своя Place.
     "scripts/root-act.py": ("    signers: Path = Path(", "    passport: Path = Path("),

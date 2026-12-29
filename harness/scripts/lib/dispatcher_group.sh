@@ -65,6 +65,12 @@ sobesednik_vlozhenie() {  # $1=chat_id, $2=from.id, $3=имя, $4=метка, $5
     printf '%s' "$MSG" > "$tmp"
     skachat_vlozhenie "$tmp"
     rm -f "$tmp"
+    if [ "$DL_RC" = 4 ]; then
+        if account_key_settle "$1" "$MSG_ID" "$DL"; then return 0; fi
+        printf 'от: %s %s\n%s\n' "$3" "$2" "$WORDS" > "$INBOX/$4.txt"
+        agent_kick "В группе написал собеседник $3 (from.id=$2), $5: ${WORDS:0:600} — файл $INBOX/$4.txt, прочитай и перенеси в $INBOX/обработано/. $6"
+        return 0
+    fi
     if [ "$DL_RC" = 0 ]; then
         link="файл: $DL"
         say "вложение собеседника $2 скачано: $DL"

@@ -56,7 +56,20 @@ def _head_blobs(project: Path, paths: list, env: dict) -> dict:
     return {path: meta.split()[2] for meta, path in entries}
 
 
-AGENT_CARDS_GROUP = "agents"      # группа описи раскладки
+def _returned_as_committed(project: Path, actions: list, dirty: dict, env: dict) -> set:
+    """Свои файлы копии, которые вернул откат, если до укладки в истории лежало ровно это: укладка
+    закоммитила поверх них файл выпуска. Незакоммиченная до обновления правка остаётся правкой."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=str(project), env=env, capture_output=True, text=True,
+                              errors="replace", timeout=120).stdout.strip()
+    real, found = os.path.realpath(str(project)), set()
+    for action in actions:
+        if (action.kind == "возвращён" and action.done and action.path in dirty
+                and layout_manifest.project_blob(str(project), real, action.path) == action.now):
+            last = git("rev-list", "-1", "HEAD", "--", action.path)
+            if last and git("rev-parse", "--verify", "-q", f"{last}^:{action.path}") == action.now:
+                found.add(action.path)
+    return found
 
 
 def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env: dict) -> tuple:
@@ -69,16 +82,18 @@ def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env:
         if (action.kind == "снят" and action.done and action.path in dirty
                 and layout_manifest.project_blob(str(project), real, action.path) is None):
             chosen.add(action.path)
+    chosen |= _returned_as_committed(project, journal.actions if journal else [], dirty, env)
     # Снятое прошлым прогоном — только если в HEAD лежит ровно снятый blob: удаление своего
     # файла копии под тем же путём — её правка, не укладка.
     earlier = {p: blob for p, blob in _removed_earlier(archive).items()
                if p in dirty and layout_manifest.project_blob(str(project), real, p) is None}
     head = _head_blobs(project, sorted(earlier), env)
     chosen |= {p for p, blob in earlier.items() if head.get(p) == blob}
-    # Карточки помощников пересобраны после раскладки: их blob не из описи, но это укладка, а не
-    # правка копии; вне коммита они оставались грязными после каждого обновления.
-    chosen |= {p for p, (_, group) in parsed.body.items()
-               if group == AGENT_CARDS_GROUP and p in dirty and (project / p).is_file()}
+    # Карточки помощников собраны после раскладки, в описи их нет; вне коммита они оставались
+    # грязными после каждого обновления. Правленная копией сборке не равна и остаётся ей.
+    if any(p.startswith(layout_manifest.CARDS_FOLDER + "/") for p in dirty):
+        chosen |= {p for p, blob in layout_manifest.built_cards(project).items()
+                   if p in dirty and blob == layout_manifest.project_blob(str(project), real, p)}
     edited = sorted(p for p in {**parsed.body, **parsed.kept} if p in dirty and p not in chosen)
     return sorted(chosen), edited
 
@@ -192,7 +207,7 @@ def commit_layout(project, manifest, archive, message, rollback=False, only=None
             return LayoutCommit(False, [], [], refused)
         paths, edited = _layout_commit_paths(project, parsed, archive, dirty, env)
         if only is not None:
-            paths = [path for path in paths if path in only]
+            paths = [path for path in paths if only(path)]
         if not paths:
             return LayoutCommit(True, [], edited, "")
         with _systemctl_without_units(env) if rollback else contextlib.nullcontext(env) as commit_env:
@@ -307,10 +322,18 @@ def _commit_rollback(new_commit: str, previous: str, archive: Path, laid=None) -
     пакета коммит отката унёс бы в историю под гейт имён (CF 10.12.2026). None — пути не известны
     (откат по слову в другом процессе): судит опись."""
     project, manifest = _layout_project()
-    commit = commit_layout(project, manifest, archive,
-                           f"Откат укладки {new_commit[:7]} → {previous[:7]}", rollback=True,
-                           only=None if laid is None else set(laid))
+    subject = f"Откат укладки {new_commit[:7]} → {previous[:7]}"
+
+    def commit_part(message: str, cards: bool) -> LayoutCommit:
+        return commit_layout(project, manifest, archive, message, rollback=True, only=lambda path: (
+            path.startswith(layout_manifest.CARDS_FOLDER + "/") == cards and (laid is None or path in laid)))
+    commit = commit_part(subject, cards=False)
     if not commit.ok:
         print(f"[обновление] коммит отката не удался: {commit.failure}", file=sys.stderr)
+    # Карточки — своим коммитом: журнал отката их не несёт, и хук прежней версии на коммите с ними
+    # гонит полные гейты; отказ не должен оставить без коммита сам откат.
+    cards = commit_part(f"{subject}: карточки помощников", cards=True)
+    if not cards.ok:
+        print(f"[обновление] карточки помощников после отката не закоммичены: {cards.failure}", file=sys.stderr)
     failed = "" if commit.ok else f" Коммит отката не удался: {_first_line(commit.failure)}."
     return _edited_words(commit.edited) + failed

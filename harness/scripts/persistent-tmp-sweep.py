@@ -14,6 +14,7 @@
 import importlib.util
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from typing import NamedTuple
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+import docker_road  # noqa: E402
 import retention_rules  # noqa: E402
 
 ROOT = retention_rules.VAR_TMP
@@ -196,16 +198,16 @@ def tell(judged, report, dry_run) -> None:
 def container_binds() -> list | None:
     """Каталоги машины, подключённые в контейнеры; None — docker есть, но не ответил. Остановленный
     тоже держит: без своего каталога он больше не запустится."""
+    if not shutil.which("docker"):
+        return []
     try:
-        ids = subprocess.run(["docker", "ps", "-a", "-q"], capture_output=True, text=True, timeout=DOCKER_LIMIT_S)
+        ids = docker_road.run(["ps", "-a", "-q"], DOCKER_LIMIT_S)
         if ids.returncode:
             return None
         if not ids.stdout.split():
             return []
-        found = subprocess.run(["docker", "inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}",
-                                *ids.stdout.split()], capture_output=True, text=True, timeout=DOCKER_LIMIT_S)
-    except FileNotFoundError:
-        return []
+        found = docker_road.run(["inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}",
+                                 *ids.stdout.split()], DOCKER_LIMIT_S)
     except subprocess.TimeoutExpired:
         return None
     return None if found.returncode else [line for line in found.stdout.splitlines() if line.startswith("/")]

@@ -43,6 +43,7 @@ TRANSCRIPT_TAIL = 256 * 1024
 # Журналы, которые ротирует сборщик по PROCESS_LOAD_MAX_MB: .jsonl logrotate не трогает,
 # а trigger-runner пишет решение каждой строки таблицы каждую минуту (~13 МБ в сутки).
 RUN_FILES = ("process-load", "process-runs", "trigger-runner")
+EVENT_DAY = re.compile(r'\{"ts": "(\d{4}-\d\d-\d\d)T')
 UNDETERMINED = "не определён"
 UNDETERMINED_RETRY_S = 600
 
@@ -544,6 +545,46 @@ def read_lines(logs, name: str = "process-load") -> list:
     return read_text(base + ".1").splitlines() + read_text(base).splitlines()
 
 
+# Журнал окна читается с конца кусками, пока не встретится строка старше окна.
+TAIL_CHUNK_BYTES = 1 << 20
+# Запас окна: строки пишут разные процессы, и порядок их в файле не строго по времени.
+TAIL_SLACK_S = 3600
+
+
+def older_than(chunk: bytes, since: float, starts_file: bool) -> bool:
+    """Первая целая строка куска старше since? Первая строка куска из середины файла оборвана."""
+    lines = chunk.split(b"\n")[:-1]
+    rows = jsonl_rows(line.decode("utf-8", "replace") for line in (lines if starts_file else lines[1:]))
+    stamp = next((ts for ts in (parse_ts(row.get("ts")) for row in rows) if ts is not None), None)
+    return stamp is not None and stamp < since
+
+
+def tail_since(path: str, since: float) -> tuple:
+    """(строки файла с конца до первой строки старше since, дошли ли до неё)."""
+    try:
+        handle = open(path, "rb")
+    except FileNotFoundError:
+        return [], False
+    with handle:
+        pos, chunks, reached = handle.seek(0, os.SEEK_END), [], False
+        while pos > 0 and not reached:
+            step = min(TAIL_CHUNK_BYTES, pos)
+            pos -= step
+            handle.seek(pos)
+            chunks.append(handle.read(step))
+            reached = older_than(chunks[-1], since, pos == 0)
+    lines = b"".join(reversed(chunks)).decode("utf-8", "replace").splitlines()
+    return (lines[1:] if pos > 0 else lines), reached
+
+
+def read_since(logs, name: str, since: float) -> list:
+    """Строки журнала не моложе since с запасом TAIL_SLACK_S; начало окна до ротации — в архиве .1.
+    Старшие строки могут попасться: окно отбирает читатель."""
+    path, since = os.path.join(logs, name + ".jsonl"), since - TAIL_SLACK_S
+    lines, reached = tail_since(path, since)
+    return lines if reached else tail_since(path + ".1", since)[0] + lines
+
+
 CAPACITY_SLACK = 1.02       # доли округляются: Σ групп чуть выше ёмкости ещё честная строка
 
 
@@ -805,12 +846,15 @@ def token_events(logs, since: float, now: float) -> list:
     while day <= now + 86400:
         months.add(dt.date.fromtimestamp(day).strftime("%Y-%m"))
         day += 86400
-    events = []
+    events, first_day = [], dt.datetime.fromtimestamp(since - 86400, dt.timezone.utc).strftime("%Y-%m-%d")
     for month in sorted(months):
         archived = sorted(glob.glob(os.path.join(logs, "archive", f"tokens-{month}-*.jsonl.gz")))
         texts = [gzip.decompress(Path(p).read_bytes()).decode("utf-8", "replace") for p in archived]
         texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")))
-        for event in jsonl_rows("\n".join(texts).splitlines()):
+        # День виден в строке без разбора JSON; сутки запаса — на пояс.
+        lines = (line for text in texts for line in text.splitlines()
+                 if not (day := EVENT_DAY.match(line)) or day[1] >= first_day)
+        for event in jsonl_rows(lines):
             moment = parse_ts(event.get("ts"))
             if moment is not None and moment >= since:
                 event["_t"] = moment
@@ -873,14 +917,20 @@ def demon_check(events: list, pointers: dict, since: float):
     return (seen, sum(tokens for _, tokens in spend)) if spend else None
 
 
-def window_shares(logs, transcripts, proc_dir, agg: dict, library: dict, now: float, hours: float) -> dict:
+def model_sources(logs, transcripts, now: float, hours: float) -> dict:
+    """Чьи вызовы модели и сколько токенов: {pointers, daily, events}. Окну короче hours годится тот же
+    ответ: события отбирает по времени читатель окна."""
+    since, daily = now - hours * 3600, daily_summary(logs)
+    load_from = min(since, dt.datetime.fromisoformat(daily["дата"]).timestamp() - 86400) if daily else since
+    return {"pointers": model_call_pointers(logs, transcripts), "daily": daily,
+            "events": token_events(logs, load_from, now)}
+
+
+def window_shares(logs, sources: dict, proc_dir, agg: dict, library: dict, now: float, hours: float) -> dict:
     """Запуски и токены окна: {runs, launches уже внутри runs, tokens, events, pointers, constant, daily}."""
     since = now - hours * 3600
-    pointers = model_call_pointers(logs, transcripts)
-    daily = daily_summary(logs)
-    load_from = min(since, dt.datetime.fromisoformat(daily["дата"]).timestamp() - 86400) if daily else since
-    events = token_events(logs, load_from, now)
-    runs = run_counts(read_lines(logs, "process-runs"), agg["last_seen"], now, hours, process_alive(proc_dir))
+    pointers, daily, events = sources["pointers"], sources["daily"], sources["events"]
+    runs = run_counts(read_since(logs, "process-runs", since), agg["last_seen"], now, hours, process_alive(proc_dir))
     for ident, found in launch_counts(pointers, now, hours).items():
         entry = runs.setdefault(ident, {"n": 0, "sec": 0.0, "skipped": 0, "torn": 0, "running": 0})
         entry["n"] += found["n"]

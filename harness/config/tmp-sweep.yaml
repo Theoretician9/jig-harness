@@ -38,12 +38,14 @@
   - "проба-класс-"
   - "проба-входящие-"
   - "проба-больной-"
+  - "проба-дороги-"        # стенд группы «дорога»: scripts/hooks/guard_road_cases.py
   - "проба-расход-"
   - "проба-обновления-"
   - "проба-битое-"
   - "проба-без-вида-"
   - "проба-sroki-"
   - "agent-finish-log-"
+  - "deploy-announce-"      # вопрос модели об объявлении выката: scripts/deploy-announce.py
   # Извлечение обновлятора новой версии (update.py, КОМАНДА_ПЕРЕХОДА): убирает
   # его atexit; оборванная постановка оставляет отход.
   - "harness-update-new-"
@@ -153,6 +155,7 @@
   - "panel-mode-probe-"       # scripts/test_panel_mode.py:123
   - "process-mode-probe-"     # scripts/test_process_mode_view.py:55
   - "test-git-store-"         # scripts/test_git_store.py:26
+  - "board-index-"            # scripts/lib/shared_passes.py: временный индекс скана секретов
   - "test-task-history-"      # scripts/test_task_history.py
   - "backup-age-"             # scripts/test_backup_age.py
   - "train-takes-master-gates-"  # scripts/test_train_takes_master_gates.py:305
@@ -188,6 +191,7 @@
   - "pipeline-history-probe-"         # scripts/test_pipeline_history_one_pass.py:37
   - "pipeline-parity-probe-"          # scripts/test_pipeline_queue_parity.py:51
   - "quarantine-renewal-probe-"       # scripts/test_quarantine_renewal.py:245
+  - "server-turn-"                    # scripts/test_server_turn.py
   - "queue-lock-probe-"               # scripts/test_queue_lock_single.py:326
   - "queue-traces-probe-"             # scripts/test_queue_install_traces.py:116
   - "rerun-red-"                      # scripts/test_rerun_red_test_files.py:55
@@ -517,6 +521,8 @@
   - "dchk-retry."            # scripts/lib/door_checks.sh, плагин повтора набора
   - "train-reds-"            # scripts/release-train.py, перепрогон красных поезда и master-red
   - "o-after-s-alerts-"      # scripts/test_update_after_s_tail.py
+  - "o-after-s-cut-"         # scripts/test_update_after_s_tail.py
+  - "harness-cards-"         # scripts/lib/layout_manifest.py, сборка карточек помощников на сверку
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
 "похоже_на_данные":
   - ".sql"

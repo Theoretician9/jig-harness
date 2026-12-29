@@ -34,9 +34,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-LIB = Path(__file__).resolve().parent / "lib"
-sys.path.insert(0, str(LIB))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import docker_road  # noqa: E402
 import events  # noqa: E402
 
 HOUR = 3600
@@ -160,8 +160,7 @@ def bare(ident: str) -> str:
 
 def docker(limit: float, *args: str) -> subprocess.CompletedProcess:
     # С buildx `docker builder` работает с выбранным строителем, а он бывает чужим; default — сам docker.
-    return subprocess.run(["/bin/sh", str(LIB / "docker_road.sh"), *args], capture_output=True, text=True, timeout=limit,
-                          env={**os.environ, "BUILDX_BUILDER": "default"})
+    return docker_road.run(args, limit, env={**os.environ, "BUILDX_BUILDER": "default"})
 
 
 def docker_out(limit: float, *args: str) -> str:
@@ -730,7 +729,7 @@ def sweep(argv: list) -> int:
         kept, ripe = mature_volumes(candidates, read_marks(marks_path), cfg.now)
         plan["тома"] = ripe
     except subprocess.TimeoutExpired as exc:
-        say(f"docker: {' '.join(exc.cmd[2:4])} не уложился в {cfg.limit:g} с — уборка не выполнена")
+        say(f"docker: {' '.join(exc.cmd[1:3])} не уложился в {cfg.limit:g} с — уборка не выполнена")
         return 0
     except (DockerDown, ValueError, KeyError) as exc:
         say(f"docker не отвечает или ответил непонятно: {exc} — уборка пропущена")

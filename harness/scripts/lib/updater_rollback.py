@@ -243,6 +243,7 @@ def _откатить_под_замком(разложить, перезапус
     откат_разложен, прервана = _lay_previous(разложить, откатный, архив)
     слова, исход = _rollback_report(архив, откатный, откат_разложен)
     слова += прервана + _commit_rollback(коммит, прежний, откатный, laid=уложено)
+    слова += return_released_edits(архив, откатный)
     if оборвана:
         слова += HIDDEN_CGROUP_WORDS if запись.get(HIDDEN_CGROUP) else ""
         clear_rotation_request()

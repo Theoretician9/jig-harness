@@ -45,28 +45,118 @@ def guarded(entry: Entry, steps) -> int:
             return 6
 
 
-# Панель импортирует scripts/lib (config, harness_modes, process_state, process_library…):
-# правка библиотеки так же остаётся вне памяти службы, как правка самой панели.
-PANEL_CODE_DIRS = ("harness/panel/", "scripts/lib/")
-PANEL_UNIT = "harness-panel.service"
+# Перезапуск гасит всю cgroup юнита. Диспетчер запускает обновление и смену учётки из канала внутри
+# своей, оттуда же может быть поднята сессия tmux или сама очередь: пока они там, юнит не трогаем.
+UNIT_KEEPERS = {"merge-queue.py", "release-train.py", "publish.sh", "deploy.sh", "update.py", "account-switch.py", "tmux",
+                "session-warden.sh", "panel-expose.sh"}
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+SERVICE_SETTLE_SECONDS = 3
+RESTART_TIMEOUT_SECONDS = 120
+DISPATCHER_UNIT = "harness-dispatcher.service"
+MESSAGE_WAIT_SECONDS = 60
+SERVICE_KEY_PREFIX = "merge-queue:stale-service:"
 
 
-def restart_panel_if_touched(entry: Entry) -> None:
-    """Служба панели держит код, с которым её запустили: слитая правка её кода без
-    перезапуска ждала бы его сутками (03.12 — шесть суток на коде 27.11). Право на этот
-    restart у агента уже есть (sudoers 50-agent); отказ слияние не валит, а называется."""
-    if not any(path.startswith(PANEL_CODE_DIRS) for _, path in entry.changes):
+def call_unit(*command: str) -> subprocess.CompletedProcess:
+    return subprocess.run(command, capture_output=True, text=True, timeout=RESTART_TIMEOUT_SECONDS)
+
+
+def unit_keeper(unit: str) -> str:
+    """Кого убил бы перезапуск юнита; пусто — никого из UNIT_KEEPERS в его cgroup нет."""
+    group = call_unit("systemctl", "show", "-p", "ControlGroup", "--value", unit).stdout.strip().strip("/")
+    if not group:   # отработавшая oneshot-служба: процессов нет
+        return ""
+    home = CGROUP_ROOT / group
+    pids = [pid for path in [home / "cgroup.procs", *home.glob("*/**/cgroup.procs")] for pid in path.read_text().split()]
+    for pid in pids:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            words = Path(f"/proc/{pid}/cmdline").read_text(encoding="utf-8", errors="replace").split("\0")
+            if found := UNIT_KEEPERS & {Path(word).name for word in words}:
+                return f"{found.pop()} (PID {pid})"
+    return ""
+
+
+def message_in_progress(log_dir: Path) -> bool:
+    """Диспетчер разбирает сообщение и за MESSAGE_WAIT_SECONDS не закончил. Решение по кнопке пишется раньше,
+    чем исполняется: убитый между ними выбор аккаунта на повторе ответил бы «уже сделан» и пропал."""
+    deadline = time.monotonic() + MESSAGE_WAIT_SECONDS
+    while True:
+        taken, following = (int((path.read_text(encoding="utf-8").split() or ["0"])[0]) if path.is_file() else 0
+                            for path in (log_dir / "tg_processing", log_dir / "tg_offset"))
+        if not taken or taken < following:
+            return False
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.5)
+
+
+def broken_syntax(code: list[Path]) -> str:
+    """Первый файл службы, который не разобрать: с ним она не поднялась бы."""
+    for path in code:
+        if path.suffix == ".sh":
+            checked = call_unit("bash", "-n", str(path))
+            if checked.returncode:
+                return f"{path}: {checked.stderr.strip()}"
+        else:
+            try:
+                compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+            except (SyntaxError, ValueError) as error:
+                return f"{path}: {error}"
+    return ""
+
+
+def restart_service(ctx: Context, unit: str, code: list[Path]) -> tuple[str, bool]:
+    """(почему служба осталась на старом коде, нужна ли тревога); пусто — перезапущена и работает."""
+    if broken := broken_syntax(code):
+        return f"не перезапущена, код битый — {broken}", True
+    # Раньше поиска чужой работы: разобранное сообщение само её запускает.
+    if unit == DISPATCHER_UNIT and message_in_progress(ctx.log_dir):
+        return f"не перезапущена: разбирает сообщение дольше {MESSAGE_WAIT_SECONDS} с", True
+    if keeper := unit_keeper(unit):
+        return f"не перезапущена: перезапуск убил бы {keeper}", True
+    restart = ("systemctl", "restart", unit)
+    # Отказ самой команде sudo шлёт тревогу хозяину машины, поэтому право спрашивается первым.
+    if call_unit("sudo", "-n", "-l", *restart).returncode:
+        return "не перезапущена: права sudo на это нет", False
+    done = call_unit("sudo", "-n", *restart)
+    if done.returncode:
+        return f"не перезапущена: {(done.stderr or done.stdout).strip() or f'код {done.returncode}'}", True
+    time.sleep(SERVICE_SETTLE_SECONDS)   # systemctl отвечает раньше, чем упадёт служба с битым стартом
+    state = call_unit("systemctl", "is-active", unit).stdout.strip()
+    return ("", False) if state == "active" else (f"перезапущена и не поднялась: {state or 'состояние неизвестно'}", True)
+
+
+def restart_touched_services(ctx: Context, entry: Entry) -> None:
+    """Служба держит код, с которым её запустили: слитая правка ждала бы перезапуска сутками, а гейт
+    «внешние вызовы» красил бы чужие пачки и поезд. Кто на старом коде, считает сам гейт. Отказ слияние
+    не валит, а называется."""
+    touched = {ctx.project / path for _, path in entry.changes if path.endswith((".py", ".sh"))}
+    if not touched or external_callers is None or not shutil.which("systemctl"):
         return
-    command = [*shlex.split(os.environ.get("HARNESS_SYSTEMCTL") or "sudo -n systemctl"), "restart", PANEL_UNIT]
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=120)
-        refusal = (done.stderr or done.stdout).strip() if done.returncode else ""
+        stale = external_callers.stale_code(ctx.project)
     except (OSError, subprocess.SubprocessError) as error:
-        refusal = str(error)
-    if refusal:
-        text = f"панель не перезапущена ({' '.join(command)}): {refusal} — служба на прежнем коде"
-        say(text)
-        entry.report.fields["оставлено"].append(text)
+        note_service(ctx, entry, "", f"службы на старом коде не сосчитаны: {error}", True)
+        return
+    for unit, (code, newer) in stale.items():
+        if touched.isdisjoint(newer):
+            continue
+        try:
+            trouble, alarm = restart_service(ctx, unit, code)
+        except (OSError, subprocess.SubprocessError) as error:
+            trouble, alarm = f"не перезапущена: {error}", True
+        if trouble:
+            note_service(ctx, entry, unit, f"служба {unit} {trouble}. Команда: sudo systemctl restart {unit}", alarm)
+        else:
+            say(f"перезапущена служба на старом коде: {unit}")
+            alarm_file(ctx, SERVICE_KEY_PREFIX + unit).unlink(missing_ok=True)
+
+
+def note_service(ctx: Context, entry: Entry, unit: str, text: str, alarm: bool) -> None:
+    say(text)
+    entry.report.fields["оставлено"].append(text)
+    if alarm:
+        write_alarm(ctx, SERVICE_KEY_PREFIX + unit, f"Очередь слияния: служба {unit or 'харнеса'} на старом коде", text)
 
 
 @timed("слияние")
@@ -91,7 +181,7 @@ def deliver_merged(ctx: Context, entry: Entry, judged: str = "") -> int:
         if judged:
             name_package_drift(ctx, entry, judged)
         keys_refusal = deliver_new_keys(ctx, entry.before, entry.tip, entry.report)
-        restart_panel_if_touched(entry)
+        restart_touched_services(ctx, entry)
         if moved:
             finish_tree(ctx, entry)
         if failed_command:

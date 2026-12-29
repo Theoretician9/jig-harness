@@ -642,6 +642,11 @@ itog "да" "$([ -n "$HEALTH_EX" ] && [ -n "$MIGRATE_EX" ] && echo да || echo 
 itog "да" "$(grep -qE -- '(^|[[:space:]])(-m[[:space:]]*[0-9]|--max-time)' <<<"$HEALTH_EX" && echo да || echo нет)" \
      "Ш пример curl живости с пределом времени (-m | --max-time)"
 itog "нет" "$(has "$MIGRATE_EX" "compose exec")" "Ш пример миграций не идёт в старый контейнер (compose exec)"
+# Без --no-deps и списка служб подъём тянет весь compose: базу и соседей.
+UP_EX=$(grep -E '^#[[:space:]]+STACK_(UP|RELEASE)_CMD=' "$TEMPLATE" || true)
+itog "2" "$(grep -c . <<<"$UP_EX")" "Ш условие: примеры подъёма при откате и выпуске найдены"
+itog "2" "$(grep -cE 'compose up -d --no-deps( --[a-z-]+)*( [a-z]+)+"' <<<"$UP_EX")" \
+     "Ш примеры подъёма несут --no-deps и список служб"
 # Ключи паспорта из загрузки deploy.sh, кроме ключей install.conf, — строкой KEY= в шаблоне.
 INSTALL_KEYS=" PROJECT_DIR LOG_DIR SECRETS_DIR HARNESS_LOG_DIR PROJECT_NAME TMUX_SESSION AGENT_START_CMD "
 LOADED=$(sed -n 's/^konf_zagruzit_dveri //p' "$COPY/deploy.sh" | tr ' ' '\n' | grep -c . || true)

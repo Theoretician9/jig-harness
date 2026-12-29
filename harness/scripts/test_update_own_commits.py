@@ -467,6 +467,21 @@ def case_derived_builders() -> None:
         else:
             путь_плохо(f"пересобрать_производные: итог {итог!r}, звали {звали}")
 
+        # Обновление зовут и из чужого каталога, а сборщик спрашивает git о текущем.
+        with tempfile.TemporaryDirectory(prefix="сборщик-") as builder_yard:
+            where = Path(builder_yard) / "where.py"
+            where.write_text("import os, sys\nprint(os.getcwd(), file=sys.stderr)\n", encoding="utf-8")
+            old_cwd = os.getcwd()
+            os.chdir("/")
+            try:
+                builder_rc, builder_cwd = обновление._запустить_сборщик(where)
+            finally:
+                os.chdir(old_cwd)
+        if (builder_rc, builder_cwd) == (0, os.path.realpath(обновление.КОРЕНЬ)):
+            путь_ок("БОЛЬНОЙ: обновление позвано из / — сборщик идёт в каталоге проекта")
+        else:
+            путь_плохо(f"сборщик запущен в {builder_cwd!r} (код {builder_rc}), ждали {обновление.КОРЕНЬ}")
+
         # Поломка, оставляющая зелёным: функция берёт список из живого реестра,
         # а не из довода, и в живом случайно нашёлся сборщик с тем же именем —
         # невозможно при метке uuid.

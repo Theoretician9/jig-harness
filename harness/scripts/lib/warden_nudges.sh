@@ -311,7 +311,7 @@ speed_kick_step() {
             jlog "speed_over" "$SESSION_ID" "лишних задач: $count"
             HARNESS_LOG_DIR="$LOG_DIR" harness_event режим-скорости harness/demons/session-warden.sh speed.over ok "лишних=$count"
         else
-            say "скорость: совет про лишнее не ушёл (в панели: $(pane_cmd))"
+            say "скорость: совет про лишнее не ушёл (${PANE_REFUSAL:-в панели: $(pane_cmd)})"
         fi
         return 0
     fi
@@ -324,7 +324,7 @@ speed_kick_step() {
             HARNESS_LOG_DIR="$LOG_DIR" harness_event режим-скорости harness/demons/session-warden.sh speed.kick ok "доведи=$count" "задачи=$take"
             tr ' ' '\n' <<<"$take" >> "$offered"
         else
-            say "скорость: пинок про доведение не ушёл (в панели: $(pane_cmd))"
+            say "скорость: пинок про доведение не ушёл (${PANE_REFUSAL:-в панели: $(pane_cmd)})"
         fi
         return 0
     fi
@@ -339,7 +339,7 @@ speed_kick_step() {
         [[ "$work" =~ ^[0-9]+$ ]] && speed_escalate "$work" "${mode:-?}" "$last_kick"
         tr ' ' '\n' <<<"$take" >> "$offered"
     else
-        say "скорость: пинок про недобор не ушёл (в панели: $(pane_cmd))"
+        say "скорость: пинок про недобор не ушёл (${PANE_REFUSAL:-в панели: $(pane_cmd)})"
     fi
     return 0
 }

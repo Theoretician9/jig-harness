@@ -381,6 +381,27 @@
         *)  printf '  ПЛОХО в пинке нет запрета бросать шаг на полпути\n'; ok_flag=0 ;;
     esac
 
+    # БОЛЬНОЙ СЛУЧАЙ: владелец статусы запретил, а поручения сторожа
+    # велели писать ему при каждой смене. Тексты берутся из исходников: новый судится сам.
+    REPORT_ORDERS=$(grep -ho '"[^"]*владельцу в канал[^"]*"' "$HARNESS_SCRIPTS"/lib/warden_{channel,rotate,successor}.sh)
+    count_reports() {  # $1 = значение ключа; печатает, сколько поручений велят писать владельцу
+        # shellcheck disable=SC2034
+        local SHIFT_REPORT_TO_OWNER="$1" REASON=проба LOG_DIR=/проба queue_note="" order text n=0
+        while IFS= read -r order; do
+            eval "text=$order"
+            [[ "$text" != *"владельцу в канал"* ]] || n=$((n + 1))
+        done <<< "$REPORT_ORDERS"
+        printf '%s' "$n"
+    }
+    ORDERS_N=$(grep -c . <<< "$REPORT_ORDERS")
+    if [ "$ORDERS_N" -gt 0 ] && [ "$(count_reports 0) $(count_reports 1)" = "0 $ORDERS_N" ]; then
+        printf '  ок    БОЛЬНОЙ СЛУЧАЙ: SHIFT_REPORT_TO_OWNER=0 — ни одно поручение (их %s) не велит писать владельцу\n' "$ORDERS_N"
+    else
+        printf '  ПЛОХО писать владельцу велят: при ключе 0 — %s, при 1 — %s, поручений %s\n' \
+            "$(count_reports 0)" "$(count_reports 1)" "$ORDERS_N"
+        ok_flag=0
+    fi
+
     # ── будить ли смену: БОЛЬНОЙ СЛУЧАЙ 26.09.2026 ───────────────────────────
     # Смена стояла, ожидая слова владельца, и получила три пинка подряд «если
     # лимит подписки обновился — продолжай». Лимита не было, продолжать было

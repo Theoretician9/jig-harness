@@ -32,7 +32,7 @@ STAND_PROJECT="$STAND/proekt"
 TR_DIR_NAME="${STAND_PROJECT//\//-}"
 mkdir -p "$STAND/proekt/scripts/lib" "$STAND/zhurnal" "$STAND/transkripty/$TR_DIR_NAME"
 cp "$HERE/limit-in-log.py" "$HERE/stall-in-log.py" "$HERE/limit_mark.py" "$STAND/proekt/scripts/"
-cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$STAND/proekt/scripts/lib/"
+cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$HERE/lib/append_reader.py" "$STAND/proekt/scripts/lib/"
 # Подставной канал повторяет разбор доводов БОЕВОЙ двери: ключ
 # «--несмотря-на-лимит» (им помечены сообщения о лимите и о смене сессии) не
 # является текстом. Первая редакция писала «$1» и после появления ключа стала
@@ -286,6 +286,53 @@ case_check "С-8: падающий судья 3 обхода — ровно 1 с
 case_check "С-8: после события причина на месте (mtime — «сторож шёл»)" "отказа 429 в журнале смены нет" \
     "$(cat "$LWJ/limit-watch.причина" 2>/dev/null)"
 mv -f "$STAND/proekt/scripts/stall-in-log-real.py" "$STAND/proekt/scripts/stall-in-log.py"
+
+echo "── судья работы читает с места остановки: смена транскрипта весть о лимите не прячет ──"
+# Память судьи говорит «смена отвечала только что». Каждая подмена транскрипта обязана её
+# отменить: иначе сторож промолчит «отказ есть, смена работает», а смена стоит в лимите.
+remembered_answer() {  # $1 = имя случая: чистый журнал, обход запомнил работающую смену
+    LWM="$STAND/zhurnal-memory-$1"; mkdir -p "$LWM"
+    zhurnal 5 нет
+    LW_LOG="$LWM" progon
+}
+limit_told() {  # $1 = имя случая; после подмены: одна весть с первого же обхода
+    LW_LOG="$LWM" progon
+    case_check "$1 — о лимите сказано с первого обхода" "1" "$(grep -c . "$LWM/kanal.txt" 2>/dev/null || echo 0)"
+}
+remembered_answer first
+case_check "обход запомнил прочитанное (иначе случаи ниже пусты)" "да" "$([ -s "$LWM/stall-memory.json" ] && echo да || echo нет)"
+zhurnal 1500 60
+limit_told "усечён и записан заново на месте"
+remembered_answer replaced
+zhurnal 1500 60; cp "$TRANSCRIPT" "$TRANSCRIPT.draft"; mv "$TRANSCRIPT.draft" "$TRANSCRIPT"
+limit_told "подменён другим файлом (ротация)"
+remembered_answer appended
+python3 - "$TRANSCRIPT" <<'GROW'
+import datetime, json, sys
+stamp = lambda age: (datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=age)).isoformat()
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+refusal = {"type": "assistant", "entrypoint": "cli", "error": "rate_limit", "isApiErrorMessage": True,
+           "apiErrorStatus": 429, "timestamp": stamp(1)}
+with open(sys.argv[1], "a", encoding="utf-8") as stream:
+    stream.write(json.dumps(refusal))   # без перевода строки: писатель на полпути
+GROW
+LW_LOG="$LWM" progon
+case_check "отказ последней строкой без перевода — виден тем же обходом" "отказ есть, смена работает" "$(cat "$LWM/limit-watch.причина")"
+remembered_answer other
+mv "$TRANSCRIPT" "$STAND/прежняя-смена.jsonl"; SHIFT_BEFORE="$TRANSCRIPT"; TRANSCRIPT="${TRANSCRIPT%/*}/next-shift.jsonl"
+zhurnal 1500 60
+limit_told "смена сессии: новый транскрипт"
+rm -f "$TRANSCRIPT"; TRANSCRIPT="$SHIFT_BEFORE"
+
+echo "── отказ помощника виден рядом с негодным транскриптом соседа ──"
+remembered_answer helper
+zhurnal 1500 нет
+mkdir -p "${TRANSCRIPT%.jsonl}/subagents"
+printf '["429"]\n' > "${TRANSCRIPT%.jsonl}/subagents/agent-a0000000000000001.jsonl"
+printf '{"type":"assistant","error":"rate_limit","apiErrorStatus":429,"timestamp":"%s"}\n' "$(date -u -d '-60 sec' +%Y-%m-%dT%H:%M:%SZ)" \
+    > "${TRANSCRIPT%.jsonl}/subagents/agent-a0000000000000002.jsonl"
+limit_told "отказ 429 у помощника"
+rm -r "${TRANSCRIPT%.jsonl}"
 
 # Находка копии сети: «read … <"$VERDIKT_FILE" 2>/dev/null» — перенаправления идут слева
 # направо, ошибка открытия файла печаталась до глушения и сыпалась в журнал каждый обход.

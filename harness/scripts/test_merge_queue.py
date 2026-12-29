@@ -4220,7 +4220,8 @@ def case_duty_pack_stall(tmp: Path) -> None:
     # или уходит на каждом обходе той же пачки — (а); стояние судится по времени пачки, а не
     # от последнего движения (свежий живой потомок слиятеля) — (е): 06.12 и 07.12 тревога
     # «стоит 61 мин» легла на пачки, чьи ворота шли живыми четвёртым раундом; зомби-потомок
-    # считается движением — (ж).
+    # считается движением — (ж); новый круг ворот, записанный в метку, движением не считается — (з):
+    # владелец получал бы весть о простое пачки, чей круг начался меньше часа назад.
     print("ПС) дежурный: пачка стоит дольше порога — тревога, иначе гасит")
     s = Stand(tmp / "ПС")
     Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT)
@@ -4235,13 +4236,15 @@ def case_duty_pack_stall(tmp: Path) -> None:
     s.change(wy, "b.txt", "b-psy\n")
     write_request(s, "заявки", by, wy)
 
-    def duty(started: float | None, pid: int) -> tuple:
+    def duty(started: float | None, pid: int, written: float | None = None) -> tuple:
+        """written — когда слиятель писал метку последний раз; None — тогда же, когда завёл."""
         calls_log.unlink(missing_ok=True)
         mark.unlink(missing_ok=True)
         if started is not None:
             mark.write_text(json.dumps({"пачка": "пачка-пс", "ветки": [by], "с": started,
                                         "раунд": 2, "слиятель": pid}, ensure_ascii=False),
                             encoding="utf-8")
+            os.utime(mark, (written or started,) * 2)
         with HeldLock(s):
             code, _, _ = collect(spawn(s, "--дослужить"), timeout=30)
         lines = calls_log.read_text(encoding="utf-8").splitlines() if calls_log.exists() else []
@@ -4277,6 +4280,13 @@ def case_duty_pack_stall(tmp: Path) -> None:
         code, calls = duty(started, pid)
         check(label + ", вестей нет", (0, [["--resolve=merge-queue:pack-stall"]], []),
               (code, calls, told()))
+    tg_log.unlink(missing_ok=True)
+    code, calls = duty(time.time() - 66 * 60, idle.pid, written=time.time() - 47 * 60)
+    check("ПС(з): пачке 66 мин, новый круг записан 47 мин назад — работает, гашение, вестей нет",
+          (0, [["--resolve=merge-queue:pack-stall"]], []), (code, calls, told()))
+    code, calls = duty(time.time() - 130 * 60, idle.pid, written=time.time() - 61 * 60)
+    check("ПС(з): и круг старше порога — стоит, весть с минутами от него", (0, 1, True),
+          (code, len(told()), "61 мин" in "".join(told())))
     # Свежий потомок-зомби — не движение: sleep после exec своего ребёнка не собирает.
     zombie = subprocess.Popen(["bash", "-c", "sleep 0 & exec sleep 300"], start_new_session=True)
     time.sleep(0.5)

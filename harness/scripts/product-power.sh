@@ -33,6 +33,7 @@ export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck disable=SC1091
 source "$HERE/lib/config.sh"
+DOCKER=(/bin/sh "$HERE/lib/docker_road.sh")
 konf_zagruzit
 
 # Носители НЕ перечисляются, а НАХОДЯТСЯ по имени продукта из паспорта
@@ -43,12 +44,12 @@ PRODUCT_DIR="${PRODUCT_DIR:?пуст PRODUCT_DIR — не прочитан па�
 # Контуры продукта = проекты docker compose, чьё имя начинается с имени
 # продукта: «<продукт>» боевой, «<продукт>-*» — стенды.
 proekty() {  # печатает имена проектов compose, по одному в строке
-    docker ps -a --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null \
+    "${DOCKER[@]}" ps -a --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null \
         | grep -E "^${PRODUCT_DIR}(-|$)" | sort -u
 }
 
 kontejnery_proekta() {  # $1 — имя проекта
-    docker ps -a --filter "label=com.docker.compose.project=$1" \
+    "${DOCKER[@]}" ps -a --filter "label=com.docker.compose.project=$1" \
         --format '{{.Names}}' 2>/dev/null | sort
 }
 
@@ -95,7 +96,7 @@ say() { printf '%s\n' "$*"; }
 zhivye() {  # печатает имена запущенных контейнеров продукта, по одному в строке
     local imya
     for imya in "${KONTEJNERY[@]}"; do
-        [ -n "$(docker ps -q -f "name=^${imya}$" 2>/dev/null)" ] && printf '%s\n' "$imya"
+        [ -n "$("${DOCKER[@]}" ps -q -f "name=^${imya}$" 2>/dev/null)" ] && printf '%s\n' "$imya"
     done
     return 0
 }
@@ -109,7 +110,7 @@ status() {
     say "cron $CRON_FAJL: $([ -e "$CRON_FAJL" ] && echo на месте || echo убран)"
     say "состояние выключения: $([ -s "$SOSTOYANIE" ] && cat "$SOSTOYANIE" || echo нет)"
     # Тома называются вслух ВСЕГДА: выключение не должно выглядеть удалением.
-    say "тома (не трогаются): $(docker volume ls --format '{{.Name}}' 2>/dev/null \
+    say "тома (не трогаются): $("${DOCKER[@]}" volume ls --format '{{.Name}}' 2>/dev/null \
         | grep -cE "^${PRODUCT_DIR}(-|_|$)" || true) шт."
 }
 
@@ -153,9 +154,9 @@ vykluchit() {
     # болезни «сужение сузило не всё» (21.09, круг на стенде снял 205 МБ с
     # прода впустую).
     if [ "$TOLKO_STEND" = 0 ] \
-       && [ -n "$(docker ps -q -f "name=^${BAZA_KONTEJNER}$" 2>/dev/null)" ]; then
+       && [ -n "$("${DOCKER[@]}" ps -q -f "name=^${BAZA_KONTEJNER}$" 2>/dev/null)" ]; then
         local kuda="${PRODUCT_DUMP_DIR:-/var/backups/harness}/produkt-pered-vykluchenim-$(date +%Y%m%d-%H%M%S).dump"
-        if docker exec -i "$BAZA_KONTEJNER" pg_dump -U "$BAZA_POLZOVATEL" "$BAZA_IMYA" > "$kuda" 2>/dev/null; then
+        if "${DOCKER[@]}" exec -i "$BAZA_KONTEJNER" pg_dump -U "$BAZA_POLZOVATEL" "$BAZA_IMYA" > "$kuda" 2>/dev/null; then
             say "копия базы снята: $kuda ($(du -h "$kuda" | cut -f1))"
         else
             say "ОТКАЗ: копию базы снять не удалось — выключение отменено"
@@ -166,7 +167,7 @@ vykluchit() {
 
     local imya
     for imya in "${bylo[@]}"; do
-        docker stop "$imya" >/dev/null 2>&1 && say "остановлен $imya" \
+        "${DOCKER[@]}" stop "$imya" >/dev/null 2>&1 && say "остановлен $imya" \
             || say "ВНИМАНИЕ: $imya не остановился"
     done
 
@@ -227,7 +228,7 @@ print(json.load(open(sys.argv[1], encoding='utf-8')).get('cron', 0))
 
     local imya
     for imya in $imena; do
-        docker start "$imya" >/dev/null 2>&1 && say "поднят $imya" \
+        "${DOCKER[@]}" start "$imya" >/dev/null 2>&1 && say "поднят $imya" \
             || say "ВНИМАНИЕ: $imya не поднялся"
     done
     [ "$cron_bylo" = "1" ] && sudo mv "$CRON_FAJL.vykluchen" "$CRON_FAJL" 2>/dev/null \
@@ -313,7 +314,7 @@ samotest() {
     # собственном объяснении запрета ([[a-text-judging-probe-is-blind-to-neighbours]]).
     # Проба неполная и это сказано вслух: она ловит явное имя команды, а не
     # всякий мыслимый способ удалить том.
-    if sed 's/#.*//' "$0" | grep -qE 'docker[[:space:]]+(compose[[:space:]]+)?down|volume[[:space:]]+rm|rmi'; then
+    if sed 's/#.*//' "$0" | grep -qE 'docker[[:space:]]+(compose[[:space:]]+)?down|DOCKER\[@\]\}"[[:space:]]+(compose[[:space:]]+)?down|volume[[:space:]]+rm|rmi'; then
         echo "  ПЛОХО в скрипте есть команда, удаляющая тома или образы — это И-1"; ok=0
     else
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: ни одной команды, удаляющей тома или образы"

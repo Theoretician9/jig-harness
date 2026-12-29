@@ -8,7 +8,10 @@
 # в файлах для пакета, неотслеживаемые файлы основного дерева на месте новых файлов ветки. Судьи те же,
 # что у ворот очереди (pre-commit-gate.sh --devmap-only, mutation-probe.sh --сверить-тексты,
 # check-public-clean.py --файлы), а пайплайн — его трейлерная часть; проверки всего дерева — команды
-# gates.sh по списку предпроверка_дерева, сверки реестра — по предпроверка_по_входам, если их входы задеты; быстрые проверки выбора очереди — quick_findings. Дерево слияния — git merge-tree, файлы — blob'ами, без
+# gates.sh по списку предпроверка_дерева, сверки реестра — по предпроверка_по_входам, если их входы задеты;
+# быстрые проверки выбора очереди — quick_findings, долг кода — debt_findings, карточки ветки
+# по всей истории — history_findings; «кто зовёт» по паспортам
+# и файлам ветки — who_calls_findings. Дерево слияния — git merge-tree, файлы — blob'ами, без
 # `git worktree`; судьи идут одновременно, каждый под пределом времени.
 # Красное и на master ветку не держит, но называется строкой. Судья без вердикта (упал, снят, не уложился) —
 # находка, а не «чисто».
@@ -21,6 +24,7 @@ TREE_CHECKS_KEY = "предпроверка_дерева"
 INPUT_CHECKS_KEY = "предпроверка_по_входам"
 # Собранные документы, которые дерево предпроверки строит заново перед этими сверками, как очередь после rebase.
 REBUILT_KEY = "предпроверка_пересобрать"
+WHO_CALLS, PASSPORTS = "scripts/check-who-calls.py", "harness/config/mechanisms.yaml"
 CODE_SUFFIXES = (".sh", ".py")
 # Данные самих проверок дерева (список исключений судьи) лежат здесь: их правка судится, как правка кода.
 JUDGE_DATA = ("harness/config/", ".yaml")
@@ -181,7 +185,8 @@ def pipeline_findings(ctx: Context, master: str, tip: str, tree: str, map_raw: b
     """Трейлер Dev-Map ветки против карты ветки поверх master — та часть суда гейта пайплайна
     (scripts/check-pipeline.py: tasks_to_judge, проверить_взятие), дающая больше всего отказов
     «пайплайн»: карточка есть в карте, она не в plan и не в беклоге, глубина не заготовка автомата, — и цена
-    работы (size_findings). Целый check-pipeline.py на дереве — минуты: бумаги и закрытие судят ворота."""
+    работы (size_findings). Бумаги тех же карточек
+    судит history_findings, закрытие — ворота."""
     trailers = branch_trailers(ctx.project, tip, master)
     if not trailers:
         return []
@@ -409,6 +414,53 @@ def tree_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: lis
                     for name, tail in red.items()]
 
 
+def merged_passports(ctx: Context, master: str, tip: str) -> bytes | None:
+    """Реестр механизмов, каким его сведёт очередь; None — записи спорят, и очередь его не снимет."""
+    sides = [as_text(blob(ctx.project, ref, PASSPORTS))
+             for ref in (git_out(ctx.project, "merge-base", master, tip), master, tip)]
+    try:
+        return record_merge.merge(PASSPORTS, *sides).encode("utf-8", "surrogateescape")
+    except record_merge.Conflict:
+        return None
+
+
+def who_calls_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str], env: dict,
+                       folder: Path, changes: list[tuple[str, str]]) -> list[Finding]:
+    """Паспорта ветки без вызова — судьёй pre-commit (--коммит): полный суд в gates.sh идёт минуты.
+    На master судятся мёртвые ветки: его беда и его сбой — не её вина."""
+    if rev(ctx.project, f"{master}:{WHO_CALLS}") is None:
+        return []
+    merged = merged_passports(ctx, master, tip) if PASSPORTS in conflicts else None
+    if PASSPORTS in conflicts and merged is None:
+        say_not_judged(f"кто зовёт: записи {PASSPORTS} спорят с master, слияние решит очередь")
+        return []
+    base = folder / "passports-base.yaml"
+    base.write_bytes(blob(ctx.project, master, PASSPORTS) or b"")
+
+    def judged(where: Path, files: list[str]) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+        proc = run_judge(ctx, where, ["python3", WHO_CALLS, "--коммит", str(base)], env, "\n".join(files))
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.startswith("  ✗ ")]
+        return proc, {line.removeprefix("✗ ").partition(" — ")[0]: line for line in lines}
+
+    checkout_copy(ctx, tree, tip, conflicts, folder / "who-calls")
+    if merged is not None:
+        (folder / "who-calls" / PASSPORTS).write_bytes(merged)
+    proc, dead = judged(folder / "who-calls", [path for status, path in changes if status != "D"])
+    if proc.returncode == 0:
+        return []
+    if not has_verdict(proc) or not dead:
+        return [no_verdict("кто зовёт", proc)]
+    checkout_copy(ctx, master, master, [], folder / "who-calls-master")
+    on_master, known = judged(folder / "who-calls-master", list(dead))
+    if not has_verdict(on_master):
+        broken = no_verdict("кто зовёт на master", on_master)
+        return [broken._replace(todo="\n".join([broken.todo, "на ветке красно, чья беда — не ясно:", *dead.values()]))]
+    for line in known.values():
+        say_not_judged(f"кто зовёт, красно и на master: {line}")
+    return [Finding("кто зовёт", path, f"{line}: позвать (ворота, pre-commit, расписание) или снять паспорт")
+            for path, line in dead.items() if path not in known]
+
+
 def trace_findings(ctx: Context, tree: str, carried: list[str], env: dict, folder: Path) -> list[Finding]:
     """Следы установки в файлах для пакета — судьёй judge_traces. Master не вычитается: очередь его
     здесь тоже не вычитает."""
@@ -453,7 +505,7 @@ def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
     map_raw = blob(ctx.project, tip if MAP in conflicts else tree, MAP)
     with tempfile.TemporaryDirectory(prefix="mq-presubmit-") as raw, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
         folder = Path(raw)
         jobs = []
         if MAP in changed and MAP not in conflicts and map_raw is not None \
@@ -461,6 +513,9 @@ def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
             jobs.append(pool.submit(map_findings, ctx, env, folder, map_raw, blob(ctx.project, master, MAP)))
         jobs.append(pool.submit(tree_findings, ctx, master, tip, tree, conflicts, env, folder, changes))
         jobs.append(pool.submit(quick_findings, ctx, master, tip, tree, conflicts, env, folder, changes))
+        jobs.append(pool.submit(debt_findings, ctx, master, tip, tree, conflicts, env, folder))
+        jobs.append(pool.submit(history_findings, ctx, master, tip, tree, conflicts, env, folder))
+        jobs.append(pool.submit(who_calls_findings, ctx, master, tip, tree, conflicts, env, folder, changes))
         if carried:
             jobs.append(pool.submit(trace_findings, ctx, tree, carried, env, folder))
         # Таблицы — до разбора карты: два разбора YAML в одном процессе идут по очереди, а прибор ждёт таблиц.

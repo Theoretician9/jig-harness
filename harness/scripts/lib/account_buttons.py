@@ -16,6 +16,8 @@ account-buttons.jsonl пишет только этот модуль, по выз
   judge <log> <chat_id> [<owner_id>] → callback_query на stdin → JSON {answer, log, edit?, target?, emergency?};
                                    принятое нажатие пишет строкой «выбор»; chat.id = канал,
                                    from.id = владелец (пусто — равен каналу, как в личке)
+  key-offered <log> <nonce> <label> <org> → ответ sendMessage на stdin; строка «ключ» только при ok:true
+  key-judge <log> <chat_id> [<owner_id>] → нажатие «Подключить аккаунт?» → {answer, log, connect?, decline?}
 """
 from __future__ import annotations
 
@@ -33,9 +35,11 @@ import config  # noqa: E402
 import events  # noqa: E402
 
 JOURNAL = "account-buttons.jsonl"
-EVENT_OF = {"меню": "account.menu", "выбор": "account.choice"}
+EVENT_OF = {"меню": "account.menu", "выбор": "account.choice",
+            "ключ": "account.key_offer", "ответ на ключ": "account.key_answer"}
 NAME_OF = {event: name for name, event in EVENT_OF.items()}
 CALLBACK_RE = re.compile(r"^a:([A-Za-z0-9_-]{22}):(!?)([a-z0-9-]{1,20})$")
+KEY_CALLBACK_RE = re.compile(r"^k:([A-Za-z0-9_-]{22}):([yn])$")
 EMERGENCY_MARK = "!"
 EMERGENCY_LABEL = "Аварийно"
 LOGIN = "login"
@@ -149,16 +153,72 @@ def reject(answer: str, why: str) -> dict:
     return {"answer": answer, "log": f"нажатие отвергнуто: {why}"}
 
 
-def judge(log: Path, chat_id: str, callback: dict, owner_id: str = "") -> dict:
+def foreign_press(chat_id: str, callback: dict, owner_id: str) -> dict | None:
     # В группе chat.id — id группы, from.id — личный id владельца; в личке они равны.
     owner_id = owner_id or chat_id
     sender = (callback.get("from") or {}).get("id")
-    message = callback.get("message") or {}
-    chat = (message.get("chat") or {}).get("id")
+    chat = ((callback.get("message") or {}).get("chat") or {}).get("id")
     if str(sender) != owner_id:
         return reject("Это не твой запрос", f"чужой from.id={sender}")
     if str(chat) != chat_id:
         return reject("Это не твой запрос", f"чужой chat.id={chat}")
+    return None
+
+
+# ── вопрос «Подключить аккаунт?» о присланном ключе ─────────────────────────
+def key_offer_markup(nonce: str) -> str:
+    row = [{"text": "Да", "callback_data": f"k:{nonce}:y"}, {"text": "Нет", "callback_data": f"k:{nonce}:n"}]
+    return json.dumps({"inline_keyboard": [row]}, ensure_ascii=False)
+
+
+def record_key_offer(log: Path, nonce: str, label: str, org: str, response: str) -> str:
+    """Пустая строка — записано; иначе причина."""
+    try:
+        reply = json.loads(response)
+    except ValueError:
+        reply = {}
+    message_id = (reply.get("result") or {}).get("message_id") if reply.get("ok") is True else None
+    if message_id is None:
+        return "Bot API не принял вопрос о ключе"
+    append_row(log, {"событие": "ключ", "nonce": nonce, "message_id": message_id, "подпись": label, "орг": org})
+    return ""
+
+
+def answer_key_offer(log: Path, nonce: str, answer: str, name: str = "") -> None:
+    append_row(log, {"событие": "ответ на ключ", "nonce": nonce, "ответ": answer, "имя": name})
+
+
+def open_key_offers(log: Path) -> list[dict]:
+    rows = read_rows(log)
+    answered = {row.get("nonce") for row in rows if row["событие"] == "ответ на ключ"}
+    return [row for row in rows if row["событие"] == "ключ" and row.get("nonce") not in answered]
+
+
+def judge_key(log: Path, chat_id: str, callback: dict, owner_id: str = "") -> dict:
+    """Ответ пишет не судья, а lib/account_key_intake.py под своим замком, когда решение исполнено."""
+    refused = foreign_press(chat_id, callback, owner_id)
+    if refused:
+        return refused
+    found = KEY_CALLBACK_RE.match(str(callback.get("data") or ""))
+    if not found:
+        return reject("Не понял нажатие", "callback_data не по шаблону")
+    nonce, choice = found.groups()
+    message_id = (callback.get("message") or {}).get("message_id")
+    offer = next((row for row in open_key_offers(log) if row.get("nonce") == nonce), None)
+    if offer is None or str(offer.get("message_id")) != str(message_id):
+        return reject("Вопрос уже закрыт", f"открытого вопроса о ключе {nonce[:8]} нет")
+    label = offer.get("подпись")
+    if choice == "y":
+        return {"answer": "Подключаю", "log": f"подключить аккаунт «{label}»", "connect": nonce}
+    return {"answer": "Принято", "log": f"аккаунт «{label}» не подключать", "decline": nonce}
+
+
+def judge(log: Path, chat_id: str, callback: dict, owner_id: str = "") -> dict:
+    refused = foreign_press(chat_id, callback, owner_id)
+    if refused:
+        return refused
+    sender = (callback.get("from") or {}).get("id")
+    message = callback.get("message") or {}
     found = CALLBACK_RE.match(str(callback.get("data") or ""))
     if not found:
         return reject("Не понял нажатие", "callback_data не по шаблону")
@@ -199,13 +259,19 @@ def main(argv: list[str]) -> int:
         if why:
             print(why)
             return 1
-    elif command == "judge":
+    elif command == "key-offered":
+        why = record_key_offer(log, argv[3], argv[4], argv[5], sys.stdin.read())
+        if why:
+            print(why)
+            return 1
+    elif command in ("judge", "key-judge"):
+        decide = judge if command == "judge" else judge_key
         try:
             callback = json.loads(sys.stdin.read())
         except ValueError:
             callback = {}
-        print(json.dumps(judge(log, argv[3], callback if isinstance(callback, dict) else {},
-                               argv[4] if len(argv) > 4 else ""), ensure_ascii=False))
+        print(json.dumps(decide(log, argv[3], callback if isinstance(callback, dict) else {},
+                                argv[4] if len(argv) > 4 else ""), ensure_ascii=False))
     return 0
 
 

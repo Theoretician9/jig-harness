@@ -67,6 +67,7 @@ except FileNotFoundError as gone:
 sys.path.insert(0, str(LIB_DIR))
 import config  # noqa: E402
 import queue_lock  # noqa: E402
+import server_turn  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -102,6 +103,7 @@ live_settings = _load_beside("live_settings", LIB_DIR / "live_settings.py")
 build_public = _load_beside("build_public", HERE / "build-public.py")
 install_new = _load_beside("install_new", HERE / "install-new.py")
 pipeline_gate = _load_beside("pipeline_gate", HERE / "check-pipeline.py")
+external_callers = _load_beside("external_callers", HERE / "check-external-callers.py")
 # Соседи, которых модули выше тянут по первому зову (events, select-checks, hackathon): взятый посреди
 # хода сосед был бы уже другой версии, чем они сами.
 for _name, _home in (("patterns", LIB_DIR), ("gates_cache", HERE)):
@@ -158,7 +160,7 @@ MERGED_RESULTS = {RESULTS[0], RESULTS[9], RESULTS[10]}
 # её по кругу.
 RETURN_COUNTERS = {"хвост": "возвратов_хвостом", "выпуск": "уступок_выпуску", "исключение": "падений",
                    "лок-карты": "уступок_локу_карты", "сосед": "уступок_соседу",
-                   "замок-индекса": "отказов_замком_индекса", "срочная": "уступок_срочной",
+                   "замок-индекса": "отказов_замком_индекса", "срочная": "уступок_срочной", "поезд": "уступок_поезду",
                    "мешают-правки": "отказов_помехой"}
 # Причина возврата, с которой заявка сразу ложится в держатся/, → код итога её подаче.
 BLOCKED = "мешают-правки"

@@ -84,6 +84,12 @@ def pick_quick(ctx: Context, where: Path, changes: list[tuple[str, str]], skip: 
     return quick_names(ctx, picked, measured_seconds(ctx))
 
 
+def merge_commit(ctx: Context, master: str, tip: str, tree: str) -> str:
+    """Коммит слияния: выбор, вид пакета и суд истории идут по коммитам, а у дерева слияния их нет."""
+    return git_out(ctx.project, "-c", "user.name=merge-queue", "-c", "user.email=merge-queue@localhost",
+                   "commit-tree", tree, "-p", master, "-p", tip, "-m", "дерево слияния для предпроверки")
+
+
 def quick_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str], env: dict,
                    folder: Path, changes: list[tuple[str, str]]) -> list[Finding]:
     """Красная быстрая проверка — отказ до заявки; красная и на master ветку не держит. Прогон без
@@ -95,9 +101,7 @@ def quick_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: li
         return []
     where = folder / "quick"
     try:
-        # Коммит слияния: выбор и вид пакета считаются по диапазону, а у дерева слияния его нет.
-        merged = git_out(ctx.project, "-c", "user.name=merge-queue", "-c", "user.email=merge-queue@localhost",
-                         "commit-tree", tree, "-p", master, "-p", tip, "-m", "дерево слияния для предпроверки")
+        merged = merge_commit(ctx, master, tip, tree)
         quick_copy(ctx, master, tree, where)
         span = f"{master}..{merged}"
         names = pick_quick(ctx, where, changes, judged_elsewhere(ctx, master, changes))
@@ -122,3 +126,54 @@ def quick_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: li
         say_not_judged(f"{name}: красна и на master")
     return [Finding("быстрая проверка", name, "красна на ветке поверх master:\n" + red_block(proc.stdout, name))
             for name in reds if name not in known]
+
+
+DEBT_JUDGE, DEBT_MARKS = "scripts/check-code-debt.py", "docs/code-debt.yaml"
+
+
+def debt_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str], env: dict,
+                  folder: Path) -> list[Finding]:
+    """Долг кода — гейтом коммита: в gates.sh его нет, и быстрые проверки его не берут. Судится индекс дерева
+    слияния против master, поэтому беда самого master сюда не попадает."""
+    if rev(ctx.project, f"{master}:{DEBT_JUDGE}") is None:
+        return []
+    where = folder / "debt"
+    checkout_copy(ctx, tree, tip, conflicts, where)
+
+    def judged() -> subprocess.CompletedProcess:
+        git(where, "update-ref", "--no-deref", "HEAD", master)
+        return run_judge(ctx, where, ["python3", DEBT_JUDGE], env)
+
+    proc = judged()
+    if is_red(proc):
+        # Отставшие отметки очередь после rebase пересобирает сама. Сборщик сверяет их с HEAD: у чистого rebase
+        # это вершина ветки, у конфликта — master. Всегда master — и отметка, поднятая рукой, была бы скрыта.
+        git(where, "update-ref", "--no-deref", "HEAD", master if DEBT_MARKS in conflicts else tip)
+        rebuild_for_checks(ctx, where, tree, [DEBT_MARKS])
+        git(where, "add", "--all", "--", DEBT_MARKS)
+        proc = judged()
+    if not has_verdict(proc):
+        return [no_verdict("долг кода", proc)]
+    return [Finding("долг кода", "ветка поверх master", judge_tail(proc))] if proc.returncode else []
+
+
+HISTORY_JUDGE = "scripts/check-pipeline.py"
+
+
+def history_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str], env: dict,
+                     folder: Path) -> list[Finding]:
+    """Цена и бумаги карточек ветки по всей их истории вместе с веткой: по отдельности коммиты малы, а сумму
+    видел только поезд. Судятся лишь карточки трейлеров — вся карта стоит минуты. Долг, что есть и на master,
+    тоже отказ: ветка его растит, а поезд с ним не поедет."""
+    named = branch_trailers(ctx.project, tip, master).split()
+    if not named or rev(ctx.project, f"{master}:{HISTORY_JUDGE}") is None:
+        return []
+    where = folder / "history"
+    checkout_copy(ctx, tree, tip, conflicts, where)
+    merged = merge_commit(ctx, master, tip, tree)
+    git(where, "update-ref", "--no-deref", "HEAD", merged)
+    proc = run_judge(ctx, where, ["python3", HISTORY_JUDGE, "--по-истории", "--карточки", *named],
+                     {**env, "HARNESS_GATE_RANGE": f"{master}..{merged}"})
+    if not has_verdict(proc):
+        return [no_verdict("пайплайн-история", proc)]
+    return [Finding("пайплайн-история", ", ".join(named), judge_tail(proc))] if proc.returncode else []

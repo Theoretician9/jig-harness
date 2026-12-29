@@ -12,6 +12,7 @@ CLI пишет в транскрипт запись с `"error": "rate_limit"` �
 
 Прогон:
     python3 scripts/limit-in-log.py <транскрипт>   # минуты с последнего 429
+    python3 scripts/limit-in-log.py --свежайший <транскрипт…>  # то же по самому свежему отказу из всех
     python3 scripts/limit-in-log.py --сброс-числом <транскрипт>  # unix-время обновления
     python3 scripts/limit-in-log.py --отказ-доступа <транскрипт>  # 403: подписка не пускает
     python3 scripts/limit-in-log.py --selftest
@@ -28,6 +29,8 @@ from pathlib import Path
 # Хвост, а не весь файл: транскрипт растёт до сотен мегабайт, а нас интересует
 # последний отказ. То же число, что у остальных веток сторожа.
 ХВОСТ_БАЙТ = int(os.environ.get("STALL_TAIL_BYTES", 4_000_000))
+# Экран /usage округляет: «99 %» у ещё полного окна — не свобода.
+LIFTED_BELOW_PCT = 95
 
 
 def _отказ_лимита(запись: dict) -> bool:
@@ -68,6 +71,20 @@ def минут_с_отказа(путь: str, хвост: int = ХВОСТ_БА�
     except ValueError:
         return None
     return int((сейчас - момент.timestamp()) // 60)
+
+
+def newest_refusal_min(paths: list) -> int | None:
+    """Минуты с самого свежего отказа 429 среди транскриптов; отказов нет — None.
+
+    Помощников у смены десятки: один запуск судьи на всех, а не по запуску на каждого.
+    """
+    found = []
+    for path in paths:
+        try:
+            found.append(минут_с_отказа(path))
+        except Exception as error:  # noqa: BLE001 — негодный транскрипт одного помощника не прячет отказ другого
+            print(f"{path}: {type(error).__name__}: {error}", file=sys.stderr)
+    return min((minutes for minutes in found if minutes is not None), default=None)
 
 
 # Тот же факт, второй носитель: headless-прогон демона в журнал сессии не
@@ -421,6 +438,32 @@ def _сигналы_журнала(путь: str, сейчас: float, хвос�
     return сигналы, ответ, содержательный
 
 
+def lifted_early(путь: str, хвост: int = ХВОСТ_БАЙТ) -> bool:
+    """Лимит снят раньше названного срока (сменили тариф): замер /usage аккаунта смены новее
+    последнего отказа и показывает окно этого отказа свободным. Пинком это не проверяется: он стоит
+    смене нового отказа. Замер выключен, старше отказа или окна на экране нет — срок в силе."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    import config                                      # noqa: PLC0415
+    момент, окно = 0.0, None
+    try:
+        with open(путь, "rb") as файл:
+            файл.seek(max(0, os.fstat(файл.fileno()).st_size - хвост))
+            for строка in файл.read().decode("utf-8", errors="replace").splitlines():
+                if '"rateLimitType"' in строка and строка.startswith("{") and строка.endswith("}"):
+                    запись = json.loads(строка)
+                    if _отказ_лимита(запись):
+                        момент, окно = _момент(запись) or 0.0, (запись.get("quotaLimits") or {}).get("rateLimitType")
+        сводка = json.loads(Path(config.panel_state_dir(), "account-status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return False
+    for аккаунт in сводка["accounts"]:
+        замер = аккаунт.get(окно) or {}
+        if any(с["role"] == "смена" for с in аккаунт["sessions"]) and замер.get("source") == "экран /usage":
+            return (замер["used_pct"] is not None and замер["used_pct"] < LIFTED_BELOW_PCT
+                    and (_момент({"timestamp": замер["measured_at"]}) or 0) > момент > 0)
+    return False
+
+
 def действует(путь: str, экран: str = "", сейчас: float | None = None,
               с_меткой: bool = False, после: float = 0) -> tuple[int | None, int | None, bool] | None:
     """Держится ли лимит: (сброс, подъём, был_отказ); срок None — не назван; None — не держится.
@@ -453,7 +496,7 @@ def действует(путь: str, экран: str = "", сейчас: float 
     машинный = max((м for м, _, вид in сигналы if вид != "текст"), default=0)
     сбросы = [с for м, с, вид in сигналы if с and (вид != "текст" or м > машинный)]
     подъём = max(сбросы) + задержка if сбросы else 0
-    if сейчас < подъём:
+    if сейчас < подъём and not (с_меткой and lifted_early(путь)):
         return max(сбросы), подъём, any(вид == "отказ" and с == max(сбросы) for _, с, вид in сигналы)
     # Заметка CLI ответом не гасится: в окно лимита смена отвечает сама
     # («лимит достигнут, останавливаюсь»). Отказ — гасится: он новее ответа или нет.
@@ -756,6 +799,36 @@ def _пробы_отказа_доступа(проба) -> None:
               действует(журнал(ответ, отказ), сейчас=time.time()) is None)
 
 
+def _lifted_early_cases(проба) -> None:
+    """Аккаунту подняли тариф посреди лимита: замер /usage новее отказа — срок отказа больше не держит."""
+    import tempfile
+    from unittest import mock
+    сейчас = time.time()
+
+    def stamp(назад: float) -> str:
+        return datetime.datetime.fromtimestamp(сейчас - назад, datetime.timezone.utc).isoformat()
+
+    with tempfile.TemporaryDirectory() as врем:
+        журнал = Path(врем) / "ж.jsonl"
+        журнал.write_text(json.dumps({
+            "type": "assistant", "timestamp": stamp(1800), "apiErrorStatus": 429, "error": "rate_limit",
+            "quotaLimits": {"resetsAt": int(сейчас) + 7200, "rateLimitType": "seven_day"}}) + "\n", encoding="utf-8")
+
+        def holds(процент, назад=60, источник="экран /usage", роль="смена", окно="seven_day") -> bool:
+            (Path(врем) / "account-status.json").write_text(json.dumps({"accounts": [{
+                "sessions": [{"role": роль}],
+                окно: {"used_pct": процент, "measured_at": stamp(назад), "source": источник}}]}), encoding="utf-8")
+            with mock.patch.dict(os.environ, PANEL_STATE_DIR=врем, LOG_DIR=врем):
+                return действует(str(журнал), с_меткой=True) is not None
+
+        проба("БОЛЬНОЙ СЛУЧАЙ: замер новее отказа, окно занято на 12 % — лимит снят раньше срока", not holds(12))
+        проба("окно по замеру полно — лимит держится", holds(100))
+        проба("замер старше отказа — лимит держится", holds(12, назад=3600))
+        проба("цифра не с экрана /usage — лимит держится", holds(12, источник="строка состояния смены"))
+        проба("замер чужого аккаунта — лимит держится", holds(12, роль="демоны"))
+        проба("на экране нет окна отказа — лимит держится", holds(12, окно="five_hour"))
+
+
 def _selftest() -> int:
     import tempfile
     плохо = 0
@@ -845,6 +918,7 @@ def _selftest() -> int:
     _пробы_ответа_после_отказа(проба)
     _пробы_после_и_стоит(проба)
     _пробы_отказа_доступа(проба)
+    _lifted_early_cases(проба)
 
     print("САМОТЕСТ %s: первым — больной случай"
           % ("ПРОВАЛЕН" if плохо else "ПРОЙДЕН"))
@@ -933,7 +1007,7 @@ def main(argv) -> int:
     if not argv:
         print("нужен путь к транскрипту", file=sys.stderr)
         return 2
-    минут = минут_с_отказа(argv[0])
+    минут = newest_refusal_min(argv[1:]) if argv[0] == "--свежайший" else минут_с_отказа(argv[0])
     if минут is None:
         return 1
     print(минут)

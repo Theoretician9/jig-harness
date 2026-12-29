@@ -95,7 +95,7 @@ T=$(mktemp -d); stend "$T" "" "$PORT_STENDA"
 VYVOD=$(zvat "$T"); RC=$?
 proba "PANEL_URL пуст — rc" "1" "$RC"
 proba "PANEL_URL пуст — причина словом" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'PANEL_URL пуст' && echo да || echo нет)"
+      "$(grep -q 'PANEL_URL пуст' <<< "$VYVOD" && echo да || echo нет)"
 proba "PANEL_URL пуст — в sites-available ничего не создано" "0" \
       "$(find "$T/nginx/sites-available" -type f | wc -l)"
 rm -rf "$T"
@@ -105,7 +105,7 @@ T=$(mktemp -d); stend "$T" "http://$HOST_STENDA" "$PORT_STENDA"
 VYVOD=$(zvat "$T"); RC=$?
 proba "PANEL_URL не https — rc" "1" "$RC"
 proba "PANEL_URL не https — причина словом" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'не на https' && echo да || echo нет)"
+      "$(grep -q 'не на https' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 3. Сборка: плейсхолдеров не осталось, хост и порт подставлены ──────────
@@ -114,9 +114,9 @@ VYVOD=$(zvat "$T" --показать)
 proba "плейсхолдеров в выводе не осталось" "0" \
       "$(printf '%s' "$VYVOD" | grep -c '@PANEL_' || true)"
 proba "хост подставлен" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q "server_name $HOST_STENDA;" && echo да || echo нет)"
+      "$(grep -q "server_name $HOST_STENDA;" <<< "$VYVOD" && echo да || echo нет)"
 proba "порт подставлен" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q "proxy_pass http://127.0.0.1:$PORT_STENDA;" && echo да || echo нет)"
+      "$(grep -q "proxy_pass http://127.0.0.1:$PORT_STENDA;" <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 4. Порт берётся из УСТАНОВЛЕННОГО юнита, а не из шаблона ───────────────
@@ -124,7 +124,7 @@ rm -rf "$T"
 T=$(mktemp -d); stend "$T" "https://$HOST_STENDA" 9191
 VYVOD=$(zvat "$T" --показать)
 proba "порт взят из установленного юнита (9191)" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'proxy_pass http://127.0.0.1:9191;' && echo да || echo нет)"
+      "$(grep -q 'proxy_pass http://127.0.0.1:9191;' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 5. Существующий конфиг НЕ переписывается (улика: certbot дописал TLS) ──
@@ -152,7 +152,7 @@ SUMMA_POSLE=$(md5sum "$ZHIVOJ" | cut -d' ' -f1)
 proba "живой конфиг с опорами — rc 0" "0" "$RC"
 proba "живой конфиг НЕ переписан (md5 совпал)" "$SUMMA_DO" "$SUMMA_POSLE"
 proba "сказано, что не переписываю" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'не переписываю' && echo да || echo нет)"
+      "$(grep -q 'не переписываю' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 5б. Порт из файла юнита — запасной источник, когда systemd молчит ─────
@@ -162,7 +162,7 @@ T=$(mktemp -d); stend "$T" "https://$HOST_STENDA" "$PORT_STENDA"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
 VYVOD=$(zvat "$T" --показать)
 proba "systemd молчит — порт берётся из файла юнита (7777)" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'proxy_pass http://127.0.0.1:7777;' && echo да || echo нет)"
+      "$(grep -q 'proxy_pass http://127.0.0.1:7777;' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 6. Живой конфиг без опоры: расхождение названо, файл цел ───────────────
@@ -184,7 +184,7 @@ VYVOD=$(zvat "$T"); RC=$?
 SUMMA_POSLE=$(md5sum "$ZHIVOJ" | cut -d' ' -f1)
 proba "БОЛЬНОЙ: живой конфиг без /vnutr/ и заглушки — rc" "1" "$RC"
 proba "БОЛЬНОЙ: названа недостающая опора" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q '/vnutr/' && echo да || echo нет)"
+      "$(grep -q '/vnutr/' <<< "$VYVOD" && echo да || echo нет)"
 proba "БОЛЬНОЙ: файл всё равно не тронут" "$SUMMA_DO" "$SUMMA_POSLE"
 rm -rf "$T"
 
@@ -196,7 +196,7 @@ proba "БОЛЬНОЙ: nginx -t красный из-за нас — rc" "1" "$RC
 proba "БОЛЬНОЙ: симлинк снят" "0" \
       "$(find "$T/nginx/sites-enabled" -maxdepth 1 -name harness-panel | wc -l)"
 proba "БОЛЬНОЙ: причина словом" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'НЕ включён' && echo да || echo нет)"
+      "$(grep -q 'НЕ включён' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 8. Бинаря nginx нет: отказ ДРУГИМИ словами, чем «конфиг плох» ──────────
@@ -204,9 +204,9 @@ T=$(mktemp -d); stend "$T" "https://$HOST_STENDA" "$PORT_STENDA"
 rm -f "$T/bin/nginx"
 VYVOD=$(zvat "$T"); RC=$?
 proba "бинаря нет — сказано «не найден», а не «конфиг плох»" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'nginx не найден' && echo да || echo нет)"
+      "$(grep -q 'nginx не найден' <<< "$VYVOD" && echo да || echo нет)"
 proba "бинаря нет — про красный конфиг не сказано" "нет" \
-      "$(printf '%s' "$VYVOD" | grep -q 'покраснел' && echo да || echo нет)"
+      "$(grep -q 'покраснел' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 9. Здоровый путь: конфига не было — собран и включён ───────────────────
@@ -252,7 +252,7 @@ for sluchaj in zaglushka listen443 imya vnutr port realip; do
     VYVOD=$(zvat "$T"); RC=$?
     proba "БОЛЬНОЙ sverit: пропала опора «$sluchaj» — rc" "1" "$RC"
     proba "БОЛЬНОЙ sverit: «$sluchaj» названа в выводе" "да" \
-          "$(printf '%s' "$VYVOD" | grep -q '✗' && echo да || echo нет)"
+          "$(grep -q '✗' <<< "$VYVOD" && echo да || echo нет)"
     rm -rf "$T"
 done
 
@@ -281,7 +281,7 @@ T=$(mktemp -d); stend "$T" "https://$HOST_STENDA" "$PORT_STENDA"
 VYVOD=$(zvat "$T" --pokazat); RC=$?
 proba "БОЛЬНОЙ: неизвестный ключ — отказ" "1" "$RC"
 proba "БОЛЬНОЙ: ключ назван в отказе" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'неизвестный ключ' && echo да || echo нет)"
+      "$(grep -q 'неизвестный ключ' <<< "$VYVOD" && echo да || echo нет)"
 proba "БОЛЬНОЙ: при неизвестном ключе ничего не создано" "0" \
       "$(find "$T/nginx/sites-available" -type f | wc -l)"
 rm -rf "$T"
@@ -292,7 +292,7 @@ rm -rf "$T/letsencrypt/$HOST_STENDA"
 VYVOD=$(zvat "$T"); RC=$?
 proba "БОЛЬНОЙ: сертификата нет — rc" "1" "$RC"
 proba "БОЛЬНОЙ: напечатана команда certbot" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'certbot certonly' && echo да || echo нет)"
+      "$(grep -q 'certbot certonly' <<< "$VYVOD" && echo да || echo нет)"
 proba "БОЛЬНОЙ: без сертификата ничего не создано" "0" \
       "$(find "$T/nginx/sites-available" -type f | wc -l)"
 rm -rf "$T"
@@ -321,7 +321,7 @@ proba "БОЛЬНОЙ: бинаря нет — симлинк НЕ постав�
 # Слово «нечем» печатает и проверка конфига, поэтому проба требует ИМЕННО
 # отказ сборщика: иначе она зеленела бы и при «ставим вслепую» (ревью F-08).
 proba "БОЛЬНОЙ: бинаря нет — отказ «ничего не тронуто»" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'ничего не тронуто' && echo да || echo нет)"
+      "$(grep -q 'ничего не тронуто' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 16. PANEL_URL с портом — отказ словом, а не молчаливый разъезд ────────
@@ -329,7 +329,7 @@ T=$(mktemp -d); stend "$T" "https://$HOST_STENDA:8443" "$PORT_STENDA"
 VYVOD=$(zvat "$T" --показать); RC=$?
 proba "БОЛЬНОЙ: PANEL_URL с портом — отказ" "1" "$RC"
 proba "БОЛЬНОЙ: порт назван в отказе" "да" \
-      "$(printf '%s' "$VYVOD" | grep -q 'с портом' && echo да || echo нет)"
+      "$(grep -q 'с портом' <<< "$VYVOD" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 17. location /puls: обрамление Telegram Web без X-Frame-Options ──────
@@ -374,6 +374,111 @@ proba "у / X-Frame-Options \"DENY\" остался на уровне server" "�
 proba "у location / своего add_header нет — DENY наследуется" "нет" \
       "$(est "$KOREN" 'add_header')"
 proba "location / на месте (блок разобран)" "да" "$(est "$KOREN" 'proxy_pass')"
+rm -rf "$T"
+
+# ── 18. Секрет коннектора /mcp/<секрет> не ложится в журналы nginx (И-3) ──
+# Собранный конфиг работает в настоящем nginx на своих портах и со своими
+# журналами; без nginx или openssl судится разбор собранного конфига.
+T=$(mktemp -d); stend "$T" "https://$HOST_STENDA" "$PORT_STENDA"
+VYVOD=$(zvat "$T" --показать | sed 's/#.*//')
+if [ -x /usr/sbin/nginx ] && command -v openssl >/dev/null 2>&1; then
+    CERT="$T/letsencrypt/$HOST_STENDA"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST_STENDA" \
+        -keyout "$CERT/privkey.pem" -out "$CERT/fullchain.pem" 2>/dev/null
+    read -r PORT_TLS PORT_HTTP PORT_BACK < <(python3 -c '
+import socket
+held = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
+print(*(s.getsockname()[1] for s in held))')
+    printf '%s\n' "$VYVOD" | sed -e '/listen \[::\]/d' \
+        -e "s|listen 443|listen 127.0.0.1:$PORT_TLS|" -e "s|listen 80;|listen 127.0.0.1:$PORT_HTTP;|" \
+        -e "s|/etc/letsencrypt/live|$T/letsencrypt|" -e "s|/var/log/nginx/|$T/|" \
+        -e "s|127.0.0.1:$PORT_STENDA|127.0.0.1:$PORT_BACK|" > "$T/panel.conf"
+    cat > "$T/nginx.conf" <<NGINX
+daemon off;
+pid $T/nginx.pid;
+error_log $T/error.log;
+events {}
+http {
+    access_log $T/access.log;
+    client_body_temp_path $T/tmp-body;
+    proxy_temp_path $T/tmp-proxy;
+    fastcgi_temp_path $T/tmp-fastcgi;
+    uwsgi_temp_path $T/tmp-uwsgi;
+    scgi_temp_path $T/tmp-scgi;
+    include $T/panel.conf;
+}
+NGINX
+    # Подставная панель возвращает заголовки, с которыми к ней пришли.
+    cat > "$T/back.py" <<'BACK'
+import http.server, sys
+class Echo(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = str(self.headers).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()
+BACK
+    python3 "$T/back.py" "$PORT_BACK" & BACK_PID=$!
+    /usr/sbin/nginx -p "$T" -e "$T/error.log" -c "$T/nginx.conf" 2>"$T/start.log" & NGINX_PID=$!
+    sprosit() {  # $1 = путь, дальше — ключи curl
+        local put="$1"; shift
+        curl -sk --noproxy '*' --max-time 10 --resolve "$HOST_STENDA:$PORT_TLS:127.0.0.1" \
+            "$@" "https://$HOST_STENDA:$PORT_TLS$put"
+    }
+    for _ in $(seq 50); do
+        [ "$(sprosit /gotov -o /dev/null -w '%{http_code}')" = 200 ] && break
+        sleep 0.1
+    done
+    OTVET=$(sprosit /mcp/vydumannyj-sekret -i | sed '/^Date:/d')
+    proba "/mcp/ отвечает 200 от панели" "да" "$(est "$OTVET" '^HTTP/[0-9.]+ 200')"
+    proba "/mcp/ отвечает теми же заголовками, что и обычный путь" \
+          "$(sprosit /obychnyj -i | sed '/^Date:/d')" "$OTVET"
+    proba "по http /mcp/ уводит на https" "301 https://$HOST_STENDA/mcp/vydumannyj-sekret" \
+          "$(curl -s --noproxy '*' --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' \
+             -H "Host: $HOST_STENDA" "http://127.0.0.1:$PORT_HTTP/mcp/vydumannyj-sekret")"
+    # Запрос без Host nginx отвергает до выбора location, и журнал берётся от
+    # server; так же пишутся обрыв посреди заголовков и слишком длинный заголовок.
+    kod() { curl -sk --noproxy '*' --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host:' \
+                 --resolve "$HOST_STENDA:$2:127.0.0.1" "$1://$HOST_STENDA:$2$3"; }
+    proba "443 без Host — отказ до location" "400" "$(kod https "$PORT_TLS" /mcp/rannij-otkaz)"
+    proba "80 без Host — отказ до location" "400" "$(kod http "$PORT_HTTP" /mcp/rannij-otkaz)"
+    proba "http на порт 443 — отказ до location" "400" "$(kod http "$PORT_TLS" /mcp/rannij-otkaz)"
+    proba "443 без Host, обычный путь" "400" "$(kod https "$PORT_TLS" /rannij-obychnyj)"
+    # Чужое имя достаётся блоку по умолчанию; браузер шлёт адрес страницы в Referer.
+    sprosit /mcp/chuzhoe-imya -o /dev/null -H 'Host: chuzhoe.example'
+    sprosit /favicon.ico -o /dev/null -e "https://$HOST_STENDA/mcp/sekret-v-referer"
+    # Панель лежит: nginx пишет строку запроса уже в журнал ошибок.
+    kill "$BACK_PID"; wait "$BACK_PID" 2>/dev/null
+    proba "панель лежит — /mcp/ отвечает 502" "502" \
+          "$(sprosit /mcp/vydumannyj-sekret -o /dev/null -w '%{http_code}')"
+    sprosit /obychnyj -o /dev/null
+    # Журнал дописывается после ответа: читать его — когда nginx вышел.
+    kill -QUIT "$NGINX_PID"; wait "$NGINX_PID" 2>/dev/null
+    for zhurnal in access error; do
+        proba "$zhurnal.log: обычный запрос записан" "да" \
+              "$(grep -q '/obychnyj' "$T/$zhurnal.log" && echo да || echo нет)"
+        proba "БОЛЬНОЙ: $zhurnal.log не содержит секрета из /mcp/" "0" \
+              "$(grep -c 'vydumannyj-sekret' "$T/$zhurnal.log")"
+    done
+    proba "access.log: ранний отказ обычному пути записан" "да" \
+          "$(grep -q '/rannij-obychnyj' "$T/access.log" && echo да || echo нет)"
+    for metka in rannij-otkaz chuzhoe-imya sekret-v-referer; do
+        proba "БОЛЬНОЙ: access.log не содержит секрета ($metka)" "0" "$(grep -c "$metka" "$T/access.log")"
+    done
+else
+    echo "  nginx или openssl нет — судится разбор собранного конфига"
+    MCP=$(blok /mcp/)
+    proba "БОЛЬНОЙ: условие журнала судит путь и Referer" "1" \
+          "$(grep -cF 'map "$request $http_referer" $harness_panel_log {' <<< "$VYVOD")"
+    proba "БОЛЬНОЙ: условие журнала гасит /mcp" "1" "$(grep -cF '"~*/mcp" 0;' <<< "$VYVOD")"
+    proba "БОЛЬНОЙ: журнал с условием — у каждого из трёх server" "3" "$(grep -c 'access_log .* if=$harness_panel_log;' <<< "$VYVOD")"
+    proba "БОЛЬНОЙ: у /mcp/ журнал ошибок выключен" "да" "$(est "$MCP" 'error_log /dev/null')"
+    proba "у /mcp/ proxy_pass на порт панели" "да" "$(est "$MCP" "proxy_pass http://127.0.0.1:$PORT_STENDA;")"
+fi
 rm -rf "$T"
 
 if [ "$ok" = 1 ]; then

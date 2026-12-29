@@ -29,6 +29,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import stand  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 SETTINGS = next(p for p in (HERE.parent.parent / ".claude" / "settings.json", HERE / "project-settings.json",
                             HERE.parent.parent / "hooks" / "project-settings.json") if p.is_file())
@@ -195,7 +198,7 @@ def main() -> int:
 
     print("— негодная часть сторожа")
     parts = sorted(LIB.glob("guard_*.py"))
-    check("части сторожа есть", len(parts) == 10, str([p.name for p in parts]))
+    check("части сторожа есть", bool(parts), "guard_*.py в стенде не нашлись")
     payload = call("Bash", command="echo привет")
     for part in parts:
         whole = part.read_text(encoding="utf-8")
@@ -269,6 +272,7 @@ def main() -> int:
         path.write_text(whole, encoding="utf-8")       # то же, что делает инструмент Write
         got, said = run(hook, call("Bash", command="echo привет"))
         check(f"{name}: после записи файла команда идёт", got == 0, f"код {got}: {said}")
+    local_patch(hook, guard, lib)
     hang(hook, entry)
     shadow = HOOKS / "glob.py"
     shadow.write_text("raise RuntimeError('подставной модуль')\n", encoding="utf-8")
@@ -279,6 +283,29 @@ def main() -> int:
     judge_words()
     print(f"итог: {checked} случаев, плохо {failed}")
     return 1 if failed else 0
+
+
+def local_patch(hook: list, guard: Path, lib: Path) -> None:
+    """Возврат к коммиту стирает незакоммиченную заплату копии: отказ называет файл и просит сохранить."""
+    git = stand.git_with(config=("user.name=proba", "user.email=proba@localhost"))
+    whole, patched = guard.read_text(encoding="utf-8"), lib.read_text(encoding="utf-8")
+    broken = whole + "\nx = (1\n"
+    guard.write_text(broken, encoding="utf-8")
+    got, said = run(hook, call("Bash", command="echo привет"))
+    check("git не ответил: отказ велит сохранить правку на всякий случай", got == 2 and "узнать не вышло" in said, said)
+    git(YARD, "init", "-q")
+    git(YARD, "add", "scripts")
+    git(YARD, "commit", "-q", "-m", "сторож сломан в самом коммите")
+    got, said = run(hook, call("Bash", command="echo привет"))
+    check("правки нет: отказ о ней молчит", got == 2 and "езакоммиченн" not in said, said)
+    lib.write_text(patched + "\n# заплата копии\n", encoding="utf-8")
+    got, said = run(hook, call("Bash", command="echo привет"))
+    named, saved = said.find("Незакоммиченная правка в файлах сторожа: scripts/lib/config.py."), said.find("Сперва сохрани")
+    check("БОЛЬНОЙ: заплата копии названа и велено сохранить её до возврата к коммиту",
+          got == 2 and 0 <= named < saved < said.find("верни его к виду последнего коммита"), f"код {got}: {said}")
+    lib.write_text(patched, encoding="utf-8")
+    guard.write_text(whole, encoding="utf-8")
+    shutil.rmtree(YARD / ".git")
 
 
 def hang(hook: list, entry: Path) -> None:

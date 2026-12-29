@@ -186,7 +186,7 @@ run_disk() { # $1 = реестр стенда → вывод демона в OUT
           HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
           PROBA_IMAGES="$T/images.txt" bash "$DISK" --dry-run 2>&1)
 }
-removed_tags() { printf '%s\n' "$OUT" | sed -n 's/.*\[пробный запуск\] docker rmi //p' | sort | tr '\n' ' '; }
+removed_tags() { printf '%s\n' "$OUT" | sed -n 's/.*\[пробный запуск\] .*docker[^ ]* rmi //p' | sort | tr '\n' ' '; }
 run_disk "$REGISTRY"
 case_check "БОЛЬНОЙ (в): шаг 4 снял бы 2 старых датированных тега, свежие 2, :sha12 и :latest не тронуты" \
     "app/web:20261101_1200_aaa1 app/web:20261102_1200_aaa2 " "$(removed_tags)"
@@ -292,11 +292,13 @@ mkdir -p "$T/bin-df"
 printf '#!/usr/bin/env bash\nprintf "Use%%%%\\n 10%%%%\\n"\n' > "$T/bin-df/df"
 chmod +x "$T/bin-df/df"
 # Заглушка docker: контейнеры — строки «id имя предел проект», `run` исполняет переданный сценарий
-# на каталоге стенда вместо /c, PROBA_MOUNT=нет — монтировать не дали, =мёртв — docker молчит.
+# на каталоге стенда вместо /c, PROBA_MOUNT=нет — монтировать не дали, =мёртв — docker молчит,
+# =info или =inspect — отказал только этот вопрос.
 mkdir -p "$T/bin-logs"
 cat > "$T/bin-logs/docker" <<'SH'
 #!/usr/bin/env bash
 [ "$PROBA_MOUNT" != мёртв ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+[ "$PROBA_MOUNT" != "${1:-}" ] || exit 1
 case "${1:-}" in
     info) echo "$PROBA_ROOT" ;;
     ps) cut -d' ' -f1 "$PROBA_CONTAINERS" ;;
@@ -392,6 +394,11 @@ make_logs "ccc staryj - shop"
 run_logs 2 мёртв > /dev/null
 case_check "БОЛЬНОЙ (е): docker не ответил — «НЕ проверены» с причиной, а не «без предела нет»" "да нет" \
     "$(est 'grep -q "1\..*НЕ проверены.*Cannot connect" <<< "$OUT"') $(est 'grep -q "1\..*без предела нет" <<< "$OUT"')"
+run_logs 2 inspect > /dev/null
+case_check "БОЛЬНОЙ (е): docker не описал контейнеры — «НЕ проверены», а не «без предела нет»" "да нет" \
+    "$(est 'grep -q "1\..*НЕ проверены" <<< "$OUT"') $(est 'grep -q "1\..*без предела нет" <<< "$OUT"')"
+case_check "БОЛЬНОЙ (е): docker не назвал свой каталог — место не угадывается, монтирования нет" \
+    "ccc:цел монтирований 0" "$(run_logs 2 info)"
 make_logs "ccc staryj - shop"
 case_check "(е): журнал мельче порога цел" "ccc:цел монтирований 1" "$(run_logs 20 да)"
 make_logs "ccc staryj - shop"

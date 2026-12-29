@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Проба: сверки реестра («сроки присмотра», «устройство») выбираются по своим входам — живыми данными.
+"""Проба: сверки реестра («сроки присмотра», «устройство») и пробы, останавливавшие поезд, выбираются
+по своим входам — живыми данными.
 
     python3 scripts/test_select_checks_registry_inputs.py
 
@@ -47,6 +48,21 @@ MECHANISMS = "harness/config/mechanisms.yaml"
 JOBS = "harness/config/system-jobs.yaml"
 # Посторонний файл: его не читает ни одна из двух сверок.
 UNRELATED = "harness/config/letter-courtesy.yaml"
+# Проверка, останавливавшая поезд, и файл правки, от которой она краснеет.
+TRAIN_STOPS = (
+    ("файлы суда ветки", "scripts/lib/record_merge.py"),
+    ("файлы суда ветки", "scripts/lib/owner_word.py"),
+    ("писатели карты в библиотеке", "scripts/acceptance.py"),
+    ("писатель настроек", CONF),
+    ("допуск поезда раз за ход, один сигнал «очередь занята»", "scripts/lib/release_draft.py"),
+    ("события: проба ворот", "scripts/lib/layout_journal.py"),
+    ("писатель тревог", "scripts/lib/demon_parts.py"),
+    ("очередь: быстрый путь хакатона", "scripts/check-pipeline.py"),
+    ("харнес чист: прозвища продукта", "scripts/compare-with-package.py"),
+    ("устройство-самотест", "scripts/compare-with-package.py"),
+    ("доустановка", "scripts/lib/layout_parts.sh"),
+    ("установка: один список предпосылок", "scripts/lib/layout_parts.sh"),
+)
 # Данные выбора берутся из рабочего дерева: проба судит их, а не HEAD.
 SELECTION_DATA = ("scripts/gates.sh", "harness/config/release-train.yaml", MECHANISMS)
 
@@ -155,6 +171,12 @@ def main() -> int:
         check("9 новая проба без хозяина — «устройство»", [REGISTRY],
               cheap(["scripts/test_stand_new.py"], {"scripts/test_stand_new.py"}))
         check("10 посторонний файл — никого", [], cheap([UNRELATED]))
+
+        print("── остановки поезда: правка берёт проверку, которая от неё краснеет ──")
+        for name, changed in TRAIN_STOPS:
+            check(f"11 БОЛЬНОЙ: {changed} — «{name}»", [name], sc.picked_cheaply(root, [name], [changed], set()))
+        stopped = [name for name, _ in TRAIN_STOPS]
+        check("12 посторонний файл — ни одной из них", [], sc.picked_cheaply(root, stopped, [UNRELATED], set()))
 
     print(f"проверено {checked}, плохих {failed}")
     return 1 if failed else 0

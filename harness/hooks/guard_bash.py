@@ -17,6 +17,7 @@
 import builtins
 import datetime
 import fnmatch
+import functools
 import glob
 import hashlib
 import itertools
@@ -158,7 +159,7 @@ _LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
 if __name__ == "__main__":
     # Прямой запуск, мимо входа: код 1 от падения оболочка читает как «хук упал, команду пускаем».
     sys.excepthook = lambda *беда: (sys.__excepthook__(*беда), sys.stderr.flush(), os._exit(2))
-PARTS = ("syntax", "ledger", "data", "volumes", "consent", "release", "session", "runs", "secrets", "sight")
+PARTS = ("syntax", "docker", "ledger", "data", "volumes", "consent", "release", "live_project", "protected", "protected_paths", "session", "runs", "secrets", "sight")
 for _part in PARTS:
     _path = os.path.normpath(os.path.join(_LIB, f"guard_{_part}.py"))
     with open(_path, "rb") as _source:
@@ -612,7 +613,8 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             + _как_просить(путь)
         )
 
-    тома = volume_wipe_refusal(cmd, вложенная, место)
+    тома = volume_wipe_refusal(cmd, вложенная, место) or live_project_refusal(cmd, место) or (
+        None if вложенная else protected_refusal(cmd, место))
     if тома:
         return deny(тома)
 

@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import subprocess
 import sys
@@ -49,12 +48,7 @@ def is_unusable() -> bool:
 
 def is_allowed(source: Path) -> bool:
     """Копия названа в списке хешем имени либо открыто всем. Списка нет — никому."""
-    try:
-        lines = source.with_name("release-signers-copies").read_text(encoding="utf-8").split("\n")
-    except OSError:
-        return False
-    name = config.конфиг().get("PROJECT_NAME") or ""
-    return "*" in lines or bool(name) and hashlib.sha256(name.encode()).hexdigest() in lines
+    return not release_key_pin.list_refusal(source, config.конфиг().get("PROJECT_NAME") or "")
 
 
 def ask_panel(project: Path, step: str, finger: str) -> str:

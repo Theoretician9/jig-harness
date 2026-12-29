@@ -577,8 +577,9 @@ def fg_stand() -> None:
             time.sleep(0.1)
 
     def gates(after: Counter):
-        answers = [Counter(), after, after]   # третий — повтор новых красных (П13): красная постоянная
-        return lambda **_: answers.pop(0) if answers else Counter()
+        # Красная постоянная: дерево судят ещё раз и при повторе (П13), и после снятия удержания.
+        answers = [Counter()]
+        return lambda **_: answers.pop(0) if answers else Counter(after)
 
     def forward(kw) -> bool:
         return kw.get("rollback_of") is None
@@ -608,10 +609,10 @@ def fg_stand() -> None:
                         os.environ[k] = v
         return lay
 
-    def run_update(lay, after: Counter = RED_AFTER) -> tuple:
+    def run_update(lay, after: Counter = RED_AFTER, select=None) -> tuple:
         said = []
         result = поставить_без_падения(разложить=lay, перезапустить=lambda: True,
-                                       проверить=gates(after), сказать=said.append)
+                                       проверить=gates(after), сказать=said.append, выбрать_хвост=select)
         return result, " | ".join(said)
 
     def rolled_back(result: dict) -> list:

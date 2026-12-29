@@ -95,6 +95,7 @@ fi
 # ставили харнес ровно на одну машину (владелец 21.09).
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/config.sh"
+DOCKER=(/bin/sh "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/docker_road.sh")
 conf_path="${HARNESS_INSTALL_CONF:-$(konf_koren)/install.conf}"
 project_name="проект"
 project_dir=""
@@ -401,8 +402,8 @@ fi
 
 # --- контейнеры (если docker есть) ---
 if command -v docker >/dev/null 2>&1; then
-  down=$( { docker ps --filter status=restarting --format '{{.Names}}(restarting)' 2>/dev/null; \
-           docker ps -a --filter status=exited --format '{{.Names}} {{.Status}}' 2>/dev/null \
+  down=$( { "${DOCKER[@]}" ps --filter status=restarting --format '{{.Names}}(restarting)' 2>/dev/null; \
+           "${DOCKER[@]}" ps -a --filter status=exited --format '{{.Names}} {{.Status}}' 2>/dev/null \
              | sed -n 's/^\([^ ]*\) Exited (\([1-9][0-9]*\)).*/\1(exited \2)/p'; } | tr '\n' ' ')
   if [ -n "${down// /}" ]; then
     echo "⚠ контейнеры не в строю: $down"

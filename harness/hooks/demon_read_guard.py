@@ -16,6 +16,9 @@
 printenv, echo $ИМЯ), grep -r по проекту и журналам, env -C, xargs, переменную цикла и жёсткую
 ссылку держит режим manual самого Claude Code, а не этот хук.
 
+Известные пропуски разбора: значение, где часть присваиваний не сработала, а остальные идут по очереди
+(D=$HOME; cd $D; D=.netrc; false && D=x; cat $D); D=$(echo $HOME); ${D%/x}; массив; коды внутри $'…'.
+
     demon_read_guard.py --deny-rules   правила для --settings, JSON; код 1 — список не собран
     demon_read_guard.py                хук PreToolUse: код 2 — отказ, 0 — пропуск
 
@@ -50,7 +53,11 @@ MAGIC = re.compile(r"[*?\[]")
 JUDGE_SECONDS = 6
 MAX_READINGS = 200   # прочтений одной команды; больше — отказ: непрочитанное не доказано
 USE = re.compile(r"\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?[-=?][^{}]*)?\})")
-ASSIGNMENT = re.compile(r"""(?<![\w$./-])(?P<set>[A-Za-z_]\w*)=(?P<value>"[^"]*"|'[^']*'|[^\s;&|()]*)""")
+ASSIGNMENT = re.compile(r"""(?<![\w$./-])(?P<set>[A-Za-z_]\w*)(?P<more>\+?)=(?P<value>"[^"]*"|'[^']*'|[^\s;&|()]*)""")
+# Присваивание со всем словом значения: куски в кавычках и без них подряд; кавычка бывает и перед именем.
+PIECE = r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|()])*"""
+WHOLE = re.compile(rf"""(?<![\w$./-])(["'])?([A-Za-z_]\w*\+?=)((?(1)(?:\\.|(?!\1)[^\\])*\1){PIECE})""", re.S)
+STEP = re.compile(f"{ASSIGNMENT.pattern}|{USE.pattern}")
 BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
 
@@ -90,12 +97,38 @@ def readings(command: str, values: dict[str, list[str]]) -> list[str]:
     новый, а порядок и условия текст не доказывает. `values` пополняется присвоенным в команде."""
     for match in ASSIGNMENT.finditer(command):
         found = [value.strip("\"'") for value in readings(match["value"], values)]
-        values[match["set"]] = list(dict.fromkeys(values.get(match["set"], []) + found))
+        if match["more"]:
+            found = [old + new for old in values.get(match["set"], [""]) for new in found]
+        # Дописывания удваивают список; значения сверх предела нужны лишь для отказа при чтении переменной.
+        values[match["set"]] = list(dict.fromkeys(values.get(match["set"], []) + found))[:MAX_READINGS + 1]
     names = sorted({m["plain"] or m["braced"] for m in USE.finditer(command)} & values.keys())
     if math.prod(len(values[name]) for name in names) > MAX_READINGS:
         raise ValueError("у переменных команды слишком много значений")
     return [USE.sub(lambda m: chosen.get(m["plain"] or m["braced"], m[0]), command)
             for chosen in (dict(zip(names, picked)) for picked in itertools.product(*(values[n] for n in names)))]
+
+
+def in_order(command: str, values: dict[str, str]) -> str:
+    """Прочтение слева направо: присвоенное вытесняет прежнее. Одна переменная по очереди имеет
+    разные значения («D=$HOME; cd $D; D=.netrc; cat $D»), а `readings` даёт ей одно на всю команду."""
+    def step(match: re.Match) -> str:
+        name = match["set"]
+        if not name:
+            return values.get(match["plain"] or match["braced"], match[0])
+        value = in_order(match["value"], values)
+        before = values.get(name, "") if match["more"] else ""
+        values[name] = before + value.strip("\"'")
+        return f"{name}{match['more']}={value}"
+    return STEP.sub(step, command)
+
+
+def joined_values(command: str) -> str:
+    """Значение из кусков («"$A"/b'c'») — одним куском: ASSIGNMENT обрывает его на закрывающей кавычке.
+    Только рядом с исходным текстом: кавычка перед присваиванием бывает и чужой («eval "x; D=$A"; cat "$D"»)."""
+    def joined(match: re.Match) -> str:
+        plain = re.sub(r"[\"'\\]", "", match[3])
+        return match[0] if plain == match[3] else f'{match[2]}"{plain}"'
+    return WHOLE.sub(joined, command)
 
 
 def expand_braces(word: str) -> list[str]:
@@ -158,9 +191,16 @@ class Judge:
         return any(self.inside(p) or self.above(p) for p in found)
 
     def bash(self, command: str, cwd: str) -> bool:
-        known = {name: [os.environ.get(name) or self.values.get(name) or ""]
+        known = {name: os.environ.get(name) or self.values.get(name) or ""
                  for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR")}
-        return any(self.reading(text, cwd) for text in readings(command, known))
+        # $'…' и $"…" — кавычки оболочки; shlex оставил бы «$» началом пути.
+        command = re.sub(r"\$(?=[\"'])", "", command)
+        texts = []
+        for form in dict.fromkeys([command, joined_values(command)]):
+            # Перебор первым: он отказывает по пределу прочтений.
+            texts += readings(form, {name: [value] for name, value in known.items()})
+            texts.append(in_order(form, dict(known)))
+        return any(self.reading(text, cwd) for text in dict.fromkeys(texts))
 
     def reading(self, command: str, cwd: str) -> bool:
         """Команда с подставленными переменными."""

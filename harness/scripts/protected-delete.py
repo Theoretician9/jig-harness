@@ -31,7 +31,11 @@
     python3 scripts/protected-delete.py <имя файла или путь к файлу или каталогу>
     python3 scripts/protected-delete.py <путь> --спросить # спросить владельца кнопкой
     python3 scripts/protected-delete.py <путь> --сухо   # что будет сделано
+    python3 scripts/protected-delete.py <путь1> … <путьN> --спросить   # одна кнопка на точный список
+    python3 scripts/protected-delete.py <путь1> … <путьN>              # удалить его по этому «Да»
     python3 scripts/protected-delete.py --selftest
+Список — от двух путей: согласие ложится на sha256 списка, негодный путь отказывает список целиком,
+погашается каждый путь отдельно, и в копиях обязана остаться целая свежая ночная копия.
 Код возврата: 0 — удалено (или сухой прогон), 1 — кнопки «Да» нет (дверь просит её сама), 2 — путь
 не годится, 77 — корней защиты нет (мерить нечем).
 """
@@ -49,6 +53,7 @@ from pathlib import Path
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 import config as конф                                      # noqa: E402
+import delete_list                                         # noqa: E402
 import door_subjects                                       # noqa: E402
 import owner_word as слово_вл                              # noqa: E402
 
@@ -69,22 +74,19 @@ def почему_удалить(путь: Path) -> str:
     return f"удалить {что}, {байт} байт, правка {возраст:.0f} дн назад"
 
 
-def спросить_владельца(пути: list[Path], логи: Path) -> int:
-    """Спросить владельца кнопками «Да / Нет» по КАЖДОЙ цели (каталог — одна цель). 0 — ушло, 1 — нет.
+def спросить_владельца(путь: Path, логи: Path) -> int:
+    """Спросить владельца кнопками «Да / Нет» об одной цели (каталог — одна цель). 0 — ушло, 1 — нет.
 
     Текст вопроса строит диспетчер по записи запроса, а не сессия: сессия описала
     бы удаление как угодно. Кнопка привязана к realpath файла — это и есть слово
     владельца, которое дверь читает ниже. Просьба — ЕДИНАЯ функция owner_word.попросить_кнопку.
     """
     логи.mkdir(parents=True, exist_ok=True)
-    ушло = 0
-    for путь in пути:
-        код, итог = слово_вл.попросить_кнопку("удаление", os.path.realpath(путь), почему_удалить(путь),
+    код, итог = слово_вл.попросить_кнопку("удаление", os.path.realpath(путь), почему_удалить(путь),
                                          журнал_просьбы=логи)
-        print(итог)
-        ушло += код == 0
-    print(f"[удаление секрета] спросил владельца кнопками про {ушло} из {len(пути)} файл(ов) — жду нажатия")
-    return 0 if ушло == len(пути) else 1
+    print(итог)
+    print(f"[удаление секрета] {'спросил владельца кнопкой — жду нажатия' if код == 0 else 'кнопка не ушла'}")
+    return 0 if код == 0 else 1
 
 
 def живые_базы_копий() -> set[str] | None:
@@ -289,7 +291,10 @@ def копия_перед_удалением(цель_удаления: Path, к
     """Копия файла или дерева с отметкой времени. И-1 — «не терять», а не «не удалять»."""
     куда.mkdir(parents=True, exist_ok=True)
     имя = f"{цель_удаления.name}.{time.strftime('%Y%m%d-%H%M%S')}"
-    цель_копии = куда / имя
+    цель_копии, номер = куда / имя, 1
+    while цель_копии.exists():      # одноимённый секрет из другого каталога в ту же секунду
+        номер += 1
+        цель_копии = куда / f"{имя}-{номер}"
     if цель_удаления.is_dir():
         shutil.copytree(цель_удаления, цель_копии, symlinks=True)
         os.chmod(цель_копии, 0o700)
@@ -299,10 +304,159 @@ def копия_перед_удалением(цель_удаления: Path, к
     return цель_копии
 
 
+def remove(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
 def след(запись: dict, каталог_логов: Path) -> None:
     журнал = каталог_логов / "удаления-секретов.jsonl"
     with open(журнал, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(запись, ensure_ascii=False) + "\n")
+
+
+def list_refusal(paths: list[str], present: list[str], roots: list[tuple[Path, str]], knobs: dict) -> str:
+    """Почему список не годится целиком; пусто — годится. present — пути, которые ещё предстоит удалить.
+
+    Данные, защищённые только по имени, в список не идут: их место не названо ни одним корнем, и
+    для них остаётся своя кнопка.
+    """
+    trouble = delete_list.shape_refusal(paths)
+    if trouble:
+        return trouble
+    real_roots = [root.resolve() for root, _kind in roots]
+    for path in paths:
+        if not any(_внутри(Path(path), root) for root in real_roots):
+            return f"{path} вне корней защиты — в списке ему не место"
+    for path in present:
+        trouble = цель(path, roots, по_слову_владельца=True)[2]
+        if trouble:
+            return trouble
+    copies = каталог_копий(roots)
+    try:
+        fresh = copies and delete_list.fresh_copy_left(copies, paths, str(knobs.get("BACKUP_AGE_MAX_HOURS") or ""))
+    except OSError as err:
+        return f"каталог копий не читается ({err.strerror}) — остаётся ли свежая копия, неизвестно"
+    return "" if fresh else "после удаления не осталось бы целой свежей ночной копии — сперва сними её"
+
+
+def approved(goal: str) -> tuple[list[str], float]:
+    """(что из списка ещё не удаляли по его последнему «Да», когда спрошена кнопка под этим «Да»).
+
+    Перемен после вопроса владелец не видел. Открыта ли дверь, судит судить_кнопкой.
+    """
+    folder, pressed = слово_вл.носитель().папка, слово_вл.последнее_решение("удаление", goal)["когда"]
+    asked = слово_вл._времена_просьб(folder, "удаление", goal)
+    return слово_вл.unspent(folder, goal, pressed), max(when for when in asked if when <= pressed)
+
+
+class Stop(Exception):
+    """Дальше по списку идти нельзя; текст — причина."""
+
+
+def delete_listed(paths: list[str], dry: bool, ask: bool) -> int:
+    """Список путей под одной кнопкой: спросить или удалить всё, что в нём ещё не погашено.
+
+    Корни, ручки и место следа — с машины: по паспорту из окружения секрет удалялся бы без слепка, а
+    след в чужом каталоге не гасил бы «Да».
+    """
+    try:
+        logs, knobs = слово_вл.носитель().папка, слово_вл.конфиг_права("harness.conf")
+        roots = корни_установки(слово_вл.конфиг_права("install.conf"), knobs)
+    except НетНосителя as err:
+        print(f"[удаление списка] ОТКАЗ: {err}")
+        return 1
+    goal = delete_list.subject_of(paths)
+    opened, why = (False, "") if ask else слово_вл.судить_кнопкой("удаление", goal)
+    if why and not opened:
+        print(f"[удаление списка] ОТКАЗ: {why}.")
+        if dry or not слово_вл.просить_ли(why):
+            return 1
+    # Исчезнувшее само (ротация копий) начатого списка не держит; спросить можно только о том, что есть.
+    left, shown = approved(goal) if opened else (paths, 0.0)
+    present = [path for path in left if os.path.lexists(path)] if opened else paths
+    trouble = list_refusal(paths, present, roots, knobs)
+    if trouble:
+        print(f"[удаление списка] ОТКАЗ всему списку: {trouble}")
+        return 2 if opened or ask else 1
+    if not opened:
+        asked = ask_list(paths, logs)
+        return asked if ask else 1
+    linked: set[tuple[int, int]] = set()
+    try:
+        changed = next(filter(None, (delete_list.drift(path, shown, linked) for path in present)), "")
+    except OSError as err:
+        changed = f"цель не прочитана: {err}"
+    if changed:
+        print(f"[удаление списка] ОТКАЗ всему списку: {changed}")
+        return 2
+    if dry:
+        print(f"[удаление списка] сухо: удалил бы {len(present)} из {len(paths)}, согласие — {why}")
+        return 0
+    return remove_listed(goal, left, roots, logs, lambda path: delete_list.drift(path, shown, linked))
+
+
+def ask_list(paths: list[str], logs: Path) -> int:
+    try:
+        goal = delete_list.save(logs, paths)
+    except (delete_list.ListError, OSError) as err:
+        print(f"[удаление списка] ОТКАЗ: список не записан: {err}")
+        return 1
+    age = (time.time() - max(правка(Path(path)) for path in paths)) / 86400
+    code, answer = слово_вл.попросить_кнопку("удаление", goal, f"самая свежая правка в списке — {age:.0f} дн назад",
+                                             журнал_просьбы=logs)
+    print(f"[удаление списка] {answer}\n  кнопка одна на список, путей {len(paths)}; после «Да» повтори команду с теми же путями")
+    return 0 if code == 0 else 1
+
+
+def remove_listed(goal: str, left: list[str], roots: list[tuple[Path, str]], logs: Path, changed) -> int:
+    done = 0
+    for path in left:
+        try:
+            done += remove_one(goal, path, roots, logs, changed)
+        except (Stop, OSError, shutil.Error) as err:
+            print(f"[удаление списка] СТОП на {path}: {err}. Удалено {done} из {len(left)}, дальше не пошёл")
+            return 1
+    print(f"[удаление списка] удалено {done} из {len(left)}, исчезли сами {len(left) - done}; "
+          f"след — {слово_вл.ЖУРНАЛ_УДАЛЕНИЙ}")
+    return 0
+
+
+def remove_one(goal: str, path: str, roots: list[tuple[Path, str]], logs: Path, changed) -> bool:
+    """Удалить путь списка; False — его уже нет на диске.
+
+    Согласие и цель судятся перед каждым путём: удаление долгое, и «стоп» владельца обязан остановить
+    остаток. След ложится до стирания: сорванная попытка путь гасит, а не повторяет.
+    """
+    opened, why = слово_вл.судить_кнопкой("удаление", goal)
+    if not opened:
+        raise Stop(why)
+    row = {"ts": now_iso(), "файл": path, "список": goal, "слово": why[:200], "источник": слово_вл.ЖУРНАЛ_КНОПОК}
+    if not os.path.lexists(path):
+        след({**row, "итог": "исчез сам"}, logs)
+        return False
+    target, kind, trouble = цель(path, roots, по_слову_владельца=True)
+    if target is None or str(target) != path:
+        raise Stop(trouble or "путь подменён ссылкой")
+    saved = ""
+    if kind == "секреты":
+        copies = каталог_копий(roots)
+        if copies is None:
+            raise Stop("корня копий нет — слепок секрета снять некуда")
+        saved = копия_перед_удалением(target, copies / "секреты-удалённые")
+    # После слепка, вплотную к стиранию: слепок дерева долгий, и дописанное за это время в него не попало.
+    trouble = changed(path)
+    if trouble:
+        raise Stop(trouble)
+    след({**row, "вид": kind, "копия": str(saved)}, logs)
+    remove(target)
+    return True
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
 def главная(аргументы: list[str]) -> int:
@@ -316,8 +470,12 @@ def главная(аргументы: list[str]) -> int:
     if not корни:
         print("[удаление секрета] НЕ ПРИМЕНИМО: корней защиты нет")
         return НЕ_ПРИМЕНИМО
-    if len(имена) != 1 and not спросить:
-        print("[удаление секрета] нужна ОДНА цель — файл или каталог: "
+    listed = delete_list.canonical(имена)
+    if len(listed) > 1:
+        return delete_listed(listed, сухо, спросить)
+    имена = имена[:1]
+    if not имена and not спросить:
+        print("[удаление секрета] нужна цель — файл или каталог: "
               "python3 scripts/protected-delete.py <путь>")
         return 2
     if not имена:
@@ -338,14 +496,7 @@ def главная(аргументы: list[str]) -> int:
         print(f"[удаление секрета] ОТКАЗ: {беда}")
         return 2
     if спросить:
-        цели = []
-        for имя in имена:
-            п, _вид, беда_ц = цель(имя, корни, по_слову_владельца=True)
-            if п is None:
-                print(f"[удаление секрета] ОТКАЗ: {беда_ц}")
-                return 2
-            цели.append(п)
-        return спросить_владельца(цели, логи)
+        return спросить_владельца(путь, логи)
     if not открыто:
         print(f"[удаление секрета] ОТКАЗ: {причина}.")
         # Сухой прогон ничего не просит; отзыв словами и нечитаемый журнал — не повод просить.
@@ -369,10 +520,7 @@ def главная(аргументы: list[str]) -> int:
               f"согласие — {причина}")
         return 0
     сохранённая = копия_перед_удалением(путь, куда) if вид == "секреты" else None
-    if путь.is_dir():
-        shutil.rmtree(путь)
-    else:
-        путь.unlink()
+    remove(путь)
     try:
         след({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "файл": str(путь),
               "вид": вид, "копия": str(сохранённая) if сохранённая else "",

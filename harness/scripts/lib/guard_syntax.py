@@ -3,6 +3,7 @@
 Точка входа исполняет её в своём пространстве имён по кортежу PARTS. Сторож чтения (search_guard.py) берёт её
 отдельно, как модуль: ему нужен один разбор, а сборка всего сторожа стоит трети секунды на команду.
 """
+import functools
 import os
 import re
 import shlex
@@ -226,7 +227,7 @@ def _heredoc_разобран(cmd: str, номера_тел: set | None = None) 
     (rc=0), та же команда без первой строки отменялась. Восьмая форма обхода
     из найденных за сутки и самая широкая: «<<» в командах встречается часто.
     """
-    открыт = re.compile(r"<<-?\s*[\"']?([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)")
+    открыт = re.compile(r"(?<!<)<<-?\s*[\"']?([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)")
     # Маска той же длины, что и команда: в ней погашены строковые литералы и
     # арифметика. Маркер ищем в ОРИГИНАЛЕ — у `<<'PY'` кавычки часть
     # конструкции, и гашение съело бы сам маркер, — а по маске проверяем
@@ -253,12 +254,74 @@ def _heredoc_разобран(cmd: str, номера_тел: set | None = None) 
     return "\n".join(итог), [(о, "\n".join(т)) for о, т in тела]
 
 
+@functools.lru_cache(maxsize=64)        # одну команду правила спрашивают десятки раз
 def heredoc_вырезан(cmd: str) -> str:
     """Команда без тел heredoc (разбор — в _heredoc_разобран)."""
     return _heredoc_разобран(cmd)[0]
 
 
+# Дорога к docker (docker_road.sh): её доводы — доводы docker, поэтому суд читает её как docker.
+_ROAD_FILE = "docker_road.sh"
+_ROAD_SHELL = r"(?:ba|da|z|k)?sh"
+_SHELL_FLAG_WITH_VALUE = r"(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file)"
+# -n только проверяет синтаксис, у -c файл дороги — команда без доводов.
+_SHELL_FLAG_NOT_RUN = r"-[a-zA-Z]*[nc][a-zA-Z]*"
+_ROAD_UNDER_SHELL = (_ПУТЬ_ОБЁРТКИ + _ROAD_SHELL + r"(?:\s+(?!" + _SHELL_FLAG_NOT_RUN + r"\s)(?:"
+                     + _SHELL_FLAG_WITH_VALUE + r"\s+\S+|(?!" + _SHELL_FLAG_WITH_VALUE + r"\s)[-+]\S+))*\s+")
+_ROAD_PATH = r"(?:\$" + _СКОБКИ + r"|`[^`]*`|[^\s;&|()<>`])*(?<![\w.-])" + re.escape(_ROAD_FILE)
+# Имя, в которое дорогу положили: R=…, D="sh …", D=(sh …).
+_ROAD_VARIABLE = r"(?<![\w$-])([A-Za-z_]\w*)=(?:\(\s*)?[\"']?(?:" + _ROAD_UNDER_SHELL + r")?" + _ROAD_PATH + r"(?=[\"'\s;&|()]|$)"
+# Функция, отдающая дороге свои доводы: ищется после замены, дорога в её теле уже названа docker.
+_ROAD_FUNCTION = r"(?<![\w$-])([A-Za-z_]\w*)\s*(?:\(\)\s*)?\{(?:\$\{[^}]*\}|\$(?!\{)|[^}$])*\bdocker\s+\"?\$[@*]"
+
+
+def _calls_as_docker(cmd: str, called: str) -> str:
+    """Вызов `called` (шаблон) в позиции команды, прямо или под оболочкой, → `docker`."""
+    # Ветка case, eval и parallel — место команды только для дороги под оболочкой: голое имя там бывает и доводом.
+    call = (r"((?:" + _CMD_POS + r"|(?:\)\s*|\b(?:eval|parallel(?:\s+-\S+(?:\s+\d+)?)*)\s+)(?=[\w/]*sh\s))" + _PRE + r")"
+            r"(?:" + _ROAD_UNDER_SHELL + r")?(?:" + called + r")[\"']?(?=[\s;&|()<>]|$)(?:\s+--limit\s+\S+)?")
+    found = True
+    while found:        # по кругу: префикс `x=$(sh … ps);` съедает дорогу внутри своего значения
+        cmd, found = re.subn(call, r"\1docker", cmd, flags=re.MULTILINE)
+    return cmd
+
+
+def _road_text_as_docker(cmd: str) -> str:
+    """Вызов дороги в позиции команды → `docker`: правила-регулярки судят текст, а не звенья."""
+    if _ROAD_FILE not in cmd:
+        return cmd
+    called = r"(?![A-Za-z_]\w*=)" + _ROAD_PATH
+    variables = "|".join(sorted(set(re.findall(_ROAD_VARIABLE, cmd))))
+    if variables:
+        called += r"|[\"']?\$(?:(?:" + variables + r")\b|\{(?:" + variables + r")(?:\[[@*]\])?\})"
+    cmd = _calls_as_docker(cmd, called)
+    functions = "|".join(sorted(set(re.findall(_ROAD_FUNCTION, cmd)) - {"docker"}))
+    return _calls_as_docker(cmd, r"(?:" + functions + r")(?!\s*\()") if functions else cmd
+
+
+def _road_as_docker(argv: list[str]) -> list[str]:
+    """argv звена: дорога, прямо или под оболочкой, → docker с теми же доводами; прочее — как есть.
+
+    Нужно и после замены в тексте: `>f sh …` и дорогу из переменной видно только по словам.
+    """
+    rest = argv
+    if rest and re.fullmatch(_ROAD_SHELL, os.path.basename(rest[0])):
+        rest = rest[1:]
+        while rest and rest[0][:1] in ("-", "+"):
+            if re.fullmatch(_SHELL_FLAG_NOT_RUN, rest[0]):
+                return argv
+            rest = rest[2 if re.fullmatch(_SHELL_FLAG_WITH_VALUE, rest[0]) else 1:]
+    if not rest or os.path.basename(rest[0]) != _ROAD_FILE:
+        return argv
+    return ["docker", *rest[3 if rest[1:2] == ["--limit"] else 1:]]
+
+
 def _без_продолжений(cmd: str) -> str:
+    """Текст команды для суда: продолжения строк склеены, дорога к docker названа docker."""
+    return _road_text_as_docker(_joined_lines(cmd))
+
+
+def _joined_lines(cmd: str) -> str:
     """Команда со склеенными продолжениями строк: `\\` с переводом строки оболочка выбрасывает.
 
     Одно место на все правила: иначе «git \\⏎ reset --hard» не узнаёт ни разбор на звенья, ни регулярка.
@@ -535,6 +598,7 @@ def _звенья(cmd: str) -> list[dict]:
                 argv = _без_обёртки(os.path.basename(голова), argv[1:], нагрузки)
             else:
                 break
+        argv = _road_as_docker(argv)
         if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
             оболочки.место = _реальный_путь(argv[1], оболочки.место)
         из_трубы = итог[-1]["argv"] if _после_трубы(после[номер]) and итог else None
@@ -930,43 +994,6 @@ def кавычки_погашены(текст: str, подстановки: lis
     return "".join(итог)
 
 
-def _опции(доводы: list[str], с_доводом: frozenset) -> tuple[dict[str, list[str]], list[str]]:
-    """Ведущие опции до первого слова: ({опция: [значения]}, остаток)."""
-    опции: dict[str, list[str]] = {}
-    i = 0
-    while i < len(доводы) and доводы[i].startswith("-") and доводы[i] != "-":
-        имя, равно, значение = доводы[i].partition("=")
-        if not равно and имя in с_доводом and i + 1 < len(доводы):
-            i += 1
-            значение = доводы[i]
-        опции.setdefault(имя, []).append(значение)
-        i += 1
-    return опции, доводы[i:]
-
-
-def _compose(argv: list[str]) -> tuple[dict[str, list[str]], list[str]] | None:
-    """docker compose / docker-compose: (опции compose, подкоманда с доводами); иначе None."""
-    имя = os.path.basename(argv[0]) if argv else ""
-    if имя == "docker-compose":
-        return _опции(argv[1:], _COMPOSE_С_ДОВОДОМ)
-    if имя != "docker":
-        return None
-    _, хвост = _опции(argv[1:], _DOCKER_С_ДОВОДОМ)
-    return _опции(хвост[1:], _COMPOSE_С_ДОВОДОМ) if хвост[:1] == ["compose"] else None
-
-
-def _внутри_exec(argv: list[str]) -> list[str]:
-    """Команда, которую docker [compose] exec запустит в контейнере; не exec — сам argv."""
-    разбор = _compose(argv)
-    if разбор:
-        доводы = разбор[1]
-    elif argv and os.path.basename(argv[0]) == "docker":
-        доводы = _опции(argv[1:], _DOCKER_С_ДОВОДОМ)[1]
-    else:
-        return argv
-    if доводы[:1] != ["exec"]:
-        return argv
-    return _опции(доводы[1:], _EXEC_С_ДОВОДОМ)[1][1:]     # первое слово — контейнер или служба
 _ПЕРЕМЕННАЯ = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 # ${имя}, ${имя:-слово}, ${имя:?…}, ${имя:+слово}, ${имя%образец}, ${имя#образец}; прочие формы недоказуемы.
 _EXPANSION = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_]\w*)(?:(?P<op>:?[-?=+]|%%?|##?)(?P<word>[^{}]*))?\}"
@@ -1109,7 +1136,7 @@ def _звенья_на_местах(cmd: str, место: str | None = "") -> li
         оболочки.место = каталог, после_cd, вложенной
         for номер, здесь in enumerate(прочтения):
             итог.append(({**звено, "пишет": [_подставить(т, здесь) for т in звено["пишет"]], "повтор": номер > 0},
-                         [_подставить(а, здесь) for а in звено["argv"]],
+                         _road_as_docker([_подставить(а, здесь) for а in звено["argv"]]),
                          {и: _подставить(з, здесь) for и, з in звено["env"].items()}, *оболочки.место))
     return итог
 

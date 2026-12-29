@@ -142,6 +142,8 @@ case "${1:-}" in
     owner) pane_kick_owner_locked() { return 0; }
            pane_kick_owner "толчок входящих стенда" || echo "ПРЕДЫСТОРИЯ: толчок входящих не прошёл" ;;
     service) agent_prompt "пульс стенда" || echo "ПРЕДЫСТОРИЯ: служебный толчок не прошёл" ;;
+    question) pane_kick_service() { PANE_REFUSAL="вопрос на экране: толчок отложен"; return 1; } ;;
+    shell) pane_cmd() { echo bash; } ;;
 esac
 OWNER_WAITING="${OWNER_WAITING_STAND:-0}"
 speed_kick_step
@@ -406,6 +408,17 @@ case_check "11: строка подключения release_mark.sh в стор�
 case_check "11: подключение даёт release_mark_owner под set -eu" "function" \
     "$(HARNESS_SCRIPTS="$(dirname "$(dirname "$RELEASE_LIB")")" PROJECT_DIR="$PROJ" SOURCE_LINE="$SOURCE_LINE" \
         bash -c 'set -euo pipefail; eval "$SOURCE_LINE"; type -t release_mark_owner' 2>/dev/null)"
+
+# ── 12. отказ панели: журнал называет её причину, а не команду в ней ────────
+echo "── 12. причина отказа панели ──"
+for verdict in 'недобор\t2\thr.x hr.y' 'доведи\t2\thr.x hr.y' 'лишнее\t2'; do
+    fresh; judge "$verdict" "$SHOWN_MED"
+    pass question
+    case_check "12: ${verdict%%\\*} при вопросе на экране — причина в журнале" "да" "$(said 'не ушёл (вопрос на экране')"
+done
+fresh; judge 'недобор\t2\thr.x hr.y' "$SHOWN_MED"
+pass shell
+case_check "12: в панели оболочка — названа она" "да" "$(said "не ушёл (в панели 'bash'")"
 
 passed=$((CASES_PATHS - CASES_FAILED))
 if [ "$CASES_FAILED" -eq 0 ]; then

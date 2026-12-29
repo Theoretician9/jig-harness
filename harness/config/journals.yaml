@@ -116,6 +116,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  build-board:
+    file: build-board.jsonl
+    writers: [scripts/build-board.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   account-switch:
     file: account-switch.jsonl
     writers: [scripts/account-switch.py]
@@ -166,6 +172,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: deploy.result
+  deploy-announce:
+    file: deploy-announce.jsonl
+    writers: [scripts/deploy-announce.py]
+    time_field: ts
+    time_kind: tz
+    event_from: deploy.announce
   demon-spend:
     file: demon-spend.jsonl
     writers: [scripts/claude-demon.sh]

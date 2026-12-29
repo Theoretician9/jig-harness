@@ -10,7 +10,8 @@ consent-buttons.jsonl пишет только этот модуль и толь�
 из сессии (guard_bash.запуск_писателя_кнопок).
 
 Вызовы (каталог журналов — первый аргумент):
-  unsent  <log> <secrets_dir>   → строки JSON {nonce, target, text, reply_markup} для отправки;
+  unsent  <log> <secrets_dir>   → строки JSON {nonce, target, text, document, reply_markup} для отправки;
+                                  document не пуст — это текст вложения, а text идёт подписью к нему;
                                   target = "<вид>:<цель>" (без вида, с «/» в начале — удаление)
   sent    <log> <nonce> <target> → ответ sendMessage на stdin; пишет «отправлено» только при ok:true
   judge   <log> <chat_id> [<secrets_dir> [<owner_id>]] → callback_query на stdin; пишет «да»/«нет»,
@@ -37,6 +38,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delete_list  # noqa: E402
+import delete_list_text  # noqa: E402
 import door_subjects  # noqa: E402
 import events  # noqa: E402
 import owner_word  # noqa: E402
@@ -56,6 +59,8 @@ LIST_LIMIT = 5
 SUBJECT_LIMIT = 60
 VALUE_LIMIT = 240
 TEXT_LIMIT = 700
+# Подпись документа у Telegram — до 1024 знаков.
+CAPTION_LIMIT = 1000
 
 
 class ReadError(Exception):
@@ -160,6 +165,19 @@ def delete_text(request: dict, secrets_dir: str, ttl: int) -> str:
     return f"Сессия просит удалить или перезаписать файл. {what}\nПочему: {why}\nКнопка действует {ttl_phrase(ttl)}."
 
 
+def list_question(log: Path, request: dict, secrets_dir: str, ttl: int) -> tuple[str, str]:
+    """Вопрос о списке путей и текст вложения с полным списком: они уходят одним сообщением."""
+    try:
+        head, first, count, left, document = delete_list_text.question(
+            log, str(request["цель"]), lambda path: in_secrets(path, secrets_dir))
+    except (delete_list.ListError, OSError) as err:
+        raise ReadError(str(err)) from None
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    tail = (f"Полный список — во вложении.\n{left}\nПочему: {why}\n"
+            f"Слово «оставь <имя>» об одном пути закроет весь список. Кнопка действует {ttl_phrase(ttl)}.")
+    return fit_text(head, first, count, tail, CAPTION_LIMIT), document
+
+
 def git_lines(repo: str, *args: str) -> list[str]:
     """Вывод git по репо. Без подмены объектов: git replace иначе подменит заголовки
     при тех же хэшах. Зависший git не держит круг диспетчера."""
@@ -186,8 +204,8 @@ def short_address(address: str) -> str:
     return re.sub(r"^([^/:]+):(?!//)", r"\1/", plain)
 
 
-def fit_text(head: str, listed: list[str], count: int, tail: str) -> str:
-    """Шапка, до LIST_LIMIT заголовков, «и ещё N», хвост — в пределах TEXT_LIMIT.
+def fit_text(head: str, listed: list[str], count: int, tail: str, limit: int = TEXT_LIMIT) -> str:
+    """Шапка, до LIST_LIMIT заголовков, «и ещё N», хвост — в пределах limit.
 
     При нехватке места уходят строки списка, а не хвост с «Почему»."""
     lines = [line if len(line) <= 8 + SUBJECT_LIMIT else line[:7 + SUBJECT_LIMIT] + "…" for line in listed]
@@ -195,9 +213,9 @@ def fit_text(head: str, listed: list[str], count: int, tail: str) -> str:
         rest = count - shown
         more = [f"и ещё {rest}"] if rest > 0 else []
         text = "\n".join([head, *lines[:shown], *more, tail])
-        if len(text) <= TEXT_LIMIT:
+        if len(text) <= limit:
             return text
-    return text[:TEXT_LIMIT]
+    return text[:limit]
 
 
 def push_text(request: dict, secrets_dir: str, ttl: int) -> str:
@@ -419,12 +437,13 @@ def unsent(log: Path, secrets_dir: str) -> list[dict]:
             print(f"запрос {nonce[:8]}: незнакомый вид «{kind}» — не отправлен", file=sys.stderr)
             continue
         try:
-            text = message_text(request, secrets_dir, ttl)
+            text, document = (list_question(log, request, secrets_dir, ttl) if delete_list.is_list(str(request["цель"]))
+                              else (message_text(request, secrets_dir, ttl), ""))
         except ReadError as err:
             print(f"запрос {nonce[:8]} (вид {kind}) не отправлен: {err}", file=sys.stderr)
             continue
         out.append({"nonce": nonce, "target": f"{kind}:{request['цель']}",
-                    "text": text, "reply_markup": keyboard(nonce)})
+                    "text": text, "document": document, "reply_markup": keyboard(nonce)})
     return out
 
 

@@ -225,7 +225,8 @@ def case_fg_u11() -> None:
     def case_u11() -> list:
         st.start_case(st.b_deploy_and_new)
         st.owner_edits_deploy()
-        result, said = st.run_update(st.adapter([], drop_rollback_of=True))
+        # Главная судит deploy.sh, и удержание снято: прежний раскладчик правку не вернёт.
+        result, said = st.run_update(st.adapter([], drop_rollback_of=True), select=lambda files: [st.ГЛАВНАЯ])
         troubles = st.rolled_back(result)
         if "прежняя версия раскладчика откатывать по журналу не умеет" not in said:
             troubles.append(f"нет «прежняя версия раскладчика откатывать по журналу не умеет»: "
@@ -233,6 +234,10 @@ def case_fg_u11() -> None:
         for wrong in ("убраны: 0", "Свои файлы возвращены"):
             if wrong in said:
                 troubles.append(f"сказано «{wrong}», хотя откат по журналу не шёл")
+        if st.OWN_EDIT not in (STAND_PROJECT / "scripts" / "deploy.sh").read_text(encoding="utf-8"):
+            troubles.append("снятая правка копии не вернулась на диск")
+        if "Правки копии возвращены из архива: scripts/deploy.sh" not in said:
+            troubles.append(f"о возвращённой правке не сказано: {said[-300:]!r}")
         return troubles
     st.run_case("U11 (расхождение 7) откат без --откат: «не умеет», «убраны: 0» нет", case_u11)
 
@@ -324,7 +329,8 @@ def case_fg_u1_held() -> None:
         st.start_case(st.b_deploy_and_new)
         st.owner_edits_deploy()
         before, _ = st.project_set()
-        result, said = st.run_update(st.adapter([]))
+        # Красная правку копии не судит, иначе удержание снимут до отката (это U23).
+        result, said = st.run_update(st.adapter([]), select=lambda files: [])
         troubles = st.rolled_back(result) + st.same_set(before)
         want = "Файлы новой версии убраны: 1. Свои файлы возвращены: 0."
         if want not in said:
@@ -332,6 +338,356 @@ def case_fg_u1_held() -> None:
         return troubles
     st.run_case("U1х откат после удержания правки копии: множество = «до», удержанное не тронуто",
              case_u1_held)
+
+
+GUARD = "scripts/hooks/guard_bash.py"
+
+
+def owner_keeps_whole_guard() -> None:
+    """Сторож копии — цельный и со своей правкой: такой удерживается, разрезанный ложится целиком."""
+    (STAND_PROJECT / GUARD).write_text(demon_parts.text_at(КОРЕНЬ / GUARD) + st.OWN_EDIT, encoding="utf-8")
+
+
+def update_with_held_deploy(red_when, judged: tuple = ("scripts/deploy.sh",), spoil=lambda archive: None,
+                            edit=lambda: st.owner_edits_deploy(), old_layouter=False) -> tuple:
+    """Постановка над стендом, где копия правила deploy.sh: главная красна, пока red_when(текст) → (итог, сказано,
+    множество «до», зовы раскладки, находки). spoil портит архив прямого прогона после раскладки, до снятия;
+    edit — какие файлы копия правила."""
+    st.start_case(st.b_deploy_and_new)
+    edit()
+    before, _ = st.project_set()
+    deploy, laid, calls, said = STAND_PROJECT / "scripts" / "deploy.sh", [], [], []
+
+    def judge(только=None):
+        if laid:
+            spoil(Path(str(laid[0]["archive"])))
+        return Counter({st.ГЛАВНАЯ: 1}) if laid and red_when(deploy.read_text(encoding="utf-8")) else Counter()
+    door = STAND / "дверь-находки-удержания"
+    log = STAND / "находки-удержания.log"
+    log.unlink(missing_ok=True)
+    door.write_text(f"#!/bin/bash\n[ \"$1\" = --находка ] && cat \"$2\" >> '{log}'\necho {'a' * 40}\n", encoding="utf-8")
+    door.chmod(0o755)
+    saved, os.environ["HARNESS_EVOLUTION_FINDING"] = os.environ["HARNESS_EVOLUTION_FINDING"], str(door)
+    try:
+        result = st.поставить_без_падения(
+            разложить=st.adapter(calls, before=lambda kw: laid.append(kw), drop_rollback_of=old_layouter),
+            перезапустить=lambda: True, проверить=judge, сказать=said.append,
+            # Какие проверки судят файл, называет выбор по файлам; здесь главная судит только judged.
+            выбрать_хвост=lambda files: [st.ГЛАВНАЯ] if set(judged) & set(files) else [])
+    finally:
+        os.environ["HARNESS_EVOLUTION_FINDING"] = saved
+    return result, " | ".join(said), before, calls, log.read_text(encoding="utf-8") if log.is_file() else ""
+
+
+def case_held_edit_released() -> None:
+    fg_stand()
+    # ── U22: удержанная правка рядом с новой главной проверкой — выпуск встаёт ──
+    # Зелёным оставит: ничего из «удержание снято без копии» (судится архив) и «опись держит удержание».
+    def case_released() -> list:
+        result, said, _, _, found = update_with_held_deploy(lambda text: st.OWN_EDIT in text)
+        troubles = st.installed(result, said)
+        deploy = STAND_PROJECT / "scripts" / "deploy.sh"
+        package = st.stand["package"] / "harness" / "scripts" / "deploy.sh"
+        if deploy.read_bytes() != package.read_bytes() or deploy.stat().st_mode != package.stat().st_mode:
+            troubles.append("на диске не файл выпуска")
+        copy = Path(str(result.get("архив раскладки"))) / "files" / "scripts" / "deploy.sh"
+        if not copy.is_file() or st.OWN_EDIT not in copy.read_text(encoding="utf-8"):
+            troubles.append(f"правки копии нет в архиве: {copy}")
+        for where, text in (("вести", said), ("находке", found)):
+            if "scripts/deploy.sh" not in text or st.ГЛАВНАЯ not in text or "удержать нельзя" not in text:
+                troubles.append(f"в {where} нет файла, проверки или «удержать нельзя»: {text[:400]!r}")
+        parsed = st.layout_manifest.parse_bytes((STAND_PROJECT / st.layout_manifest.MANIFEST_NAME).read_bytes())
+        row = parsed.body.get("scripts/deploy.sh")
+        if "scripts/deploy.sh" in parsed.kept or not row or row != (st.git_blob(package.read_bytes()), "scripts"):
+            troubles.append(f"опись держит удержание: {row!r}, {parsed.kept!r}")
+        # Откат по слову после такой постановки возвращает правку из архива.
+        rolled = обновление.откатить_последнюю(разложить=st.adapter([]), перезапустить=lambda: True)
+        if rolled.get("откат удался") is not True or st.OWN_EDIT not in deploy.read_text(encoding="utf-8"):
+            troubles.append(f"откат по слову не вернул правку: {rolled}")
+        return troubles
+    st.run_case("U22 удержанная правка краснит главную: выпуск встал, правка в архиве и названа, откат её вернёт",
+                case_released)
+
+
+def case_held_edit_rolled_back() -> None:
+    fg_stand()
+    # ── U23: главная красна и с файлом выпуска — откат, правка копии на своём месте ──
+    def case_back() -> list:
+        result, _, before, _, _ = update_with_held_deploy(lambda text: True)
+        return st.rolled_back(result) + st.same_set(before)
+    st.run_case("U23 главная красна и без правки копии: откат, множество = «до», правка на месте", case_back)
+
+
+def case_held_edit_not_judged() -> None:
+    fg_stand()
+    # ── U24: новая красная удержанного файла не судит — правка не снята даже на время ──
+    def case_not_judged() -> list:
+        result, _, before, calls, _ = update_with_held_deploy(lambda text: True, judged=("scripts/new.sh",))
+        journal = st.journal_text(st.calls_split(calls)[0].get("archive")) or ""
+        touched = [line for line in journal.splitlines() if line.endswith("\tscripts/deploy.sh")]
+        return st.rolled_back(result) + st.same_set(before) + ([f"правка тронута: {touched}"] if touched else [])
+    st.run_case("U24 красная не о правке копии: удержание не снимается, откат как прежде", case_not_judged)
+
+
+def case_held_edit_copy_failed() -> None:
+    fg_stand()
+    # ── U25: копия правки в архив не легла (нет места) — откат не смеет положить прежнюю версию поверх неё ──
+    # Откат перекрывает всякий путь, названный журналом; зелёным оставит только правка на диске.
+    def case_copy_failed() -> list:
+        def block_copy(archive: Path) -> None:
+            (archive / "files" / "scripts" / ".deploy.sh.copy-tmp").mkdir(parents=True, exist_ok=True)
+        result, _, before, calls, _ = update_with_held_deploy(lambda text: st.OWN_EDIT in text, spoil=block_copy)
+        journal = st.journal_text(st.calls_split(calls)[0].get("archive")) or ""
+        touched = [line for line in journal.splitlines() if line.endswith("\tscripts/deploy.sh")]
+        text = (STAND_PROJECT / "scripts" / "deploy.sh").read_text(encoding="utf-8")
+        return (st.rolled_back(result) + st.same_set(before)
+                + ([] if st.OWN_EDIT in text else ["правки копии нет на месте"])
+                + ([f"путь без копии назван журналом: {touched}"] if touched else []))
+    st.run_case("U25 копия правки не легла в архив: удержание не снято, после отката правка на месте", case_copy_failed)
+
+
+def case_held_edit_door_timeout() -> None:
+    fg_stand()
+    # ── U26: дверь снятия не уложилась в срок — откат называет красную проверку, а не исключение ──
+    def case_door_timeout() -> list:
+        real_run = обновление.subprocess.run
+
+        def slow_door(command, *args, **kw):
+            if "--release-held" in command:
+                raise subprocess.TimeoutExpired(command, kw.get("timeout"))
+            return real_run(command, *args, **kw)
+        обновление.subprocess.run = slow_door
+        try:
+            result, _, before, _, _ = update_with_held_deploy(lambda text: st.OWN_EDIT in text)
+        finally:
+            обновление.subprocess.run = real_run
+        named = result.get("новые красные")
+        return (st.rolled_back(result) + st.same_set(before)
+                + ([] if named == [st.ГЛАВНАЯ] else [f"красная не названа: {named}, беда {result.get('беда')!r}"]))
+    st.run_case("U26 дверь снятия не уложилась в срок: откат, красная названа, правка на месте", case_door_timeout)
+
+
+def case_held_guard_kept() -> None:
+    fg_stand()
+    # ── U27: новая красная судит удержанный сторож команд — его защиту живой базы обновление не снимает ──
+    def case_guard_kept() -> list:
+        result, said, before, calls, _ = update_with_held_deploy(
+            lambda _: st.OWN_EDIT in (STAND_PROJECT / GUARD).read_text(encoding="utf-8"),
+            judged=(GUARD,), edit=owner_keeps_whole_guard)
+        journal = st.journal_text(st.calls_split(calls)[0].get("archive")) or ""
+        touched = [line for line in journal.splitlines() if line.endswith(f"\t{GUARD}")]
+        return (st.rolled_back(result) + st.same_set(before)
+                + ([f"сторож тронут: {touched}"] if touched else [])
+                + [f"в {where} удержанный сторож не назван: {text[:300]!r}"
+                   for where, text in (("причине", str(result.get("беда"))), ("вести", said))
+                   if "удержан сторож" not in text or GUARD not in text])
+    st.run_case("U27 красная судит удержанный сторож: откат, сторож побайтно прежний и назван в причине",
+                case_guard_kept)
+
+
+def case_held_guard_beside_released() -> None:
+    fg_stand()
+    # ── U28: рядом удержан и другой файл — снимается он один, выпуск встаёт, сторож копии на месте ──
+    def case_beside() -> list:
+        kept = []
+
+        def edit() -> None:
+            st.owner_edits_deploy()
+            owner_keeps_whole_guard()
+            kept.append((STAND_PROJECT / GUARD).read_bytes())
+        result, said, _, _, _ = update_with_held_deploy(
+            lambda text: st.OWN_EDIT in text, judged=("scripts/deploy.sh", GUARD), edit=edit)
+        troubles = st.installed(result, said)
+        if (STAND_PROJECT / GUARD).read_bytes() != kept[0]:
+            troubles.append("сторож копии заменён")
+        if result.get("снятые правки") != ["scripts/deploy.sh"]:
+            troubles.append(f"снято {result.get('снятые правки')!r} (ждали один deploy.sh)")
+        return troubles
+    st.run_case("U28 удержаны сторож и deploy.sh: снят один deploy.sh, выпуск встал", case_beside)
+
+
+def case_held_guard_door_refuses() -> None:
+    fg_stand()
+    # ── U29: дверь снятия сама отказывает на файлах сторожа — и точке входа, и части ──
+    def case_door_refuses() -> list:
+        part = demon_parts.parts_of(КОРЕНЬ, GUARD)[0].relative_to(КОРЕНЬ).as_posix()
+        troubles, asked = [], []
+
+        def edit() -> None:
+            owner_keeps_whole_guard()
+            with (STAND_PROJECT / part).open("a", encoding="utf-8") as text:
+                text.write(st.OWN_EDIT)
+
+        def ask_door(archive: Path) -> None:
+            for rel in (GUARD, part) if not asked else ():
+                asked.append(rel)
+                before, plan = (STAND_PROJECT / rel).read_bytes(), STAND / "план-сторожа"
+                plan.write_text(f"scripts\t{КОРЕНЬ / rel}\t{rel}\0", encoding="utf-8")
+                done = subprocess.run([sys.executable, str(КОРЕНЬ / "scripts" / "layout-door.py"), "--plan", str(plan),
+                                       "--project", str(STAND_PROJECT), "--release-held", str(archive)],
+                                      capture_output=True, text=True, timeout=120)
+                if done.returncode != 3 or f"сторож команд копии не снимается: {rel}" not in done.stderr:
+                    troubles.append(f"{rel}: дверь не отказала (код {done.returncode}): {done.stderr[-300:]!r}")
+                if (STAND_PROJECT / rel).read_bytes() != before:
+                    troubles.append(f"{rel}: файл копии заменён")
+        update_with_held_deploy(lambda _: False, spoil=ask_door, edit=edit)
+        return troubles + ([] if len(asked) == 2 else [f"дверь спрошена о {asked}"])
+    st.run_case("U29 дверь снятия отказывает на точке входа и части сторожа, файлы прежние", case_door_refuses)
+
+
+def released_then(spoil=lambda deploy, archive: None, old_layouter=False) -> tuple:
+    """Выпуск встал со снятой правкой deploy.sh, spoil меняет диск или архив, затем откат по слову →
+    (находки, deploy.sh, правка до выпуска, архив постановки, итог отката, сказанное при откате)."""
+    kept, said = [], []
+
+    def edit() -> None:
+        st.owner_edits_deploy()
+        deploy.chmod(0o700)
+        kept.append(deploy.read_bytes())
+    deploy = STAND_PROJECT / "scripts" / "deploy.sh"
+    result, told, _, _, _ = update_with_held_deploy(lambda text: st.OWN_EDIT in text, edit=edit)
+    troubles = st.installed(result, told)
+    if result.get("снятые правки") != ["scripts/deploy.sh"]:
+        troubles.append(f"условие: правка не снята: {result.get('снятые правки')!r}")
+    archive = Path(str(result.get("архив раскладки")))
+    spoil(deploy, archive)
+    rolled = обновление.откатить_последнюю(разложить=st.adapter([], drop_rollback_of=old_layouter),
+                                           перезапустить=lambda: True, сказать=said.append)
+    if rolled.get("откат удался") is not True:
+        troubles.append(f"откат не удался: {rolled}")
+    return troubles, deploy, kept[0], archive, rolled, " | ".join(said)
+
+
+def case_released_word_rollback_old_layouter() -> None:
+    fg_stand()
+    # ── U30: откат по слову или после обрыва идёт другим процессом — снятое он знает только из журнала ──
+    def case_old_layouter() -> list:
+        troubles, deploy, edit, _, _, said = released_then(old_layouter=True)
+        if deploy.read_bytes() != edit or deploy.stat().st_mode & 0o7777 != 0o700:
+            troubles.append("снятая правка копии не вернулась с байтами и правами")
+        if "Правки копии возвращены из архива: scripts/deploy.sh" not in said:
+            troubles.append(f"о возвращённой правке не сказано: {said[-300:]!r}")
+        return troubles
+    st.run_case("U30 откат по слову прежним раскладчиком: снятая правка на месте и названа", case_old_layouter)
+
+
+def case_released_copy_damaged() -> None:
+    fg_stand()
+    # ── U31: копия в архиве испорчена — на место она не ложится, путь назван ──
+    def case_damaged() -> list:
+        def damage(_, archive: Path) -> None:
+            (archive / "files" / "scripts" / "deploy.sh").write_text("обрезок", encoding="utf-8")
+        troubles, deploy, _, archive, _, said = released_then(damage, old_layouter=True)
+        if deploy.read_text(encoding="utf-8") == "обрезок":
+            troubles.append("на место лёг испорченный файл")
+        if f"не возвращены, они лежат здесь: {archive / 'files' / 'scripts' / 'deploy.sh'}" not in said:
+            troubles.append(f"невозвращённая правка не названа: {said[-300:]!r}")
+        return troubles
+    st.run_case("U31 копия снятой правки испорчена: не положена и названа", case_damaged)
+
+
+def case_released_file_changed_later() -> None:
+    fg_stand()
+    # ── U32: файл сменили после снятия — новая правка не пропадает без слова, каким бы ни был раскладчик ──
+    def case_changed() -> list:
+        later, troubles = "# вторая правка копии, после выпуска\n", []
+
+        def change(deploy: Path, _) -> None:
+            deploy.write_text(later, encoding="utf-8")
+        for old_layouter in (False, True):
+            found, deploy, edit, archive, rolled, said = released_then(change, old_layouter)
+            shelved = Path(str(rolled.get("архив отката"))) / "files" / "scripts" / "deploy.sh"
+            # На диске одна из двух правок; вторая лежит в архиве, и весть называет её место.
+            other = {later.encode(): archive / "files" / "scripts" / "deploy.sh", edit: shelved}.get(deploy.read_bytes())
+            who = "прежний раскладчик" if old_layouter else "откат по журналу"
+            troubles += [f"{who}: {trouble}" for trouble in found]
+            if other is None or not other.is_file():
+                troubles.append(f"{who}: на диске ни одной правки копии или второй нет в архиве")
+            elif str(other) not in said:
+                troubles.append(f"{who}: место второй правки не названо ({other}): {said[-300:]!r}")
+        return troubles
+    st.run_case("U32 файл сменён после снятия: обе правки целы, место снятой с диска названо", case_changed)
+
+
+def case_split_guard_edit_named() -> None:
+    fg_stand()
+    # ── U33: разрезанный сторож ложится целиком и с правкой копии — владелец узнаёт это из вести ──
+    def case_named() -> list:
+        def edit() -> None:
+            with (STAND_PROJECT / GUARD).open("a", encoding="utf-8") as text:
+                text.write(st.OWN_EDIT)
+        result, said, _, _, _ = update_with_held_deploy(lambda _: False, edit=edit)
+        troubles = st.installed(result, said)
+        copy = Path(str(result.get("архив раскладки"))) / "files" / GUARD
+        if not copy.is_file() or st.OWN_EDIT not in copy.read_text(encoding="utf-8"):
+            troubles.append(f"условие: правка сторожа не заменена: {copy}")
+        if "правка копии в стороже команд заменена" not in said or str(copy) not in said:
+            troubles.append(f"замена правки сторожа не названа: {said[-300:]!r}")
+        return troubles
+    st.run_case("U33 правка разрезанного сторожа заменена целым: весть называет файл и архив", case_named)
+
+
+def case_steps_after_door_not_released() -> None:
+    fg_stand()
+    # ── U34: шаги после двери (layout_after.py) тоже пишут за «итог» — снятой правкой копии они не названы ──
+    def case_steps() -> list:
+        card = ".claude/agents/new-card.md"
+
+        def step(_, archive: Path) -> None:
+            place = STAND_PROJECT / card
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_text("карточка новой версии\n", encoding="utf-8")
+            with (archive / "journal.tsv").open("a", encoding="utf-8") as journal:
+                journal.write(f"положен-новый\t-\t{st.git_blob(place.read_bytes())}\t{card}\nготово\t-\t-\t{card}\n")
+        troubles, deploy, edit, _, _, said = released_then(step)
+        if (STAND_PROJECT / card).exists() or deploy.read_bytes() != edit:
+            troubles.append("условие: откат не убрал карточку или не вернул правку")
+        if card in said or "не возвращены" in said:
+            troubles.append(f"карточка выпуска названа правкой копии: {said[-300:]!r}")
+        return troubles
+    st.run_case("U34 запись шага после двери откат не выдаёт за невозвращённую правку копии", case_steps)
+
+
+def case_split_guard_edit_returned() -> None:
+    fg_stand()
+    # ── U35: правку разрезанного сторожа заменила сама укладка, откат кладёт прежний раскладчик ──
+    def case_returned() -> list:
+        kept = []
+
+        def edit() -> None:
+            with (STAND_PROJECT / GUARD).open("a", encoding="utf-8") as text:
+                text.write(st.OWN_EDIT)
+            kept.append((STAND_PROJECT / GUARD).read_bytes())
+        result, said, _, _, _ = update_with_held_deploy(lambda _: True, judged=(), edit=edit, old_layouter=True)
+        troubles = st.rolled_back(result)
+        if (STAND_PROJECT / GUARD).read_bytes() != kept[0]:
+            troubles.append("правка сторожа не вернулась на диск")
+        if f"Правки копии возвращены из архива: {GUARD}" not in said:
+            troubles.append(f"о правке сторожа не сказано: {said[-300:]!r}")
+        return troubles
+    st.run_case("U35 откат прежним раскладчиком: заменённая правка сторожа на месте и названа", case_returned)
+
+
+def case_file_edited_after_release() -> None:
+    fg_stand()
+    # ── U36: копия правила файл выпуска уже после постановки, до неё правки не было ──
+    def case_edited() -> list:
+        st.start_case(st.b_deploy_and_new)
+        result, told = st.run_update(st.adapter([]), after=Counter())
+        troubles, said = st.installed(result, told), []
+        st.owner_edits_deploy()
+        # Сторожа выпуск не трогал: в журнале постановки его нет, замену называет сама укладка отката.
+        with (STAND_PROJECT / GUARD).open("a", encoding="utf-8") as text:
+            text.write(st.OWN_EDIT)
+        rolled = обновление.откатить_последнюю(разложить=st.adapter([]), перезапустить=lambda: True, сказать=said.append)
+        for rel in ("scripts/deploy.sh", GUARD):
+            shelved = Path(str(rolled.get("архив отката"))) / "files" / rel
+            if not shelved.is_file() or st.OWN_EDIT not in shelved.read_text(encoding="utf-8"):
+                troubles.append(f"правки нет в архиве отката: {shelved}")
+            if str(shelved) not in " | ".join(said):
+                troubles.append(f"место правки {rel} не названо: {' | '.join(said)[-300:]!r}")
+        return troubles
+    st.run_case("U36 файл выпуска правлен после постановки: откат называет, где правка", case_edited)
 
 
 def case_fg_u15() -> None:
@@ -644,6 +1000,21 @@ CASES = [
     case_fg_u4,
     case_fg_u10,
     case_fg_u20,
+    case_held_edit_released,
+    case_held_edit_rolled_back,
+    case_held_edit_not_judged,
+    case_held_edit_copy_failed,
+    case_held_edit_door_timeout,
+    case_held_guard_kept,
+    case_held_guard_beside_released,
+    case_held_guard_door_refuses,
+    case_released_word_rollback_old_layouter,
+    case_released_copy_damaged,
+    case_released_file_changed_later,
+    case_split_guard_edit_named,
+    case_steps_after_door_not_released,
+    case_split_guard_edit_returned,
+    case_file_edited_after_release,
 ]
 
 

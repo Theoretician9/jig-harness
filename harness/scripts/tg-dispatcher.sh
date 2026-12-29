@@ -142,6 +142,8 @@ source "$HARNESS_SCRIPTS/lib/dispatcher_buttons.sh"
 source "$HARNESS_SCRIPTS/lib/dispatcher_group.sh"
 # shellcheck disable=SC1091
 source "$HARNESS_SCRIPTS/lib/dispatcher_commands.sh"
+# shellcheck disable=SC1091
+source "$HARNESS_SCRIPTS/lib/dispatcher_account_key.sh"
 trap - EXIT
 
 # Путь к pause.py — от САМОГО скрипта: PROJECT_DIR задаётся ниже по файлу, а
@@ -657,8 +659,14 @@ fi
 # ядра вхолостую (замер 14.12 — 2,54 ядра). Поэтому они — раз в DISPATCH_SIDE_EVERY_S.
 SIDE_EVERY_S="${DISPATCH_SIDE_EVERY_S:-30}"
 SIDE_LAST=$((-SIDE_EVERY_S))
+KEY_SWEEP_EVERY_S="${ACCOUNT_KEY_SWEEP_EVERY_S:-600}"
+KEY_SWEEP_LAST=$((-KEY_SWEEP_EVERY_S))
 while true; do
     mark_alive
+    if [ $((SECONDS - KEY_SWEEP_LAST)) -ge "$KEY_SWEEP_EVERY_S" ]; then
+        KEY_SWEEP_LAST=$SECONDS
+        ( exec 3<&- 9>&-; account_key_sweep ) &   # замок уборки может быть занят идущим «Да»
+    fi
     # Выключенный харнес не доставляет комментарии панели, не расшифровывает голос и
     # не шлёт запросы согласия: приёмник только слушает.
     if ! harness_off_now; then
@@ -710,7 +718,8 @@ while true; do
         UPDATE_ID=$(printf '%s' "$U" | jq -r '.update_id')
         OFFSET=$((UPDATE_ID + 1))
         if ! may_process_update "$UPDATE_ID"; then
-            printf '%s\n' "$U" > "$LOG_DIR/tg-skipped-$UPDATE_ID.json"
+            printf '%s' "$U" | account_key_py scrub > "$LOG_DIR/tg-skipped-$UPDATE_ID.json" \
+                || [[ $U == *sk-ant-o* ]] || printf '%s\n' "$U" > "$LOG_DIR/tg-skipped-$UPDATE_ID.json"
             say "update $UPDATE_ID ронял диспетчер ${POISON_MAX:-2} раза — пропущен, сырое: $LOG_DIR/tg-skipped-$UPDATE_ID.json"
             ack "$TG_CHAT_ID" "Одно твоё сообщение ломало приём — пропустил его, остальные доходят. Разберусь, что в нём сломалось."
             persist_offset
@@ -734,15 +743,18 @@ while true; do
         WORDS=$(слова_владельца "$MSG")
         MSG_ID=$(printf '%s' "$MSG" | jq -r '.message_id // empty')
         [ -z "$CHAT" ] && { persist_offset; continue; }
+        account_key_scrub
 
         # ── чужой чат: игнор с логом; «добавь меня» — вежливый отказ ────────
         if [ "$CHAT" != "$TG_CHAT_ID" ]; then
+            if account_key_private "$CHAT"; then persist_offset; continue; fi
             # ${TEXT:0:60}, не printf %.60s и не cut -c: те режут БАЙТЫ и рвут
             # кириллицу посреди символа; срез bash при LC_ALL=C.UTF-8 — символы.
             say "чужое входящее: chat=$CHAT, текст=${TEXT:0:60} — игнорирую"
             if printf '%s' "$TEXT" | grep -qiE 'добавь.{0,10}меня|add me'; then
                 ack "$CHAT" "Это личный рабочий канал владельца. Доступ отсюда не выдаётся: список допущенных меняется только конфигом на сервере."
             fi
+            if account_key_foreign; then ack "$CHAT" "$ACCOUNT_KEY_REFUSED"; fi
             persist_offset
             continue
         fi
@@ -753,8 +765,12 @@ while true; do
         # chat.id и есть человек: судья там не зовётся — лишний python на каждое
         # слово владельца.
         if [ "${TG_CHAT_ID:0:1}" = "-" ]; then
+            if [ -n "$KEY_MSG" ] && account_key_refuse "$CHAT"; then persist_offset; continue; fi
             OTKAZ=$(printf '%s' "$MSG" | python3 "$HERE/lib/consent_buttons.py" sender "$TG_CHAT_ID" "${TG_OWNER_ID:-}" "${TG_GROUP_SPEAKERS:-}" "$LOG_DIR" 2>>"$DISPATCH_LOG") \
                 || OTKAZ='{"answer":"Сбой проверки отправителя — сообщение не принято, пришли ещё раз","log":"судья отправителя упал","tell":true}'
+            # Похожий на ключ файл постороннего не качаем; файлы владельца и собеседника судит загрузчик.
+            if [ "$OTKAZ" != "{}" ] && [ -z "$KEY_MSG" ] && ! printf '%s' "$OTKAZ" | jq -e '.speaker' >/dev/null 2>&1 \
+               && account_key_foreign; then ack "$CHAT" "$ACCOUNT_KEY_GROUP"; fi
             if [ "$OTKAZ" != "{}" ] && printf '%s' "$OTKAZ" | jq -e '.unverified' >/dev/null 2>&1; then
                 neproverennoe_v_ochered "$CHAT" "$(printf '%s' "$OTKAZ" | jq -r '.from_id')"
                 persist_offset
@@ -787,6 +803,8 @@ while true; do
         HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/tg-dispatcher.sh delivery.received ok \
             "update_id=$UPDATE_ID" "message_id=$MSG_ID" "ts=$TS" \
             "tg_date=$(printf '%s' "$MSG" | jq -r '.date // empty')" "когда=$TS"
+        # Ключ аккаунта подключает сам диспетчер: смене и карте достаются только слова рядом с ним.
+        if [ -n "$KEY_MSG" ] && ! account_key_channel_is_group && account_key_take "$CHAT"; then persist_offset; continue; fi
         otdelit_sekret "$TS"
         # Владельцу — один раз за окно, а не на каждое сообщение: лежащий судья
         # иначе отвечал бы ему вторым сообщением на каждое слово.
@@ -859,8 +877,16 @@ while true; do
             # сам файл скачивается сразу — иначе агент видит JSON и не знает,
             # что владелец прислал.
             printf '%s' "$MSG" > "$INBOX/$TS.txt"
-            skachat_vlozhenie "$INBOX/$TS.txt"
-            if [ "$DL_RC" = 0 ]; then
+            skachat_vlozhenie "$INBOX/$TS.txt" "$(account_key_channel_is_group || echo true)"
+            if [ "$DL_RC" = 4 ]; then
+                if account_key_settle "$CHAT" "$MSG_ID" "$DL"; then
+                    ne_rabota_dlya_smeny "$TS" "ключ аккаунта"
+                    persist_offset
+                    continue
+                fi
+                printf '%s\n' "$WORDS" > "$INBOX/$TS.txt"
+                KICK="Владелец написал: ${WORDS:0:600} — полная версия в $INBOX/$TS.txt, прочитай и перенеси в $INBOX/обработано/. Приложенный ключ аккаунта подключает бот."
+            elif [ "$DL_RC" = 0 ]; then
                 say "вложение скачано: $DL"
                 KICK="Владелец прислал вложение ($KIND)${WORDS:+ с подписью: ${WORDS:0:600}}, файл скачан: $DL — посмотри его; сопроводительный JSON в $INBOX/$TS.txt, перенеси в $INBOX/обработано/."
             else

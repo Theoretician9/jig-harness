@@ -900,7 +900,7 @@ def case_kinds_release_share(tmp: Path) -> None:
     print("(к9) RUNNER_KINDS=ворота: при метке выпуска задание очереди несёт HARNESS_GATES_JOBS из конфига")
     s = RunnerStand(tmp / "к9", kinds="ворота")
     with s.conf.open("a", encoding="utf-8") as fh:
-        fh.write('RUNNER_QUEUE_GATES_JOBS_IN_RELEASE="3"\n')
+        fh.write('RUNNER_QUEUE_GATES_JOBS_IN_RELEASE="3"\nRUNNER_TURN_WAIT_MIN="0"\n')
     branch, tip = branch_with(s, "k9a", {"scripts/node_lib.py": GREEN_CHANGE.format("к9а")})
     code, _, _ = s.queue(branch, "--json")
     plain = (s.received() or [{}])[-1].get("среда") or {}

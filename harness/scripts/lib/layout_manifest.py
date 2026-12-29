@@ -20,6 +20,9 @@ import math
 import os
 import re
 import stat
+import subprocess
+import sys
+import tempfile
 
 MANIFEST_NAME = ".layout-manifest"
 VERSION_LINE = "# layout-manifest 2"
@@ -194,6 +197,25 @@ def laid_paths(root) -> set | None:
     except OSError:
         return None
     return None if isinstance(manifest, ManifestBroken) else set(manifest.body) | set(manifest.kept)
+
+
+CARDS_FOLDER = ".claude/agents"
+
+
+def built_cards(root) -> dict:
+    """Путь → blob карточек помощников, какими их собирает этот проект. Раскладчик карточки не кладёт,
+    их собирает self-prompt.py после раскладки, и строк в описи у них нет. Не собрались — пусто."""
+    builder = os.path.join(root, "scripts", "self-prompt.py")
+    with tempfile.TemporaryDirectory(prefix="harness-cards-") as folder:
+        try:
+            done = subprocess.run([sys.executable, builder, "--карточки", "--в", folder],
+                                  capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        if done.returncode not in (0, 3):   # 3 — эталона личности нет, карточки собраны из дерева
+            return {}
+        return {f"{CARDS_FOLDER}/{name}": project_blob(folder, os.path.realpath(folder), name)
+                for name in sorted(os.listdir(folder))}
 
 
 def _by_bytes(item: tuple) -> bytes:

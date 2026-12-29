@@ -91,7 +91,7 @@ def finish() -> str:
     commit, previous, new = layout
     laid = set(git(project, "show", "--name-only", "--no-renames", "--format=", "-z", commit).split("\0")) - {""}
     done = update.commit_layout(project, manifest, archive, f"Откат укладки {new} → {previous}",
-                                rollback=True, only=laid & returned)
+                                rollback=True, only=(laid & returned).__contains__)
     if not done.ok:
         raise Refused(f"коммит отката не лёг: {done.failure}")
     # Судит git, не done.edited: снятого откатом и созданного заново пути в описи нет.

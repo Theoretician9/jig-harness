@@ -709,6 +709,40 @@ out=$(run_hook)
 verdict "$(grep -qF "ждёт: pr.memory — слово-из-памяти" <<< "$out" && echo 1 || echo 0)" \
     "большая карта: хук берёт неизменную карточку из памяти" "хук сказал: ${out:-ничего}"
 
+# ── письма копий без ответа: строка есть, но хода не держит ────────────────
+letters_stand() {  # $1 — тело заглушки счётчика писем
+    new_stand "$KEY"
+    printf '%s\n' "$1" > "$T/repo/scripts/evolution-net.py"
+    git -C "$T/repo" add -- scripts/evolution-net.py
+    git -C "$T/repo" commit -q -m 'счётчик писем' -- scripts/evolution-net.py
+}
+letters_stand 'import sys; print("⚠ письма копий без ответа: 2") if sys.argv[1:] == ["--без-ответа"] else None'
+out=$(run_hook)
+verdict "$(grep -qF "письма копий без ответа: 2" <<< "$out" && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "письма без ответа: названы, ход закончен (код 0)" "код $(cat "$T/rc"), сказал: ${out:-ничего}"
+letters_stand 'raise SystemExit(1)'
+out=$(run_hook)
+verdict "$([ -z "$out" ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "счётчик писем упал — хук молчит, ход закончен" "код $(cat "$T/rc"), сказал: $out"
+# Счёт писем — секунды; вставший в очередь за остальными шагами, он убивал хук сроком settings.json
+# раньше метки конца хода. Судится одновременность, а не секунды: очередь работы ждёт начала счёта.
+letters_stand 'import pathlib; (pathlib.Path(__file__).parents[2] / "began").touch(); print("⚠ письма копий без ответа: 3")'
+printf 'version: 1\n' > "$T/repo/dev-map.yaml"
+cat > "$T/repo/scripts/work-queue.py" <<'PY'
+import pathlib, time
+stand = pathlib.Path(__file__).parents[2]
+border = time.time() + 15
+while not (stand / "began").exists() and time.time() < border:
+    time.sleep(0.05)
+if (stand / "began").exists():
+    (stand / "met").touch()
+PY
+git -C "$T/repo" add -A
+git -C "$T/repo" commit -q -m 'карта и очередь'
+out=$(run_hook)
+verdict "$([ -e "$T/met" ] && grep -qF "письма копий без ответа: 3" <<< "$out" && echo 1 || echo 0)" \
+    "письма считаются одновременно с остальными шагами хука" "в стенде: $(ls "$T" | tr '\n' ' '); сказал: ${out:-ничего}"
+
 echo
 echo "всего путей: $total, неудач: $bad"
 [ "$bad" = 0 ]

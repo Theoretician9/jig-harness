@@ -12,6 +12,15 @@
 # путь к чужому fullchain.pem уронил бы nginx на старте. Сборщик отказывает,
 # если /etc/letsencrypt/live/@PANEL_HOST@ нет, и печатает команду certbot.
 
+# Секрет коннектора стоит в самом пути (/mcp/<секрет>). Запрос, отвергнутый до
+# выбора location (обрыв посреди заголовков, нет Host, http на порт 443), пишется
+# журналом уровня server, поэтому условие стоит в каждом server, а не только у
+# /mcp/. Referer судится тоже: браузер кладёт туда адрес страницы.
+map "$request $http_referer" $harness_panel_log {
+    default 1;
+    "~*/mcp" 0;
+}
+
 # Ответ по умолчанию для НЕИЗВЕСТНЫХ имён — обрыв, а не чужая страница.
 # Улика 13.09.2026: `curl -sk -H 'Host: bogus.example' https://127.0.0.1/`
 # отдавал 200 и страницу панели. Явного default_server для 443 не было ни у
@@ -21,6 +30,7 @@ server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
     server_name _;
+    access_log /var/log/nginx/access.log combined if=$harness_panel_log;
     ssl_certificate     /etc/letsencrypt/live/@PANEL_HOST@/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/@PANEL_HOST@/privkey.pem;
     return 444;
@@ -32,6 +42,7 @@ server {
     listen 443 ssl;
     listen [::]:443 ssl;
     server_name @PANEL_HOST@;
+    access_log /var/log/nginx/access.log combined if=$harness_panel_log;
     ssl_certificate     /etc/letsencrypt/live/@PANEL_HOST@/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/@PANEL_HOST@/privkey.pem;
 
@@ -71,6 +82,15 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 60s;
+
+        # Журнал ошибок условия не знает, а путь с секретом nginx пишет и туда —
+        # когда панель не отвечает.
+        # Блок вложен ради наследования: заголовки и пределы у него от location /,
+        # не наследуется только proxy_pass.
+        location /mcp/ {
+            error_log /dev/null emerg;
+            proxy_pass http://127.0.0.1:@PANEL_PORT@;
+        }
     }
 }
 
@@ -81,6 +101,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name @PANEL_HOST@;
+    access_log /var/log/nginx/access.log combined if=$harness_panel_log;
     location /.well-known/acme-challenge/ { root /var/www/html; }
     location / { return 301 https://$host$request_uri; }
 }

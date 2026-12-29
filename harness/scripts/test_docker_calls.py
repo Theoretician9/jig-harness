@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import pwd
 import signal
 import subprocess
 import sys
@@ -155,6 +156,110 @@ def road_cases(cases, stand):
     cases.check("дорога: прямая — docker занимает её процесс, предел времени снимает его самого", True, same)
 
 
+def road_copy(stand, name, machine_root):
+    """Копия дороги, для которой паспорт машины лежит в стенде: настоящий /etc/harness проба не меняет."""
+    path = stand / name
+    path.write_text(ROAD.read_text(encoding="utf-8").replace("root=/etc/harness\n", f"root={machine_root}\n"), encoding="utf-8")
+    return path
+
+
+def call_road(road, *args, **env):
+    done = subprocess.run(["/bin/sh", str(road), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=20)
+    return done.returncode, done.stdout, done.stderr
+
+
+def key_cases(cases, stand):
+    stubs, machine, home = str(stand / "bin"), stand / "machine", stand / "passport"
+    machine.mkdir()
+    home.mkdir()
+    road, conf = road_copy(stand, "road.sh", machine), home / "harness.conf"
+    on_stand = {"PATH": stubs, "HARNESS_DOOR_STAND_HOME": str(home), "HARNESS_PROBE_RUN": "x"}
+    cases.check("ключ: файла нет — direct, окружение его не назовёт", (7, "<ps>"),
+                call_road(road, "ps", **on_stand, HARNESS_DOCKER_ROAD="door", DOCKER_ROAD="door")[:2])
+    for text, want, name in (
+            ('A=1\n', "direct", "ключа нет"), ('HARNESS_DOCKER_ROAD=""\n', "direct", "ключ пуст"),
+            ('#HARNESS_DOCKER_ROAD=door\n', "direct", "ключ в комментарии"),
+            ('HARNESS_DOCKER_ROAD="direct"\nHARNESS_DOCKER_ROAD="door"  # да\n', "door", "последнее присвоение старше"),
+            ("  export HARNESS_DOCKER_ROAD='door'\n", "door", "export и одинарные кавычки")):
+        conf.write_text(text, encoding="utf-8")
+        cases.check(f"ключ: {name} — {want}", (0, want + "\n"), call_road(road, "--which", **on_stand)[:2])
+    for value, sign in (("door", "не действием двери"), ("dor", "нужно direct или door")):
+        conf.write_text(f"HARNESS_DOCKER_ROAD={value}\n", encoding="utf-8")
+        code, out, err = call_road(road, "ps", **on_stand)
+        cases.check(f"ключ: {value} — отказ словами, docker не позван", (3, "", True), (code, out, sign in err))
+    conf.chmod(0)
+    if not os.access(conf, os.R_OK):
+        cases.check("ключ: файл не читается — отказ", 3, call_road(road, "ps", **on_stand)[0])
+    (machine / "harness.conf").write_text("HARNESS_DOCKER_ROAD=door\n", encoding="utf-8")
+    cases.check("машина на двери: проба с меткой идёт к своей заглушке", (7, "<ps>"),
+                call_road(road, "ps", PATH=stubs, HARNESS_PROBE_RUN="x")[:2])
+    cases.check("машина на двери: заглушка в PATH без метки — тоже", (7, "<ps>"), call_road(road, "ps", PATH=stubs)[:2])
+    cases.check("машина на двери: без заглушки — отказ", 3, call_road(road, "ps", PATH="/nonexistent")[0])
+
+
+def root_cases(cases, stand):
+    """Правило корня записано и в дороге, и в config.sh: ответы обязаны совпадать."""
+    config = (HERE / "lib" / "config.sh").read_text(encoding="utf-8")
+    owner_home = pwd.getpwuid(os.getuid()).pw_dir
+    for name, machine in (("паспорт машины есть", stand / "machine"), ("паспорта машины нет", stand / "absent")):
+        road = road_copy(stand, "root.sh", machine)
+        door = stand / "config.sh"
+        door.write_text(config.replace("/etc/harness", str(machine)), encoding="utf-8")
+        for stand_home in ("", str(stand / "passport")):
+            asked = subprocess.run(["bash", "-c", 'source "$1"; konf_dveri_puti "$2"; echo "$HARNESS_CONF"', "-",
+                                    str(door), str(road)], capture_output=True, text=True, timeout=20,
+                                   env={"PATH": os.environ["PATH"], "HOME": owner_home, "HARNESS_DOOR_STAND_HOME": stand_home})
+            cases.check(f"корень: {name}, стенд «{'да' if stand_home else 'нет'}» — как у konf_dveri_puti",
+                        asked.stdout, call_road(road, "--conf", HOME="/nonexistent", HARNESS_DOOR_STAND_HOME=stand_home)[1])
+
+
+def limit_cases(cases, stand):
+    """Дверь идёт от чужого пользователя: сигнал ей запрещён, и вызвавший обязан получить TimeoutExpired."""
+    modules = {name: load_module(name) for name in ("docker-sweep", "boot_check", "persistent-tmp-sweep")}
+    import docker_road
+    import process_state
+    stub = stand / "hang" / "docker"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nexec /bin/sleep 6\n", encoding="utf-8")
+    stub.chmod(0o755)
+    modules["boot_check"].STEP_SEC = modules["persistent-tmp-sweep"].DOCKER_LIMIT_S = process_state.CALL_TIMEOUT_S = 0.3
+    docker_road.DOOR_GRACE_S = 0.5
+    kill, path = os.kill, os.environ["PATH"]
+
+    def forbidden(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    def error_of(call):
+        try:
+            return call()
+        except (subprocess.SubprocessError, OSError, process_state.SourceError) as error:
+            return type(error).__name__
+
+    calls = (("docker-sweep", lambda: modules["docker-sweep"].docker(0.3, "ps"), "TimeoutExpired"),
+             ("boot_check", lambda: modules["boot_check"].check_docker({}, None), ("red", "docker ps вернул 124")),
+             ("persistent-tmp-sweep", modules["persistent-tmp-sweep"].container_binds, None),
+             ("process_state", lambda: process_state._docker_inspect(["x"]), "SourceError"))
+    os.environ["PATH"] = f"{stub.parent}:{path}"
+    try:
+        for how, sender in (("прямая", kill), ("чужой процесс", forbidden)):
+            os.kill = sender
+            for name, call, want in calls:
+                started = time.monotonic()
+                got = error_of(call)
+                cases.check(f"предел: {how} — {name} узнаёт о нём вовремя", (want, True), (got, time.monotonic() - started < 4))
+    finally:
+        os.kill, os.environ["PATH"] = kill, path
+
+
+def load_module(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), HERE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def main():
     cases, gate = Cases(), load_gate()
     judge_cases(gate, cases)
@@ -162,6 +267,9 @@ def main():
         tree_cases(gate, cases, Path(folder))
         copy_cases(gate, cases, Path(folder))
         road_cases(cases, Path(folder))
+        key_cases(cases, Path(folder))
+        root_cases(cases, Path(folder))
+        limit_cases(cases, Path(folder))
     print(f"дорога к docker: случаев {cases.paths}, неудач {cases.failures}")
     return 0 if cases.ok else 1
 

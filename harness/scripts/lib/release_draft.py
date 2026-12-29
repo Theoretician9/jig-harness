@@ -22,6 +22,7 @@ RAW_LETTER = re.compile(r"\S+ от \S+: \S+")
 # Работа закончена: ждёт проверки владельцем, проверена им или доказана машиной (приёмка).
 FINISHED = frozenset({"test", "done", "принято"})
 NOTHING_TO_DO = "Ничего делать не нужно."
+NO_CHANGE = "Внутренние правки, для вас ничего не изменилось. Делать ничего не нужно."
 NO_NEWS = "Внутренняя работа: законченных новинок в этом выпуске нет."
 INNER_WORK = "внутренняя работа над самой системой"
 ALERT_ORIGIN = "alert-task.py"
@@ -118,7 +119,7 @@ def has_news(text: str | None) -> bool:
     """В верхней записи есть что-то, кроме «новинок нет»: запись смены говорит о своём и без карточек."""
     entries = release_notes.записи(text or "")
     points = {point for items in entries[0][1].values() for point in items} if entries else set()
-    return bool(points - {NO_NEWS, NOTHING_TO_DO})
+    return bool(points - {NO_NEWS, NO_CHANGE, NOTHING_TO_DO})
 
 
 def tasks_by_id(*maps: str) -> dict:
@@ -226,7 +227,7 @@ def entry(date: str, version: str, fixed: list[str], added: list[str], service: 
         summary = f"Этот выпуск — {INNER_WORK}."
         added = [f"{INNER_WORK.capitalize()}."]
     else:
-        summary, added = NOTHING_TO_DO, [NO_NEWS]
+        summary, added = NO_CHANGE, [NO_NEWS]
     parts = [f"## {date} — Выпуск {version}", ""]
     for name, items in (("Исправлено", fixed), ("Добавлено", added)):
         if items:
@@ -254,14 +255,18 @@ def written_entry(date: str, version: str, answer: dict) -> str:
     return "\n".join(parts)
 
 
+def quoted_from(text: str, source: str) -> str | None:
+    """Цитата материала в «»: дословный кусок из 3+ слов. Название в кавычках цитатой не считается."""
+    haystack = source.casefold()
+    return next((q for q in re.findall(r"«([^»]*)»", text)
+                 if len(q.split()) >= 3 and q.strip().casefold() in haystack), None)
+
+
 def written_refusal(entry: str, version: str, traces, source: str = "") -> str:
     """Первая причина, по которой запись модели не годится; пусто — годится. traces — регулярка
     следов установки или None; source — исходный материал вопроса модели."""
     card = re.search(r"\bhr\.[\w.-]+", entry)
-    # название в «» — не цитата: отказ только на дословный кусок материала из 3+ слов
-    haystack = source.casefold()
-    quote = next((q for q in re.findall(r"«([^»]*)»", entry)
-                  if len(q.split()) >= 3 and q.strip().casefold() in haystack), None)
+    quote = quoted_from(entry, source)
     if card:
         return f"id карточки «{card.group(0)}»"
     if quote is not None:

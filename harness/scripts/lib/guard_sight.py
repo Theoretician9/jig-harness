@@ -15,6 +15,7 @@ def необратимое_в(cmd: str, место: str | None = "", расск�
                 or ДВЕРЬ_ПО_ИМЕНИ.search(видимое) or _зов_двери(cmd)
                 or защищённая_цель(cmd, _закрыто) or удаление_вне_места(cmd, место, рассказ)
                 or volume_wipe_refusal(cmd, True, место) or history_rewrite_refusal(cmd, True, место)[0] or подъём_продукта_мимо_двери(cmd)
+                or live_project_refusal(cmd, место) or protected_refusal(cmd, место)
                 or дверь_данных_по_имени(cmd, rm_protected_targets, видимое, _закрыто)
                 or дверь_данных_по_имени(cmd, find_delete_targets, видимое, _закрыто))
 
@@ -101,11 +102,25 @@ def _окружение_на_вид(cmd: str) -> bool:
 # Каждый кусок до разделителя судится сам: ключ -v чужой команды к down не относится.
 _ТОМА_НА_ВИД = re.compile(r"\bvolume\s.*\b(?:rm|remove|prune)\b|\b(?:down|rm|remove|prune)\b.*\s-(?:-volumes\b|\w*v)")
 _ПОДЪЁМ_НА_ВИД = re.compile(r"\bcompose\b.*\s(?:up|pull)\b")
+_LIVE_AT_SIGHT = re.compile(r"(?<![\w-])(?:down|rm|remove|kill|unlink|shred|truncate|delete\s+from)(?![\w-])|-delete\b", re.IGNORECASE)
+
+
+_CHANGE_AT_SIGHT = re.compile(r"(?<![\w-])(?:stop|start|restart|exec|pause|update|rename|cp|run|commit|export|attach)(?![\w-])")
+
+
+def _live_project_at_sight(cmd: str) -> bool:
+    """Стирающее слово рядом с docker, у PROTECTED_PROJECTS — и любое меняющее, а боевой проект назван командой или местом запуска. Рассказ в heredoc не судится."""
+    text = "\n".join([heredoc_вырезан(cmd), *тела_для_оболочки(cmd)])
+    names = _live_names() if _LIVE_AT_SIGHT.search(text) else _protected_projects() if _CHANGE_AT_SIGHT.search(text) else set()
+    if "docker" not in text or not names:
+        return False
+    places = f"{text}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}".lower()
+    return any(re.search(rf"(?:(?<![a-z0-9])|(?<=\s-p)){re.escape(name)}(?![a-z0-9])", places) for name in names)
 
 
 def _docker_at_sight(cmd: str) -> bool:
     куски = [к for к in re.split(r"[\n;|&]", cmd) if "docker" in к]
-    return any(_ТОМА_НА_ВИД.search(к) for к in куски) or (
+    return any(_ТОМА_НА_ВИД.search(к) for к in куски) or _live_project_at_sight(cmd) or (
         any(_ПОДЪЁМ_НА_ВИД.search(к) for к in куски) and bool(имена_продукта() or путь_продукта()))
 
 

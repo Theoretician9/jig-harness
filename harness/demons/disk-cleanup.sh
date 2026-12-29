@@ -111,6 +111,7 @@ fi
 # ── конфиги ─────────────────────────────────────────────────────────────────
 # shellcheck disable=SC1091
 source "$HERE/../../scripts/lib/config.sh"
+DOCKER=(/bin/sh "$HERE/../../scripts/lib/docker_road.sh")
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 [ -r "$INSTALL_CONF" ] || { echo "disk-cleanup: нет $INSTALL_CONF — установка не завершена (01-SPEC §0)"; exit 1; }
@@ -268,10 +269,13 @@ trim_container_logs() {
     fi
     if [ -z "$own" ]; then say "1. логи контейнеров: свои не названы (DOCKER_SWEEP_OWN, STACK_IMAGES, PRODUCT_DIR пусты) — журналов не трогаю"; return; fi
     # Отказ docker — не «таких нет»: иначе лежащий docker выглядел бы здоровьем.
-    if ! ids=$(docker ps -aq --no-trunc 2>&1); then say "1. логи контейнеров: НЕ проверены: ${ids:0:200}"; return; fi
+    if ! ids=$("${DOCKER[@]}" ps -aq --no-trunc 2>&1); then say "1. логи контейнеров: НЕ проверены: ${ids:0:200}"; return; fi
     # shellcheck disable=SC2086  # id — слова без пробелов
-    unlimited_all=$(docker inspect --format '{{if eq .HostConfig.LogConfig.Type "json-file"}}{{if not (index .HostConfig.LogConfig.Config "max-size")}}{{.Id}} {{slice .Name 1}} {{index .Config.Labels "com.docker.compose.project"}}{{end}}{{end}}' \
-                $ids 2>/dev/null || true)
+    # Ненулевой код при непустом ответе — контейнер исчез после ps; остальные описаны.
+    if ! unlimited_all=$("${DOCKER[@]}" inspect --format '{{if eq .HostConfig.LogConfig.Type "json-file"}}{{if not (index .HostConfig.LogConfig.Config "max-size")}}{{.Id}} {{slice .Name 1}} {{index .Config.Labels "com.docker.compose.project"}}{{end}}{{end}}' \
+                $ids 2>/dev/null) && [ -n "$ids" ] && [ -z "$unlimited_all" ]; then
+        say "1. логи контейнеров: НЕ проверены, docker inspect отказал"; return
+    fi
     unlimited=$(while read -r id name project; do
                     [ -n "$id" ] || continue
                     if [[ "$name" =~ $own || "$project" =~ $own ]]; then echo "$id $name"; fi
@@ -283,11 +287,13 @@ trim_container_logs() {
     say "1. логи контейнеров: без предела $names — пересоздай их с log-opts max-size, и подрезка не понадобится"
     if [ "$LOG_TRUNCATE_MB" = 0 ]; then say "1. логи контейнеров: подрезка выключена (LOG_TRUNCATE_MB=0)"; return; fi
     if [ "$DRY_RUN" = 1 ]; then say "1. логи контейнеров: подрезал бы те из них, что крупнее ${LOG_TRUNCATE_MB} МБ"; return; fi
-    root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null) || root=""
+    # Место не угадывается: у docker на своём разделе в /var/lib/docker лежит старое либо ничего.
+    root=$("${DOCKER[@]}" info --format '{{.DockerRootDir}}' 2>/dev/null) || root=""
+    if [ -z "$root" ]; then say "1. логи контейнеров: НЕ подрезаны, docker не назвал свой каталог"; return; fi
     ids=$(cut -d' ' -f1 <<< "$unlimited")
     # Сценарий постоянный, меняются только доводы: такую команду можно внести в список разрешённых.
     # shellcheck disable=SC2016,SC2086
-    out=$(docker run --rm --network none --mount "type=bind,source=${root:-/var/lib/docker}/containers,target=/c" alpine:3.20 \
+    out=$("${DOCKER[@]}" run --rm --network none --mount "type=bind,source=$root/containers,target=/c" alpine:3.20 \
         sh -c 'mb=$1; shift; n=0
                for id; do f="/c/$id/$id-json.log"
                    [ -n "$(find "$f" -size "+${mb}M" 2>/dev/null)" ] || continue
@@ -327,11 +333,11 @@ if [ -z "$TAG_MASKS" ]; then
 else
     TAG_RE=":($TAG_MASKS)\$"
     stale_tags=$(
-        docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+        "${DOCKER[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
           | grep -E "$TAG_RE" \
           | sed 's/:[^:]*$//' | sort -u \
           | while read -r repo; do
-                docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+                "${DOCKER[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
                   | grep -E "$TAG_RE" \
                   | while IFS= read -r img; do
                         [ "${img%:*}" = "$repo" ] && printf '%s\n' "$img"
@@ -342,7 +348,7 @@ else
     ) || stale_tags=""
     if [ -n "$stale_tags" ]; then
         count=$(printf '%s\n' "$stale_tags" | wc -l)
-        printf '%s\n' "$stale_tags" | while read -r tag; do run docker rmi "$tag"; done
+        printf '%s\n' "$stale_tags" | while read -r tag; do run "${DOCKER[@]}" rmi "$tag"; done
         say "4. теги отката: удалено $count устаревших, оставлено по $KEEP_ROLLBACK свежих на сервис"
     else
         say "4. теги отката: лишних нет (храним по $KEEP_ROLLBACK на сервис)"
@@ -350,7 +356,7 @@ else
 fi
 DOOR_TAG_MASK=$(maski_uborshchika "scripts/lib/door_stages.sh: prune_release_tags" | cut -f2 | head -1)
 if [ -n "$DOOR_TAG_MASK" ] && [ "${STACK_KEEP_RELEASE_TAGS:-3}" = 0 ]; then
-    n=$(docker images --format '{{.Tag}}' 2>/dev/null | grep -cxE "$DOOR_TAG_MASK" || true)
+    n=$("${DOCKER[@]}" images --format '{{.Tag}}' 2>/dev/null | grep -cxE "$DOOR_TAG_MASK" || true)
     say "4. теги выката :<sha12>: ${n:-0}; снимает их дверь выката, но STACK_KEEP_RELEASE_TAGS=0 — не снимает никто"
 fi
 

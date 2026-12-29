@@ -1094,15 +1094,6 @@ TEXT_NAMES = {"это_голое_согласие", "это_разрешение
 REVERSIBLE = {"это_разрешение_перезапуска", "это_разрешение_чтения"}
 
 
-def consent_kinds() -> tuple:
-    tree = ast.parse((LIB / "owner_word.py").read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ВИДЫ_СОГЛАСИЯ"
-                                                for t in node.targets):
-            return tuple(ast.literal_eval(node.value))
-    return ()
-
-
 def judge_param_index(func: str, param: str) -> int | None:
     """Место довода в сигнатуре судьи: проба сверяет вызовы с ТЕКУЩИМ интерфейсом owner_word."""
     tree = ast.parse((LIB / "owner_word.py").read_text(encoding="utf-8"))
@@ -1147,13 +1138,11 @@ def probe_train_judge() -> None:
 
 def probe_one_judge() -> None:
     print("— один судья (AST, spec §8 m9)")
-    # Обратимые виды необратимой двери не имеют: «спека», «слой-человека» и
-    # «собеседник» судит согласие_кнопкой их потребителя (слой человека —
-    # self-set.py, собеседник — диспетчер канала), а не таблица ниже.
+    # Обратимые виды необратимой двери не имеют: их судит сам потребитель, а не таблица ниже.
     # «Поезд» кнопкой не судится вовсе: «Да» вида «поезд» задним числом в Telegram не
     # сверить, поэтому замок 2 поезда (deploy_guard._согласие_поезда) судит согласие на
     # срок по журналу входящих через train_consent.admit — это проверено отдельно ниже.
-    kinds = set(consent_kinds()) - {"спека", "слой-человека", "собеседник", "поезд"}
+    kinds = set(owner_word.ВИДЫ_СОГЛАСИЯ) - owner_word.ОБРАТИМЫЕ_ВИДЫ - {"поезд"}
     verdict("AST) таблица вид → файл = owner_word.ВИДЫ_СОГЛАСИЯ без обратимых и поезда",
             bool(kinds) and kinds == set(JUDGE_FILES),
             f"ВИДЫ_СОГЛАСИЯ−обратимые−поезд = {sorted(kinds)}, таблица = {sorted(JUDGE_FILES)}")

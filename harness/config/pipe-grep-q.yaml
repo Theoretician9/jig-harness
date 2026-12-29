@@ -71,7 +71,6 @@
   scripts/test_limit_switch_e2e.sh: 12
   scripts/test_live_check_sh.sh: 2
   scripts/test_memory_commit.sh: 33
-  scripts/test_nginx_panel.sh: 16
   scripts/test_nightly_gates_ceiling.sh: 1
   scripts/test_pane_kick_confirm.sh: 1
   scripts/test_panel_expose.sh: 3

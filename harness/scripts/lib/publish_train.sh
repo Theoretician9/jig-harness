@@ -336,6 +336,16 @@ PY
     HARNESS_LOG_DIR="$1" harness_event release-train scripts/publish.sh train.step "$ishod" --json "$pola"
 }
 
+# Второй сервер — по очереди: идущая пачка доводится или уступает, ворота и 6г поезда ждут её. Предел вышел или
+# судья хода не ответил — поезд едет рядом с пачкой: держать выпуск ожидание не вправе.
+train_await_pack() { # $1=каталог журнала → всегда 0
+    local together=0
+    train_stage "ждёт пачку" начало
+    python3 -I "$SCRIPTS_REAL/lib/server_turn.py" await-pack "$1" || together=1
+    train_stage "ждёт пачку" конец 0 вместе "$together"
+    [ "$together" = 0 ] || say "внимание: идущая пачка не кончилась за предел — ворота идут рядом с ней"
+}
+
 train_stage() { # $1=стадия $2=начало|конец [$3=код] [ключ число]… → всегда 0
     [ "${TRAIN:-0}" = 1 ] || return 0
     local stage="$1" phase="$2" code="${3:-0}" ishod=ok now data

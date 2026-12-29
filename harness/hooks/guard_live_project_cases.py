@@ -1,0 +1,184 @@
+"""Случаи test_guard_bash.py: живой проект продукта — контейнеры, файлы, тома и строки базы.
+
+Команды судятся текстом и не исполняются.
+"""
+import contextlib
+import io
+import os
+import pathlib
+import tempfile
+import time
+from unittest import mock
+
+
+def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
+    """(код, примета отказа, команда) по четырём правилам: у каждого плохие случаи и соседние хорошие."""
+    removes, erases, wipes = "сносит контейнеры живого проекта", "стирает файлы живого проекта", "стирает строки базы живого проекта"
+    psql = "docker exec proda-db-1 psql -U app"
+    return [
+        # 1. Снос контейнеров.
+        *((2, removes, command) for command in (
+            "docker compose -p proda down", "docker compose -p proda rm -f web", "docker compose --project-name=proda kill",
+            "docker-compose -p proda down --remove-orphans", "COMPOSE_PROJECT_NAME=proda docker compose down",
+            "export COMPOSE_PROJECT_NAME=proda; docker compose down", f"cd {product} && docker compose down",
+            f"docker compose -f {product}/compose.yaml down", 'bash -c "docker compose -p proda down"',
+            "echo $(docker compose -p proda down)", "docker rm -f proda-db-1", "docker rm proda_db_1", "docker kill proda-db-1",
+            "docker container rm -f x proda-db-1", "docker --context prod rm -f proda-db-1", "sudo docker kill -s KILL proda-db-1",
+            "for c in x proda-db-1; do docker rm -f $c; done", "docker rm -f proda-celery-worker-1",
+            # Имена из файла compose продукта: проект, контейнер.
+            "docker rm -f pay_main_pg", "docker compose -p paylive down", "docker rm -f paylive-db-1",
+            "docker compose -pproda down",
+            # Снос по списку.
+            "docker rm -f $(docker compose -p proda ps -q)", "docker compose -p proda ps -q | xargs docker rm -f",
+            "docker rm -f `docker ps -aq`", "docker ps -q | xargs -r docker kill", 'docker rm -f "$(docker ps --all --quiet)"',
+            # Сигнал, который завершает процесс, и перечитывание рядом со сносом.
+            "docker kill --signal=TERM proda-db-1", "docker kill -s HUP proda-web-1; docker kill proda-db-1",
+            "docker kill -s HUP -s KILL proda-db-1", "docker compose -p proda kill -s KILL web")),
+        (2, "Гашение контейнеров по выборке", "docker kill -s HUP -s KILL $(docker ps -q --filter name=proda)"),
+        *((0, "", command) for command in (
+            "docker compose -p proda-stand down", "docker compose -p other kill",
+            f"docker compose -p proda-stand -f {product}/compose.yaml down",
+            "docker compose down", "docker compose -p proda stop", "docker compose -p proda start", "docker compose -p proda logs db",
+            "docker compose -p proda ps", "docker compose -p proda down --help", "docker rm -f proda-stand-db-1", "docker kill other-db-1",
+            "docker rm -f proda-pg", "docker stop proda-db-1", "docker start proda-db-1", "docker logs proda-db-1",
+            "echo 'docker compose -p proda down'", "git commit -m 'docker rm -f proda-db-1 — нельзя' --dry-run",
+            "docker kill -s HUP proda-web-1", "docker kill --signal=SIGHUP proda-web-1", "docker kill --signal usr1 proda-web-1",
+            "docker kill -sUSR2 proda-web-1", "docker container kill -s 1 proda-web-1", "docker compose -p proda kill -s HUP web",
+            "docker kill -s HUP $(docker compose -p proda ps -q web)", "docker kill -s HUP $(docker ps -q --filter name=proda-web)",
+            "docker stop $(docker compose -p proda ps -q)", "docker rm -f $(docker compose -p proda-stand ps -q)",
+            "docker rm -f $(docker ps -aq --filter name=other)", "docker ps -aq --filter status=exited | xargs docker rm",
+            "docker ps -a | grep other | xargs docker rm -f", "grep -rn 'docker rm -f $(docker ps -aq)' docs", "docker ps -aq; docker rm -f other-db-1",
+            "cat > x.md <<'E'\ndocker compose -p proda down\nE")),
+        # 2. Файлы внутри контейнера.
+        *((2, erases, command) for command in (
+            "docker exec proda-db-1 rm -rf /var/lib/postgresql/x", "docker exec -u root -it proda-db-1 rm -f /app/x",
+            "docker exec proda-db-1 sh -c 'cd /var/lib && rm -rf postgresql'", "docker exec proda-db-1 sh -c 'rm -rf /tmp/../var'",
+            "docker exec proda-db-1 find /var/lib -name '*.sql' -delete", "docker exec proda-db-1 truncate -s 0 /app/x",
+            "docker exec proda-db-1 sh -c 'rm -rf /app' --help", "docker exec proda-db-1 find / -name x -delete",
+            "docker exec proda-db-1 sh -c 'ls /app | xargs rm'", "docker exec -i proda-db-1 sh <<'E'\nrm -rf /app\nE",
+            "echo 'rm -rf /app' | docker exec -i proda-db-1 bash", "docker compose -p proda exec -T db rm -rf /app",
+            "docker container exec proda-db-1 timeout 5 rm -rf /app", 'bash -c "docker exec proda-db-1 rm -rf /app"',
+            "docker exec proda-db-1 su - postgres -c 'rm -rf /var/lib/postgresql/x'", "docker exec -w/app proda-db-1 rm -rf dist")),
+        *((0, "", command) for command in (
+            "docker exec proda-db-1 rm -f /tmp/x.sql", "docker exec proda-db-1 sh -c 'cd /tmp && rm -f x.sql'",
+            "docker exec proda-db-1 truncate -s 0 /tmp/x", "docker exec proda-db-1 find /tmp -name x -exec rm {} \\;",
+            "docker exec proda-db-1 ls /app", "docker exec proda-stand-db-1 rm -rf /app", "docker exec other-db-1 rm -rf /app",
+            "docker exec proda-db-1 grep rm /app/x")),
+        # 3. Тома проекта, смонтированные в посторонний контейнер.
+        *((2, erases, command) for command in (
+            "docker run --rm -v proda_pgdata:/d alpine rm -rf /d", "docker run --rm -v proda_pgdata:/d alpine sh -c 'rm -rf /d/*'",
+            "docker run --rm --mount type=volume,source=proda_pgdata,target=/d alpine find /d -delete",
+            "docker run --rm -w /d --volume=proda_pgdata:/d alpine sh -c 'rm -rf *'", "docker run --rm -v proda_pgdata:/d alpine rm -rf '/*'",
+            "docker run --rm --volumes-from proda-db-1 alpine rm -rf /var/lib/postgresql/x",
+            "docker run --rm --entrypoint rm -v proda_pgdata:/d alpine -rf /d",
+            "docker run --rm -v pay_files:/d alpine rm -rf /d", "docker run --rm -v old_files:/d alpine rm -rf /d",
+            f"docker run --rm -v {product}/data/pg:/d alpine rm -rf /d", f"cd {product} && docker run --rm -v ./data:/d alpine find /d -delete",
+            f'cd {product} && docker run --rm -v "$PWD/data:/d" alpine rm -rf /d')),
+        *((0, "", command) for command in (
+            "docker run --rm -v proda_pgdata:/d:ro alpine rm -rf /d", "docker run --rm -v proda_pgdata:/d alpine ls /d",
+            "docker run --rm -v proda_pgdata:/d alpine rm -rf /work", "docker run --rm -v proda-stand_pgdata:/d alpine rm -rf /d",
+            "docker run --rm -v other_pgdata:/d alpine rm -rf /d",
+            f"docker run --rm -v {product}:/app node sh -c 'rm -rf /app/dist'", f"docker run --rm -v {product}/data:/d:ro alpine rm -rf /d",
+            f"docker run --rm -v {product}-stand/data:/d alpine rm -rf /d")),
+        # 4. Строки базы.
+        *((2, wipes, command) for command in (
+            f"{psql} -c 'TRUNCATE users'", f"{psql} -c 'truncate table only users'", f"{psql} -c 'DELETE FROM users'",
+            f"{psql} -c 'DELETE FROM a WHERE id=1; DELETE FROM b'", f"{psql} -c 'DELETE FROM a' -c 'SELECT 1 WHERE true'",
+            f"{psql} -c 'DELETE FROM users -- where'", "docker exec proda-db-1 mysql -e'DELETE FROM users'",
+            "docker exec proda-db-1 sh -c 'psql -c \"TRUNCATE users\"'", "echo 'TRUNCATE users' | docker exec -i proda-db-1 psql",
+            "docker exec -i proda-db-1 psql <<'E'\nDELETE FROM users;\nE", "docker exec -i proda-db-1 psql <<< 'TRUNCATE users'",
+            f"SQL='TRUNCATE users'; {psql} -c \"$SQL\"", "docker compose -p proda exec -T db psql -c 'TRUNCATE users'",
+            f'bash -c "{psql} -c \\"DELETE FROM users\\""',
+            "docker exec proda-db-1 su postgres -c \"psql -c 'TRUNCATE users'\"", "docker exec proda-db-1 gosu postgres psql -c 'TRUNCATE users'",
+            "docker exec proda-db-1 runuser -u postgres -- psql -c 'TRUNCATE users'", f"{psql} -c 'TRUNCATE/**/users'",
+            f"{psql} -c \"SELECT '--'; TRUNCATE users\"", f"{psql} --command='TRUNCATE users'",
+            # Кавычка внутри строки E'…' и доллары: конец строки по одиночным кавычкам не найти.
+            f"{psql} -c \"SELECT E'\\''; TRUNCATE users; SELECT 'a'\"", f"{psql} -c \"SELECT \\$\\$it's\\$\\$; TRUNCATE users; SELECT 'a'\"",
+            f"{psql} -c \"DO \\$\\$ BEGIN EXECUTE 'TRUNCATE users'; END \\$\\$\"")),
+        *((0, "", command) for command in (
+            f"{psql} -c 'DELETE FROM users WHERE id = 1'", f"{psql} -c 'DELETE FROM users\nWHERE id = 1'",
+            f"{psql} -c \"SELECT date_trunc('day', now())\"",
+            "docker exec proda-stand-db-1 psql -c 'TRUNCATE users'", "docker exec other-db-1 psql -c 'DELETE FROM users'",
+            f"{psql} -c 'SELECT 1' && grep 'TRUNCATE users' x.sql", "docker exec proda-db-1 grep -r 'DELETE FROM users' /app",
+            f"{psql} -c '-- TRUNCATE users\nSELECT 1'", f"{psql} -c '/* DELETE FROM users */ SELECT 1'",
+            f"{psql} -c \"SELECT q FROM log WHERE q ILIKE '%truncate table%'\"")),
+    ]
+
+
+def check(run, guard) -> tuple[int, int]:
+    """Живой проект продукта (И-1): снос контейнеров, стирание файлов в контейнере и томе, строк базы — отказ.
+
+    Команды docker только подаются сторожу. Отказ обязан нести примету своего правила: код 2 от чужого не в счёт.
+    `run` и `guard` — запуск и модуль сторожа из test_guard_bash.py: там же подменяется копия под мутацию."""
+    bad = total = 0
+
+    def report(ok: bool, name: str) -> None:
+        nonlocal bad, total
+        total, bad = total + 1, bad + (not ok)
+        print(f"  {'ок ' if ok else 'ПЛОХО'} живой проект: {name}")
+
+    def judged(command: str, env: dict) -> tuple[int, str]:
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            return run(command, env=env), said.getvalue()
+
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory(prefix="proba-live-") as raw_yard:
+        yard = pathlib.Path(os.path.realpath(raw_yard))
+        product = yard / "www" / "proda"
+        product.mkdir(parents=True)
+        compose_file = product / "compose.yaml"
+        compose_file.write_text(
+            "name: paylive\nservices: {db: {container_name: pay_main_pg}, web: {container_name: '${WEB}'}, celery-worker: {}}\n"
+            "volumes: {files: {name: pay_files}, old_files: {external: true}, cache: {}}\n", encoding="utf-8")
+        (yard / "install.conf").write_text(f'LOG_DIR="{yard}"\nAUTONOMY="full"\n', encoding="utf-8")
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "DOCKER_"))}
+        env |= {"HARNESS_INSTALL_CONF": str(yard / "install.conf"), "HARNESS_GUARD_NOLOG": "1", "HOME": str(yard)}
+
+        def with_conf(name: str, text: str) -> dict:
+            (yard / name).write_text(text, encoding="utf-8")
+            return env | {"HARNESS_CONF": str(yard / name)}
+
+        declared = with_conf("both.conf", f'PRODUCT_DIR="proda"\nPRODUCT_PATH="{product}"\n')
+        by_path = with_conf("path.conf", f'PRODUCT_PATH="{product}"\n')
+        nobody = with_conf("none.conf", "# продукта нет\n")
+        listed = cases(product)
+        try:
+            os.chdir(yard)
+            for want, sign, command in listed:
+                got, said = judged(command, declared)
+                report(got == want and sign in said, f"ждали={want} получили={got}  {command[:110]!r}")
+                if want:
+                    report(judged(command, nobody)[0] == 0, f"продукт не объявлен — молчит: {command[:90]!r}")
+            for command in ("docker compose -p proda down", "docker kill proda-db-1"):
+                report(judged(command, by_path)[0] == 2, f"назван только PRODUCT_PATH: {command}")
+            os.chdir(product)
+            report(judged("docker compose down", declared)[0] == 2, "docker compose down из каталога продукта")
+            os.chdir(yard)
+            # Кнопка на снос томов остаётся дверью: новое правило не закрывает то, что владелец открыл.
+            with mock.patch.object(guard.слово_вл, "судить_кнопкой", lambda *_, **__: (True, "проба")):
+                for command in ("docker compose -p proda down -v", "docker rm -fv proda-db-1"):
+                    got, said = judged(f"HARNESS_DATA_DELETE_WHY='слово' {command}", declared)
+                    report(got == 0, f"«Да» на снос томов проходит: {command} {said[:80]!r}")
+            # Чужой вид файла compose не роняет сторожа: имена из harness.conf судятся, прочее docker свободно.
+            for name, text in (("битый", "services: [a: {"), ("не тот вид", "services: 5\n"), ("список", "- a\n"),
+                               ("служба числом", "services: {2024: {}, on: {}}\n"),
+                               ("глубокая вложенность", "a: " + "[" * 3000), ("огромный", "services: {a: {}}\n" + "# x\n" * 100_000)):
+                compose_file.write_text(text, encoding="utf-8")
+                started = time.monotonic()
+                got = [judged(command, declared)[0] for command in ("docker rm -f proda-db-1", "docker rm -f proda-celery-worker-1")]
+                report(got == [2, 0], f"файл compose {name}: отказ и пропуск, вышло {got}")
+                report(time.monotonic() - started < 2, f"файл compose {name}: суд двух команд быстрее двух секунд")
+            compose_file.write_text("name: ${P:-shop}\n", encoding="utf-8")
+            report(judged("docker compose -p p-shop down", declared)[0] == 0, "имя проекта с подстановкой не раскрывается")
+            # Сторож упал или не успел: те же команды судятся предразбором и по словам.
+            with mock.patch.dict(os.environ, declared, clear=True):
+                report(guard.необратимое_в("docker compose -p proda down"), "предразбор упавшего сторожа видит снос")
+                for want, command in ((True, "docker kill proda-db-1"), (True, "docker exec proda-db-1 psql -c 'DELETE FROM users'"),
+                                      (False, "docker compose -p proda ps"), (False, "docker kill other-db-1"),
+                                      (False, "docker rm -f myproda2-db-1"),
+                                      (True, "docker compose -pproda down")):
+                    report(guard._docker_at_sight(command) == want, f"по словам, ждали {want}: {command}")
+        finally:
+            os.chdir(here)
+    return bad, total

@@ -48,6 +48,8 @@ SHOW_PAUSE_S = 2
 VIEW_FILE = "process-dispatcher-view.json"
 # Проход --замер идёт раз в минуту; витрину он пересобирает, когда прежней больше 9 минут.
 VIEW_EVERY_S = 540
+# Недельное окно — свёртка десятков мегабайт, а за десять минут сдвигается на одну тысячную.
+WEEK_EVERY_S = 3600
 # «сейчас» панели — последние 10 минут: одна минута слишком шумна, а свёртка берёт те же журналы.
 VIEW_WINDOWS = (("сейчас", 1 / 6), ("24ч", 24), ("7д", 168))
 DEFAULT_MAX_MB = 32
@@ -104,6 +106,10 @@ def replace_atomically(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def to_iso(moment: float) -> str:
+    return dt.datetime.fromtimestamp(moment).astimezone().isoformat(timespec="seconds")
+
+
 def cost() -> dict:
     used = resource.getrusage(resource.RUSAGE_SELF)
     return {"cpu_мс": round((used.ru_utime + used.ru_stime) * 1000), "мс": round((time.monotonic() - STARTED) * 1000)}
@@ -130,7 +136,7 @@ def collect(args) -> int:
     state_path.parent.mkdir(parents=True, exist_ok=True)
     replace_atomically(state_path, json.dumps(state, ensure_ascii=False))
     if view_due(logs / VIEW_FILE):
-        write_view(args)
+        write_view(args, WEEK_EVERY_S)
     if data is None:
         print("process-dispatcher: нет прошлого прохода для сравнения — состояние записано, строки нет")
     else:
@@ -156,7 +162,8 @@ def hottest_unparsed(args, snap: dict, prev, rules: dict):
 def watch_unparsed(args, snap: dict, prev, rules: dict) -> None:
     """Доля «не разобрано» за час выше порога → карточка тревоги; ниже порога → тревога закрывается."""
     now = time.time()
-    summary = process_load.summarize(process_load.read_lines(args.logs), now, UNPARSED_WINDOW_H)
+    summary = process_load.summarize(
+        process_load.read_since(args.logs, "process-load", now - UNPARSED_WINDOW_H * 3600), now, UNPARSED_WINDOW_H)
     if summary["hours"] < UNPARSED_MIN_COVER_H:
         return
     limit = float(setting("PROCESS_UNPARSED_ALERT_PCT", "15"))
@@ -321,11 +328,16 @@ def state_cell(found) -> str:
     return f"{word} ({found['why']})" if found["value"] in ("failed", "skipped", "unknown") else word
 
 
+def read_window(args, sources: dict, library: dict, now: float, hours: float) -> tuple:
+    """(свёртка выборок, запуски и токены) окна; sources — process_load.model_sources не уже окна."""
+    agg = process_load.aggregate(process_load.read_since(args.logs, "process-load", now - hours * 3600), now, hours)
+    return agg, process_load.window_shares(args.logs, sources, args.proc, agg, library, now, hours)
+
+
 def show_window(args, label: str) -> int:
     hours, now = HOURS[label], time.time()
-    agg = process_load.aggregate(process_load.read_lines(args.logs), now, hours)
     library = read_library(args)
-    shares = process_load.window_shares(args.logs, args.transcripts, args.proc, agg, library, now, hours)
+    agg, shares = read_window(args, process_load.model_sources(args.logs, args.transcripts, now, hours), library, now, hours)
     tokens = shares["tokens"]
     idents = set(agg["ids"]) | set(shares["runs"]) | set(tokens["ids"])
     states = live_states(args, library, idents, now)
@@ -427,11 +439,10 @@ def unmarked_shares(agg: dict) -> dict:
             for unit, seconds in agg["rest"].items()}
 
 
-def view_window(args, hours: float, now: float, library: dict, accuracy: dict):
-    agg = process_load.aggregate(process_load.read_lines(args.logs), now, hours)
-    shares = process_load.window_shares(args.logs, args.transcripts, args.proc, agg, library, now, hours)
+def view_window(args, sources: dict, hours: float, now: float, library: dict, accuracy: dict):
+    agg, shares = read_window(args, sources, library, now, hours)
     idents = set(agg["ids"]) | set(shares["runs"]) | set(shares["tokens"]["ids"])
-    window = {"покрытие_ч": number(agg["samples"] and agg["hours"], 1),
+    window = {"снято": to_iso(now), "покрытие_ч": number(agg["samples"] and agg["hours"], 1),
               "строки": [view_row(ident, agg, shares, accuracy) for ident in sorted(idents)],
               "память_пик_мб": number(agg["samples"] and agg["rss_peak"], 0),
               "неразмечено": unmarked_shares(agg),
@@ -439,33 +450,45 @@ def view_window(args, hours: float, now: float, library: dict, accuracy: dict):
     return window, agg, shares
 
 
-def build_view(args) -> dict:
+def fresh_week(args, now: float, max_age_s: float):
+    """Недельное окно прежней витрины, если оно моложе max_age_s, иначе None."""
+    week = (load_json(Path(args.logs) / VIEW_FILE, {}).get("окна") or {}).get("7д") or {}
+    taken = process_load.parse_ts(week.get("снято"))
+    return week if taken is not None and 0 <= now - taken < max_age_s else None
+
+
+def build_view(args, week_every_s: float) -> dict:
     now = time.time()
     library = read_library(args)
     accuracy = {r["id"]: (r.get("доля_нагрузки") or {}).get("приписка", {}).get("способ")
                 for r in library.get("процессы", [])}
-    windows = {name: view_window(args, hours, now, library, accuracy) for name, hours in VIEW_WINDOWS}
-    _, agg, shares = windows["24ч"]
+    week = fresh_week(args, now, week_every_s)
+    due = {name: hours for name, hours in VIEW_WINDOWS if not (name == "7д" and week)}
+    sources = process_load.model_sources(args.logs, args.transcripts, now, max(due.values()))
+    windows = {name: view_window(args, sources, hours, now, library, accuracy) for name, hours in due.items()}
+    shares = windows["24ч"][2]
     gap = process_load.reconcile(shares["events"], shares["daily"])["расхождение"] if shares["daily"] else None
     key, exempt = switch_state()
-    facts = process_state.state_facts(library.get("процессы", []), process_library.load().get("процессы") or {},
-                                      process_load.read_lines(args.logs, "process-runs"), now, args.proc)
-    return {"снято": dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds"),
+    last_run, log_start = process_state.whole_journal_runs(args.logs, args.proc)
+    facts = process_state.slow_facts(library.get("процессы", []), process_library.load().get("процессы") or {},
+                                     last_run, log_start, now)
+    return {"снято": to_iso(now),
             "выключатель": {"ключ": key, "исключений": exempt},
-            "окна": {name: found[0] for name, found in windows.items()},
+            "окна": {name: windows[name][0] if name in windows else week for name, _ in VIEW_WINDOWS},
             "сверка": {"расхождение_токенов": gap, "без_метки_проц": number(process_load.unlabelled_pct(shares["tokens"]), 1)},
             "неразмечено": windows["24ч"][0]["неразмечено"],
             "state_facts": facts}
 
 
-def write_view(args) -> None:
-    """Временный файл + os.replace: панель читает целый файл или прежний, не половину."""
+def write_view(args, week_every_s: float = 0) -> None:
+    """Временный файл + os.replace: панель читает целый файл или прежний, не половину.
+    week_every_s — сколько живёт недельное окно прежней витрины; 0 — собрать заново."""
     path = Path(args.logs) / VIEW_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=VIEW_FILE + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(build_view(args), handle, ensure_ascii=False)
+            json.dump(build_view(args, week_every_s), handle, ensure_ascii=False)
         os.chmod(tmp, events.MODE_JOURNAL)
         try:
             os.chown(tmp, -1, events.events_gid())
@@ -500,8 +523,8 @@ def to_library(args) -> int:
     library = read_library(args)
     measured = process_library.read_measure(path)        # под замком; замер записи без новых данных остаётся
     now = time.time()
-    agg = process_load.aggregate(process_load.read_lines(args.logs), now, HOURS["7д"])
-    shares = process_load.window_shares(args.logs, args.transcripts, args.proc, agg, library, now, HOURS["7д"])
+    sources = process_load.model_sources(args.logs, args.transcripts, now, HOURS["7д"])
+    agg, shares = read_window(args, sources, library, now, HOURS["7д"])
     today, changed = dt.date.today().isoformat(), 0
     for record in library["процессы"]:
         share = record.get("доля_нагрузки")

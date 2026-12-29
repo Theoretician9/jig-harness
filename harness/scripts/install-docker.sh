@@ -167,7 +167,12 @@ else
     fi
 fi
 
-if in_docker_group; then
+# Копия, перешедшая на дверь, группу агента сняла: повторная установка её не возвращает.
+ROAD=$(/bin/sh "${INSTALL_DOCKER_LIB_DIR:-$(dirname "$(readlink -f "$0")")/lib}/docker_road.sh" --which) \
+    || fail "дорога к docker не известна (причина выше) — группу docker не меняю"
+if [ "$ROAD" = door ]; then
+    echo "  HARNESS_DOCKER_ROAD=door: $AGENT_USER в группу docker не вношу"
+elif in_docker_group; then
     echo "  $AGENT_USER уже в группе docker"
 else
     echo "  + usermod -aG docker $AGENT_USER"
@@ -179,6 +184,7 @@ echo "  + systemctl enable --now docker"
 systemctl enable --now docker || fail "systemctl enable --now docker не прошёл"
 systemctl is-enabled --quiet docker && systemctl is-active --quiet docker \
     || fail "служба docker не enabled+active: systemctl status docker --no-pager"
+if [ "$ROAD" = door ]; then echo "  OK: docker поднят, агент ходит к нему через дверь"; exit 0; fi
 
 sudo -u "$AGENT_USER" docker compose version >/dev/null 2>&1 \
     || fail "docker compose version от имени $AGENT_USER не отвечает"

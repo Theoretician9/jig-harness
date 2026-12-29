@@ -777,6 +777,79 @@ def _old_tail():
            "хвост начинается позже checked, у id нет события в хвосте → unknown", ())
 
 
+def _journal_steps(live: Path) -> list:
+    """[(что стало с журналом, действие)] — всё, после чего запомненное место может солгать."""
+    now, archive = time.time(), Path(f"{live}.1")
+
+    def text(*groups) -> str:
+        return "".join(json.dumps(e, ensure_ascii=False) + "\n" for group in groups for e in group)
+
+    def add(content: str) -> None:
+        with open(live, "a", encoding="utf-8") as handle:
+            handle.write(content)
+
+    def replace(content: str) -> None:
+        draft = live.with_suffix(".draft")
+        draft.write_text(content, encoding="utf-8")
+        draft.replace(live)
+    half = text(end("job-half", now - 40, 3, pid=7003))
+    # Время — в начале записи, конец у всех одинаков: так кончается и отказ 429 в транскрипте.
+    f, g = (text([{**end(ident, now - 50, 0, pid=7007)[1], "конец": "x" * 1500}]) for ident in ("job-f", "job-g"))
+    same = text([{**end("job-same", now - 55, 0, pid=7008)[1], "конец": "x" * 9000}])
+    same_size = text(end("job-b", now - 60, 0, pid=7002)), text(end("job-c", now - 60, 0, pid=7002))
+    return [("журнала ещё нет", lambda: None),
+            ("первые строки", lambda: add(text(end("job-a", now - 90, 0, pid=7001), end("job-torn", now - 80, 0, pid=7009)[:1]))),
+            ("дописан конец открытого старта", lambda: add(text(end("job-torn", now - 70, 1, pid=7009)[1:]))),
+            ("последняя строка недописана", lambda: add(half[:-30])),
+            ("строка дописана", lambda: add(half[-30:])),
+            ("последняя строка без перевода", lambda: add(text(end("job-tail", now - 30, 4, pid=7004))[:-1])),
+            ("ротация: журнал ушёл в архив", lambda: (add("\n"), live.rename(archive), add(same_size[0]))),
+            ("после ротации пока никто не пишет", live.unlink),
+            ("журнал заведён заново", lambda: add(same_size[0])),
+            ("переписан на месте тем же размером", lambda: live.write_text(same_size[1], encoding="utf-8")),
+            ("записи с длинным одинаковым концом", lambda: live.write_text(same + f, encoding="utf-8")),
+            ("переписана последняя запись, конец её прежний", lambda: live.write_text(same + g, encoding="utf-8")),
+            ("та же запись первой", lambda: live.write_text(f + same, encoding="utf-8")),
+            ("переписано только начало", lambda: live.write_text(g + same, encoding="utf-8")),
+            ("усечён и вырос заново", lambda: live.write_text(text(end("job-d", now - 20, 5, pid=7005)) * 3, encoding="utf-8")),
+            ("подменён другим файлом", lambda: replace(text(end("job-e", now - 10, 6, pid=7006)) * 9)),
+            ("память испорчена", lambda: (live.parent / ps().RUNS_MEMORY).write_text("{", encoding="utf-8"))]
+
+
+@case("4/3. свод прогонов с места остановки равен чтению журнала целиком")
+def _runs_from_mark():
+    s = Stand("p4-mark")
+    live = s.logs / "process-runs.jsonl"
+    for name, step in _journal_steps(live):
+        step()
+        whole = [line for path in (Path(f"{live}.1"), live) if path.exists() for line in path.read_text(encoding="utf-8").splitlines()]
+        want = ps().last_runs(whole), ps()._first_ts(whole)
+        got = ps().whole_journal_runs(s.logs)
+        report(got == want, name, [f"ждали {want}", f"вышло {got}"])
+    position = json.loads((s.logs / ps().RUNS_MEMORY).read_text(encoding="utf-8"))["mark"]["position"]
+    report(position == live.stat().st_size, "прочитанное запомнено: следующий проход читает только прибавку", [str(position)])
+
+
+@case("4/4. окно журнала с конца: архив, большой файл, строка не по порядку")
+def _window_from_end():
+    s, now, load = Stand("p4-since"), time.time(), ps().process_load
+    rows = [run_event("process.end", f"job-{n}", now - (4000 - n) * 60, pid=n, rc=0, с=1, заполнитель="x" * 900) for n in range(4000)]
+    rows[-3], rows[-900] = rows[-900], rows[-3]
+    lines = [json.dumps(row, ensure_ascii=False) for row in rows]
+    live = s.logs / "process-runs.jsonl"
+    for split in (0, 3990):
+        Path(f"{live}.1").write_text("".join(f"{x}\n" for x in lines[:split]), encoding="utf-8")
+        live.write_text("".join(f"{x}\n" for x in lines[split:]), encoding="utf-8")
+        for hours in (1 / 6, 24, 1000):
+            fits = [x for x, row in zip(lines, rows) if load.parse_ts(row["ts"]) >= now - hours * 3600]
+            found = load.read_since(s.logs, "process-runs", now - hours * 3600)
+            # Строка-перебежчик далеко от своего времени находится, только если окно до неё дошло.
+            lost = [x for x in fits if x not in set(found)]
+            strayed = lines[-900]
+            report(set(lost) <= {strayed} and (hours < 100 or not lost), f"архив {split} строк, окно {hours:.1f} ч: ничего не потеряно", [f"потеряно {len(lost)}"])
+            report(hours > 100 or len(found) < len(lines), "короткое окно не читает журнал целиком", [f"строк {len(found)}"])
+
+
 # ───────────────────────── п.5 on_demand и хозяева ─────────────────────────
 @case("5. on_demand и хозяева: группы последней выборки")
 def _on_demand():
@@ -1002,6 +1075,31 @@ def _dispatcher_view():
 
 
 # ───────────────────────── п.11 цена счётом ─────────────────────────
+@case("4/5. недельное окно витрины: раз в час, по прямой просьбе — сразу")
+def _week_window():
+    d = Dispatcher("p4-week")
+    path = d.logs / "process-dispatcher-view.json"
+
+    def passed(mode: str, week_age_s: float | None = None) -> str:
+        """Момент недельного окна после прохода; week_age_s — состарить прежнее окно и саму витрину."""
+        if week_age_s is not None:
+            view = d.view()
+            view["окна"]["7д"]["снято"] = iso(time.time() - week_age_s)
+            path.write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
+            os.utime(path, (time.time() - 600,) * 2)
+        rc, out = d.run(mode)
+        report(rc == 0 and set(d.view().get("окна") or {}) == {"сейчас", "24ч", "7д"}, f"{mode}: три окна на месте", [out[-200:]])
+        return ((d.view().get("окна") or {}).get("7д") or {}).get("снято")
+    passed("--замер")
+    young, taken = iso(time.time() - 1800), passed("--замер", 1800)
+    report(abs(datetime.fromisoformat(taken).timestamp() - datetime.fromisoformat(young).timestamp()) <= 5,
+           "окну полчаса → осталось прежним", [taken])
+    for mode, age in (("--замер", 3700), ("--витрина", 60)):
+        before = time.time() - 2
+        taken = passed(mode, age)
+        report(datetime.fromisoformat(taken).timestamp() >= before, f"{mode}, окну {age} с → собрано заново", [taken])
+
+
 @case("11. цена — счётом вызовов docker и systemd-analyze")
 def _cost():
     d = Dispatcher("pc")

@@ -108,7 +108,11 @@
   - harness/hooks/guard_bash.py
   - harness/scripts/lib/guard_consent.py
   - harness/scripts/lib/guard_data.py
+  - harness/scripts/lib/guard_docker.py
   - harness/scripts/lib/guard_ledger.py
+  - harness/scripts/lib/guard_live_project.py
+  - harness/scripts/lib/guard_protected.py
+  - harness/scripts/lib/guard_protected_paths.py
   - harness/scripts/lib/guard_release.py
   - harness/scripts/lib/guard_runs.py
   - harness/scripts/lib/guard_secrets.py
@@ -122,6 +126,7 @@
   - harness/scripts/lib/updater_after_layout.py
   - harness/scripts/lib/updater_copy_edits.py
   - harness/scripts/lib/updater_gates.py
+  - harness/scripts/lib/updater_held.py
   - harness/scripts/lib/updater_install.py
   - harness/scripts/lib/updater_layout.py
   - harness/scripts/lib/updater_layout_commit.py

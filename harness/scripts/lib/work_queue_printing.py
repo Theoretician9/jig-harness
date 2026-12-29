@@ -2,6 +2,23 @@
 # Исполняется в пространстве имён work-queue.py (exec), а не импортом: имена частей и точки
 # входа общие, и подмена функции прибора в пробе видна каждой части.
 
+def ready_ids(data: dict) -> list[str]:
+    """id готовых задач в порядке порядок(), без потолка."""
+    settings = настройки()
+    places = порядок(data, направление=активное_направление(), настройки=settings,
+                     внимание=внимание_владельца(суток=settings["внимание_суток"]),
+                     тревоги=тревоги_сторожей(data), без_потолка=True)
+    return [place["id"] for place in работа_из_порядка(places)]
+
+
+def broken_dependencies(data: dict) -> tuple[list[str], int]:
+    """(«id → предшественник» зависимостей от карточек, которых в карте нет; всего зависимостей)."""
+    cards = [card for line in data.get("lines") or [] for card in line.get("tasks") or []]
+    known = {card.get("id") for card in cards}
+    links = [(card.get("id"), before) for card in cards for before in dict.fromkeys(зависимости_задачи(card))]
+    return [f"{ident} → {before}" for ident, before in links if before not in known], len(links)
+
+
 def напечатать_готовые(data: dict, ждут: bool = False, битые: bool = False) -> None:
     """`--готовые`: «готовых: N» и id по строке в порядке порядок(), без потолка.
 
@@ -9,17 +26,12 @@ def напечатать_готовые(data: dict, ждут: bool = False, би
     список полный, а не первые десять, как у `--порядок`. `ждут` и `битые`
     добавляют объяснения после id — их строки с пробелами, id без пробелов.
     """
-    наст = настройки()
-    напр = активное_направление()
-    места = порядок(data, направление=напр, настройки=наст,
-                    внимание=внимание_владельца(суток=наст["внимание_суток"]),
-                    тревоги=тревоги_сторожей(data), без_потолка=True)
-    ид_готовых = [м["id"] for м in работа_из_порядка(места)]
+    ид_готовых = ready_ids(data)
     print(f"готовых: {len(ид_готовых)}")
     for ид in ид_готовых:
         print(ид)
-    карточки = [t for line in data.get("lines") or [] for t in line.get("tasks") or []]
     if ждут:
+        напр = активное_направление()
         ждущие = невыполненные(data)
         циклы_членов = циклы_ожидания(ждущие)
         в_линии = [t for line in data.get("lines") or []
@@ -37,15 +49,11 @@ def напечатать_готовые(data: dict, ждут: bool = False, би
         for цикл in циклы.values():
             print("цикл зависимостей: " + " → ".join(цикл))
     if битые:
-        есть = {t.get("id") for t in карточки}
-        всего = 0
-        for задача in карточки:
-            for пред in dict.fromkeys(зависимости_задачи(задача)):
-                всего += 1
-                if пред not in есть:
-                    print(f"битая зависимость: {задача.get('id')} → {пред}")
+        broken, total = broken_dependencies(data)
+        for link in broken:
+            print(f"битая зависимость: {link}")
         # Ноль пишем словами: молчание нельзя отличить от «прибор не смотрел».
-        print(f"зависимостей в карте: {всего}")
+        print(f"зависимостей в карте: {total}")
 
 
 def напечатать_пачки(data: dict) -> None:

@@ -151,6 +151,34 @@ def _settings_words(archive) -> str:
     return f" Настройки хуков: {_named(notes.read_text(encoding='utf-8').splitlines())}."
 
 
+# Обновлятор и разрезанный сторож команд ложатся целиком, и с правкой копии: в ней бывает защита живой базы.
+REPLACED_LINE = "опись: правка копии в "
+REPLACED_NOTES = "replaced-edits.txt"
+
+
+def _keep_replaced_lines(stdout: str, archive) -> None:
+    lines = [line.removeprefix("опись: ") for line in stdout.splitlines() if line.startswith(REPLACED_LINE)]
+    if lines and archive is not None:
+        (Path(archive) / REPLACED_NOTES).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _replaced_paths(archive) -> set:
+    """Пути правок, которые укладка заменила сама: строка вести кончается местом прежнего файла в архиве."""
+    notes, files = Path(archive) / REPLACED_NOTES, f"{Path(archive) / 'files'}/"
+    lines = notes.read_text(encoding="utf-8").splitlines() if notes.is_file() else []
+    return {line.rpartition(files)[2] for line in lines if files in line}
+
+
+def _replaced_words(archive) -> str:
+    """Первая правка целиком, сторож раньше обновлятора; прочие — путями под потолок: длинную весть канал отвергает."""
+    notes = Path(archive) / REPLACED_NOTES
+    if not notes.is_file():
+        return ""
+    first, *rest = sorted(notes.read_text(encoding="utf-8").splitlines(), key=lambda line: "стороже команд" not in line)
+    others = sorted(_replaced_paths(archive) - {first.rpartition(f"{Path(archive) / 'files'}/")[2]})
+    return f" Внимание: {first}." + (f" Так же заменены: {_named(others)}." if rest else "")
+
+
 # Бюджет §3.5: ожидание замка раскладки (300 с) и сама раскладка. Постоянная модуля,
 # а не литерал: проба подменяет предел, а не спит его целиком.
 LAYOUT_TIMEOUT_SEC = 900
@@ -348,6 +376,7 @@ def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
         return LayoutFailed(done.returncode, _layout_tail(done.stdout, done.stderr))
     _напечатать_строки_описи(done.stdout)
     _keep_settings_lines(done.stdout, archive)
+    _keep_replaced_lines(done.stdout, archive)
     if rollback_of is None:
         _save_seed_view(done.stdout)
     return True

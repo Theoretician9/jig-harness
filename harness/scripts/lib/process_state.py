@@ -4,7 +4,8 @@
   gather()       — быстрые (systemd, журнал запусков, последняя выборка, cgroup, расписание);
                    зовёт панель при открытии страницы и CLI;
   state_facts()  — медленные (docker, плановый пропуск, последний запуск по полному журналу);
-                   зовёт диспетчер при сборке витрины, панель читает их из витрины.
+                   зовёт CLI; диспетчер собирает те же slow_facts() из памяти журнала
+                   (whole_journal_runs), панель читает их из витрины.
 Каждый внешний вызов — с таймаутом: висящий docker не должен остановить замер.
 Двери проб — окружение, читается при каждом вызове: PROCESS_STATE_SYSTEMCTL, PROCESS_STATE_DOCKER,
 PROCESS_STATE_ANALYZE, PROCESS_STATE_CGROUP, PROCESS_STATE_DEMON.
@@ -20,7 +21,9 @@ from pathlib import Path
 
 import yaml
 
+import append_reader
 import config
+import docker_road
 import harness_modes
 import process_library
 import process_load
@@ -193,11 +196,9 @@ def _tail(path: Path, size: int) -> tuple:
     return (lines[1:], True) if total > size else (lines, False)
 
 
-def last_runs(lines: list, proc: str = "/proc") -> dict:
-    """{id: {at, rc, outcome, seconds}}: последний process.end каждого id; открытый start новее него —
-    «running» (pid жив по снимку proc) или «torn» (оборван)."""
-    alive = process_load.process_alive(proc)
-    last, open_runs = {}, {}
+def fold_runs(last: dict, open_runs: dict, lines) -> None:
+    """Вносит строки журнала прогонов в свод: last — {id: итог последнего process.end}, open_runs —
+    {(id, pid): ts открытого process.start} в порядке первого старта."""
     for row in process_load.jsonl_rows(line for line in lines if '"process.start"' in line or '"process.end"' in line):
         data = row.get("data") or {}
         if not data.get("id") or _epoch(row.get("ts")) is None:
@@ -209,12 +210,62 @@ def last_runs(lines: list, proc: str = "/proc") -> dict:
             open_runs.pop(key, None)
             last[data["id"]] = {"at": row["ts"], "rc": data.get("rc"), "outcome": row.get("outcome"),
                                 "seconds": data.get("с")}
+
+
+def with_open_runs(last: dict, open_runs: dict, proc: str = "/proc") -> dict:
+    """Свод с открытыми стартами новее конца: «running» (pid жив по снимку proc) или «torn» (оборван)."""
+    alive, last = process_load.process_alive(proc), dict(last)
     for (ident, pid), started in open_runs.items():
         if ident in last and _epoch(last[ident]["at"]) > _epoch(started):
             continue
         last[ident] = {"at": started, "rc": None, "seconds": None,
                        "outcome": "running" if alive(pid, _epoch(started)) else "torn"}
     return last
+
+
+def last_runs(lines: list, proc: str = "/proc") -> dict:
+    """{id: {at, rc, outcome, seconds}}: последний process.end каждого id, открытый start новее него — его исход."""
+    last, open_runs = {}, {}
+    fold_runs(last, open_runs, lines)
+    return with_open_runs(last, open_runs, proc)
+
+
+# Память свода прогонов: журнал с архивом — 65 МБ, а за десять минут в нём прибавляется 60 КБ.
+RUNS_MEMORY = "process-runs-memory.json"
+
+
+def _runs_memory(path: Path) -> dict:
+    """Свод прошлого прохода; памяти нет или она испорчена — пустой."""
+    try:
+        memory = json.loads(path.read_text(encoding="utf-8"))
+        return {**memory, "open": {(ident, pid): ts for ident, pid, ts in memory["open"]}}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"mark": None}
+
+
+def whole_journal_runs(logs, proc: str = "/proc") -> tuple:
+    """(last_runs, время первой строки) по архиву .1 и живому журналу прогонов — читается только прибавка.
+    Память пишет один проход диспетчера под своим замком."""
+    live, memory_path = Path(logs) / "process-runs.jsonl", Path(logs) / RUNS_MEMORY
+    memory = _runs_memory(memory_path)
+    try:
+        fresh = append_reader.appended(live, memory["mark"])
+    except FileNotFoundError:
+        fresh = append_reader.Appended([], b"", None, True)
+    lines = [line.decode("utf-8", "replace") for line in fresh.lines]
+    if fresh.restarted:                              # первый проход или ротация: начало журнала — в архиве
+        lines = process_load.read_text(f"{live}.1").splitlines() + lines
+        memory = {"last": {}, "open": {}, "first": _first_ts(lines)}
+    last, open_runs = memory["last"], memory["open"]
+    fold_runs(last, open_runs, lines)
+    kept = {"mark": fresh.mark, "last": last, "open": [[*key, ts] for key, ts in open_runs.items()],
+            "first": memory["first"]}
+    draft = memory_path.with_name(f"{RUNS_MEMORY}.{os.getpid()}")
+    draft.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+    draft.replace(memory_path)
+    unfinished = [fresh.tail.decode("utf-8", "replace")]
+    fold_runs(last, open_runs, unfinished)
+    return with_open_runs(last, open_runs, proc), memory["first"] or _first_ts(unfinished)
 
 
 def _first_ts(lines: list):
@@ -279,12 +330,22 @@ def _missed(records: list, schedule: dict, last: dict, log_start, now: float) ->
 
 # ───────────────────────── сборщики фактов ─────────────────────────
 
+def _docker_inspect(names: list):
+    args = ["inspect", "-f", DOCKER_FORMAT, *names]
+    if stub := os.environ.get("PROCESS_STATE_DOCKER"):
+        return _run("docker", stub, args)
+    try:
+        return docker_road.run(args, CALL_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"docker: нет ответа за {CALL_TIMEOUT_S} с") from None
+
+
 def _docker_facts(records: list) -> tuple:
     names = [r["состояние_из"]["docker"] for r in records if (r.get("состояние_из") or {}).get("docker")]
     if not names:
         return {}, None
     try:
-        done = _run("docker", os.environ.get("PROCESS_STATE_DOCKER") or "docker", ["inspect", "-f", DOCKER_FORMAT, *names])
+        done = _docker_inspect(names)
     except SourceError as error:
         return {}, str(error)
     # Контейнера нет — ответ, а не сбой: docker отвечает кодом 1 и «No such object».
@@ -300,8 +361,11 @@ def _docker_facts(records: list) -> tuple:
 
 
 def state_facts(records: list, schedule: dict, lines: list, now: float, proc: str = "/proc") -> dict:
-    """Медленные факты витрины: из строк журнала запусков, которые сборка уже прочла целиком."""
-    last, log_start = last_runs(lines, proc), _first_ts(lines)
+    """Медленные факты витрины: из строк журнала запусков, прочитанного целиком."""
+    return slow_facts(records, schedule, last_runs(lines, proc), _first_ts(lines), now)
+
+
+def slow_facts(records: list, schedule: dict, last: dict, log_start, now: float) -> dict:
     docker, docker_error = _docker_facts(records)
     return {"checked": _iso(now), "docker": docker, "docker_error": docker_error,
             "missed": _missed(records, schedule, last, log_start, now), "log_start": log_start, "last_run": last}

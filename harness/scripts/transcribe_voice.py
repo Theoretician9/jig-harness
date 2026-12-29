@@ -41,7 +41,7 @@ import config as конф                                     # noqa: E402
 
 VENV = os.environ.get("VOICE_VENV") or os.path.join(конф.конфиг()["STATE_DIR"], "voice", "venv")
 PYTHON = os.path.join(VENV, "bin", "python")
-МОДЕЛЬ = os.environ.get("VOICE_MODEL") or "small"
+МОДЕЛЬ = os.environ.get("VOICE_MODEL") or конф.конфиг(конф.путь_harness_conf()).get("VOICE_MODEL") or "small"
 # Предел фонового скачивания меньшей модели.
 FALLBACK_FETCH_SEC = 1800
 # Внутренний код «срок вышел»: наружу скрипт отдаёт только 0, 1 и 2.

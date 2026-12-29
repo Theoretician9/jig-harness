@@ -97,6 +97,7 @@ def _загрузчик():
 
 
 _конф = _загрузчик()
+import docker_road  # noqa: E402 — scripts/lib в пути после загрузчика
 INSTALL_CONF = Path(_конф.путь_install_conf())
 HARNESS_CONF = Path(_конф.путь_harness_conf())
 
@@ -263,7 +264,7 @@ def основа_образа(образ: str, env: list[str]) -> str:
     return образ.rsplit("/", 1)[-1].split(":")[0]
 
 
-def живые_контейнеры(запуск=subprocess.run, docker_стоит=None) -> list[dict] | None:
+def живые_контейнеры(запуск=docker_road.run, docker_стоит=None) -> list[dict] | None:
     """Что РЕАЛЬНО работает на машине. None — docker не ответил.
 
     «Не спросили» и «ничего не запущено» — разные ответы: пустой список от
@@ -277,15 +278,13 @@ def живые_контейнеры(запуск=subprocess.run, docker_стои
     if not (docker_стоит if docker_стоит is not None else shutil.which("docker")):
         return []
     try:
-        имена = запуск(("docker", "ps", "--format", "{{.Names}}"),
-                       capture_output=True, text=True, timeout=30)
+        имена = запуск(("ps", "--format", "{{.Names}}"), timeout=30)
         if имена.returncode != 0:
             return None
         список = [и for и in имена.stdout.split() if и]
         if not список:
             return []
-        сырое = запуск(("docker", "inspect", *список),
-                       capture_output=True, text=True, timeout=60)
+        сырое = запуск(("inspect", *список), timeout=60)
         if сырое.returncode != 0:
             return None
         разбор = json.loads(сырое.stdout)
@@ -623,7 +622,7 @@ def _самотест() -> int:
             returncode, stderr = 0, ""
             stdout = json.dumps([{"Name": "/x", "Config": {"Image": образ, "Env": env},
                                   "HostConfig": {"Memory": 0, "RestartPolicy": {"Name": "always"}}}])
-        живые = живые_контейнеры(lambda к, **_: _Имена() if к[1] == "ps" else _Осмотр(), docker_стоит=True)
+        живые = живые_контейнеры(lambda к, **_: _Имена() if "ps" in к else _Осмотр(), docker_стоит=True)
         return len(судить_контейнеры(живые, наши=[]))
     проба("БОЛЬНОЙ: pgvector с PG_MAJOR без потолка — не находка", 0,
           _осмотр("pgvector/pgvector:pg16", ["PATH=/usr/bin", "PG_MAJOR=16"]))
@@ -687,7 +686,7 @@ def _самотест() -> int:
         stdout = json.dumps([{"Name": "/x", "Config": {"Image": "game:1", "Env": []},
                               "HostConfig": {"Memory": 1, "RestartPolicy": {"Name": "always"},
                                              "PortBindings": {"15637/udp": [{"HostIp": "", "HostPort": "15637"}]}}}])
-    живые = живые_контейнеры(lambda к, **_: _ИменаУдп() if к[1] == "ps" else _ОсмотрУдп(), docker_стоит=True)
+    живые = живые_контейнеры(lambda к, **_: _ИменаУдп() if "ps" in к else _ОсмотрУдп(), docker_стоит=True)
     проба("БОЛЬНОЙ: протокол привязки берётся у docker", "15637/udp", живые[0]["порты"][0][1])
 
     # БОЛЬНОЙ (копии сети 11.11.2026): одноразовые контейнеры прогона тестов продукта

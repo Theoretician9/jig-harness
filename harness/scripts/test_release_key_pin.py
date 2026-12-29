@@ -3,14 +3,14 @@
 
 Спека: docs/specs/2026-12-24-release-key-delivery.md, §4 и §8. Судятся root-часть
 (lib/release_key_pin.py), шаг агента (lib/release_key_delivery.py), ветвь write-key.py, причины отказа
-подписи, гейт выпуска, одна отправка ветки с тегом и заплата установщика.
+подписи, гейт выпуска, одна отправка ветки с тегом и обе двери установщика.
 
 Стенд — свой каталог; root заменяет владелец стенда (Place.owner), панель — вызов root-части
 напрямую: живой панели, /etc/harness и каталога секретов проба не касается. Ожидания таблиц записаны
 здесь, а не берутся из кода.
 
     python3 scripts/test_release_key_pin.py      # 0 — неудач 0, 1 — красная
-Дверь: USTANOVIT_UNDER_TEST — установщик с заплатами; без неё или без нужной функции его случай ждёт.
+Дверь: USTANOVIT_UNDER_TEST — установщик, который судится; без неё — из пакета, а пока там нет заплаты, случаи ждут.
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 LIB = HERE / "lib"
 sys.path[:0] = [str(HERE), str(LIB)]
 import test_release_signature as signed  # noqa: E402
+import config  # noqa: E402
 import demon_parts  # noqa: E402
 
 failures: list[str] = []
@@ -435,17 +436,26 @@ def case_atomic_push(copy: Copy) -> None:
     check("сборка без VERSION: ветка уходит без тега", push("") == 0 and there("master") == second)
 
 
-def case_installer_resume(copy: Copy) -> None:
-    """--resume при отметке шага 0: строка паспорта появляется только после сверки подписи."""
-    path = Path(os.environ.get("USTANOVIT_UNDER_TEST") or "/nonexistent")
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    body = re.search(r"^pin_release_key_on_resume\(\) \{.*?^\}\n", text, re.M | re.S)
-    if not body:
-        print("  ЖДЁТ  установщик с заплатой USTANOVIT-key-resume.patch: назовите его в USTANOVIT_UNDER_TEST")
-        return
-    check("установщик: ключ до шага 0 и до замены прав панели",
-          bool(re.search(r"^pin_release_key_on_resume\b.*\npin_release_key\b.*\nшаг_0$", text, re.M)))
-    shutil.copytree(LIB, copy.repo / "harness/scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+def installer_text() -> str:
+    """Текст установщика; пусто — судить нечего: его правки едут в пакет заплатой, позже этой пробы."""
+    door = os.environ.get("USTANOVIT_UNDER_TEST")
+    path = Path(door) if door else config.katalog_paketa() / "USTANOVIT.sh"
+    text = path.read_text(encoding="utf-8") if door or path.is_file() else ""
+    if door or "\nrelease_key_allowed() {" in text:
+        return text
+    print("  ЖДЁТ  установщик с заплатой USTANOVIT-key-copies-list.patch: назовите его в USTANOVIT_UNDER_TEST")
+    return ""
+
+
+def installer_stand(copy: Copy, text: str):
+    """Обе двери установщика на стенде: функция прогона, она отдаёт паспорт и сказанное."""
+    names = ("release_key_allowed", "pin_release_key", "pin_release_key_on_resume")
+    found = [re.search(rf"^{name}\(\) \{{.*?^\}}\n", text, re.M | re.S) for name in names]
+    bodies = "".join(body[0] for body in found if body)
+    # Только нужные модули: сверка выпуска зовёт git на каждый файл пакета, вся lib — минуты на прогон.
+    (copy.repo / "harness/scripts/lib").mkdir(parents=True)
+    for name in ("config.py", "release_key_pin.py", "release_signature.py"):
+        shutil.copy(LIB / name, copy.repo / "harness/scripts/lib" / name)
     # Root и /etc/harness заменяет хозяин стенда: больше стенд от выпуска ничем не отличается.
     module = copy.repo / "harness/scripts/lib/release_key_pin.py"
     source = module.read_text(encoding="utf-8")
@@ -459,23 +469,42 @@ def case_installer_resume(copy: Copy) -> None:
     agent = ('запуск_от_агента() { shift; local rc=0; [ ! -e "$K" ] || chmod "$AGENT_SEES" "$K"; "$@" || rc=$?; '
              '[ ! -e "$K" ] || chmod 644 "$K"; return "$rc"; }\n')
 
-    def resume(version: str, key: Path, act: str = "", flag: str = "1", laid: Path | None = None, mode: int = 0o644,
-               agent_sees: str = "644") -> tuple[str, str]:
+    def run(version: str, key: Path, act: str = "", flag: str = "1", laid: Path | None = None, mode: int = 0o644,
+            agent_sees: str = "644", door: str = "pin_release_key_on_resume", copies: str | None = "*\n",
+            pinned: str = "") -> tuple[str, str]:
         copy.write("VERSION", version + "\n")
         copy.write("harness/config/release-signers", copy.signers_line(key))
+        listed = copy.repo / "harness/config/release-signers-copies"
+        listed.unlink(missing_ok=True)
+        if copies is not None:
+            listed.write_text(copies, encoding="utf-8", errors="surrogateescape")
         copy.tag(f"v{version}", copy.commit_all(f"выпуск {version}"), key=copy.key)
         copy.target.unlink(missing_ok=True)
         if laid:
             copy.target.write_text(copy.signers_line(laid))
             copy.target.chmod(mode)
         copy.passport.write_text('PROJECT_NAME="stand"\n')
-        script = (f"K='{copy.target}'; AGENT_SEES={agent_sees}\nset -euo pipefail\nRESUME={flag}; DRY=0; AGENT_USER=x; RELEASE_SIGNERS_FILE=; HARNESS_ROOT_ACT='{act}'\n"
+        script = (f"K='{copy.target}'; AGENT_SEES={agent_sees}\nset -euo pipefail\nRESUME={flag}; DRY=0; AGENT_USER=x; RELEASE_SIGNERS_FILE='{pinned}'; HARNESS_ROOT_ACT='{act}'\n"
+                  f"PROJECT_NAME=stand; STAMP_DIR='{copy.root}/stamps'\n"
                   f"SCRIPT_DIR='{copy.repo}'; HARNESS_SRC=\"$SCRIPT_DIR/harness\"; HARNESS_ROOT='{copy.machine}'\n"
                   "скажи() { printf '%s\\n' \"$*\"; }\nделай() { eval \"$1\"; }\n"
-                  f"{agent}{body[0]}pin_release_key_on_resume\necho \"var=$RELEASE_SIGNERS_FILE\"\n")
+                  # chown на root стенду не дан, остальное у install прежнее.
+                  "install() { local a=(); while (($#)); do case $1 in -o|-g) shift;; *) a+=(\"$1\");; esac; shift; done; command install \"${a[@]}\"; }\n"
+                  f"{agent}{bodies}{door}\necho \"var=$RELEASE_SIGNERS_FILE\"\n")
         done = subprocess.run(["bash", "-c", script], env=copy.env, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
         return copy.passport.read_text(), f"{done.stdout}{done.stderr} код {done.returncode}"
+    return run
+
+
+def case_installer_resume(copy: Copy) -> None:
+    """--resume при отметке шага 0: строка паспорта появляется только после сверки подписи."""
+    text = installer_text()
+    if not text:
+        return
+    check("установщик: ключ до шага 0 и до замены прав панели",
+          bool(re.search(r"^pin_release_key_on_resume\b.*\npin_release_key\b.*\nшаг_0$", text, re.M)))
+    resume = installer_stand(copy, text)
     passport, said = resume("5", copy.key)
     check("установщик: --resume вписал строку, переменная ведёт на ключ",
           f'{KEY}="{copy.target}"' in passport and f"var={copy.target}\n" in said, said)
@@ -500,9 +529,48 @@ def case_installer_resume(copy: Copy) -> None:
     check("установщик: без --resume ключа не кладёт", KEY not in resume("8", copy.key, flag="0")[0])
 
 
+def case_installer_list(copy: Copy) -> None:
+    """Список копий судит обе двери установщика: --resume и чистую установку."""
+    text = installer_text()
+    if not text:
+        return
+    run = installer_stand(copy, text)
+    mine, other = (hashlib.sha256(name.encode()).hexdigest() for name in ("stand", "чужая"))
+    refused = "ключ выпуска не закреплён: "
+    doors = (("--resume", "pin_release_key_on_resume", "1"), ("чистая установка", "pin_release_key", "0"))
+    number = 20
+    for where, door, flag in doors:
+        for name, copies, why in (("чужой хеш", other + "\n", "копии нет в списке"), ("списка нет", None, "не прочитан"),
+                                  ("список пуст", "\n", "пуст"), ("список не UTF-8", "*\n\udcff\n", "не прочитан"), ("свой хеш", f"{other}\n{mine}\n", ""),
+                                  ("звезда", "*\n", "")):
+            number += 1
+            passport, said = run(str(number), copy.key, flag=flag, door=door, copies=copies)
+            if why:
+                lines = [line for line in said.splitlines() if refused in line]
+                check(f"установщик, {where}: {name} — ключа нет, причина одной строкой, код 0",
+                      not copy.target.exists() and KEY not in passport and "var=\n" in said and "код 0" in said
+                      and len(lines) == 1 and why in lines[0] and len(said.splitlines()) == 3, said)
+            else:
+                check(f"установщик, {where}: {name} — ключ закреплён",
+                      copy.target.is_file() and f"var={copy.target}\n" in said and refused not in said, said)
+        number += 1
+        _, said = run(str(number), copy.key, flag=flag, door=door, copies=other + "\n", laid=copy.key, pinned=str(copy.target))
+        check(f"установщик, {where}: копии нет в списке, ключ уже закреплён — остаётся, лишних слов нет",
+              copy.target.read_text() == copy.signers_line(copy.key) and f"var={copy.target}\n" in said
+              and refused not in said, said)
+        number += 1
+        passport, said = run(str(number), copy.key, flag=flag, door=door, copies=other + "\n", laid=copy.key)
+        check(f"установщик, {where}: копии нет в списке, файл лежит без строки — файл цел, строки нет",
+              copy.target.read_text() == copy.signers_line(copy.key) and KEY not in passport and "var=\n" in said
+              and refused in said, said)
+    passport, said = run("40", copy.key, act="sudo x", copies=other + "\n", laid=copy.key)
+    check("установщик, root-акт: копии нет в списке — строка не дописана, файл цел",
+          copy.target.is_file() and KEY not in passport and refused in said, said)
+
+
 CASES = (case_key_table, case_key_race, case_passport_table, case_source_strict, case_writer_door, case_deliver,
          case_asleep, case_allowed_list, case_report_words, case_never_locks, case_refusal_words, case_panel_words, case_release_gate,
-         case_atomic_push, case_installer_resume)
+         case_atomic_push, case_installer_resume, case_installer_list)
 
 
 def main() -> int:

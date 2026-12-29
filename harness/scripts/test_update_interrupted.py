@@ -302,7 +302,9 @@ class Stand:
                     f'        echo "ActiveEnterTimestamp=$(date -r "{started}" "+%F %T %z")"\n'
                     f'        echo "ExecStart={{ path={script} ; argv[]={script} ; }}" ;;\n'
                     f'  *) echo настоящий ;;\nesac\n')
+        # Вопрос о праве (`-l`) отвечает сам и перезапуском не считается.
         self.script("bin/sudo", f'case "$*" in *" restart "*) ;; *) exit 1 ;; esac\n'
+                                f'[ "$2" != -l ] || {{ [ ! -e "{self.root}/sudo-без-права" ]; exit; }}\n'
                                 f'case "$*" in *{DISPATCHER}*)\n'
                                 f'  [ ! -e "{self.root}/sudo-отказ" ] || exit 1\n'
                                 f'  [ ! -e "{self.root}/sudo-висит" ] || exec sleep 6 ;;\nesac\n'
@@ -646,6 +648,15 @@ def installer_tail_cases() -> None:
         check(f"К1) {name}: перезапущены", (0, restarted), (done.returncode, s.steps()))
         check(f"К1) {name}: своя названа с командой", len(restarted) == 1,
               f"sudo systemctl restart {DISPATCHER}" in done.stdout)
+
+
+    s = Stand("хвост-без-права", cgroup="/user.slice/session-1.scope", kills=False)
+    stale_units(s.project, "harness-panel.service")
+    (s.root / "sudo-без-права").touch()
+    done = subprocess.run(["bash", "-euo", "pipefail", "-c", TAIL], env={**os.environ, **s.env, "PROJECT_DIR": str(s.project)},
+                          capture_output=True, text=True)
+    check("К1) БОЛЬНОЙ: права нет — перезапуск под sudo не зван, команда названа", ([], True),
+          (s.steps(), "sudo systemctl restart harness-panel.service" in done.stdout))
 
 
 def review_cases() -> None:

@@ -36,7 +36,7 @@ trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/h/scripts/lib" "$T/bin" "$T/proekt"
 cp "$MECHANISM" "$T/h/scripts/restore-probe.sh"
-cp "$KOREN/scripts/lib/config.sh" "$T/h/scripts/lib/config.sh"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/db_dumps.sh" "$KOREN/scripts/lib/docker_road.sh" "$T/h/scripts/lib/"
 RP="$T/h/scripts/restore-probe.sh"
 
 # Строки блоков COPY дампа: «таблица<TAB>строк». Тем же разбором заглушка

@@ -21,7 +21,7 @@ pryamoj_api:
   harness/demons/server-hygiene.sh: запасной путь только когда двери нет физически (И-3)
   harness/demons/disk-cleanup.sh: запасной путь только когда двери нет физически (диск кончается)
   harness/demons/memory-revision.sh: запасной путь, когда двери нет вовсе (ежемесячная ревизия)
-  scripts/check-secret-in-logs.py: ищет секреты В ТЕКСТАХ, адрес API — образец поиска
+  scripts/test_check_secret_in_logs.py: адрес API — строка журнала на стенде, в сеть не ходит
   scripts/lib/guard_secrets.py: судит команды, адрес API — образец в комментарии к форме токена; часть guard_bash.py
   scripts/check-owner-senders.py: сам судья — адрес API в нём образец поиска
   harness/demons/dispatcher-stall-watch.sh: owner-only, тревога о самом приёме канала — прямой запрос, потому что сломан именно тракт, по которому идут вести; работы для модели за ней нет, чинит сторож приёма; страж ответа владельцу шлёт через дверь tg_send.sh
@@ -134,6 +134,8 @@ model_task:
     - {kind: card, key: "server-hygiene:exposed", why: "порт контейнера наружу без запора или сертификат сайта — аномалия владельцу сразу, карточка — работа модели", vid: [авария]}
     - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1", vid: [служебное]}
     - {kind: card, key: "server-hygiene:transcript-secrets", why: "секрет продукта в транскриптах — модель разбирает и несёт владельцу решение о ротации", vid: [авария]}
+  scripts/deploy-announce.py:
+    - {kind: owner-only, vid: [объявление], why: "весть группе тестеров о зелёном выкате продукта, чат DEPLOY_ANNOUNCE_CHAT; работы за ней нет, сбой отправки виден в журнале выката"}
   scripts/lib/account_usage.py:
     - {kind: owner-only, vid: [авария], why: "аккаунт перестал быть оплачен — платит только владелец, работы для модели нет; одна весть на переход, отметка снимается сама"}
   scripts/lib/merge_queue_watch.py:
@@ -217,6 +219,7 @@ not_senders:
   scripts/hooks/channel_reply_guard.py: имя двери в подсказке отказа — сам владельцу не пишет
   scripts/hooks/system_sends.py: tg_send.sh в докстроке — читает журнал tg_out.jsonl и печатает сессии чужие вести; в канал не пишет
   scripts/lib/guard_session.py: часть guard_bash.py; tg_send.sh — образец поиска вызова двери в правиле ротации с преемником (старая смена не пишет в канал); сам владельцу не пишет
+  scripts/lib/deploy_announce_cases.sh: проба вести тестерам — кладёт в стенд подставной tg_send.sh, в канал не пишет
   scripts/install-probe.sh: tg_send в шаблоне поиска утечек стенда установки
   scripts/mutation-probe.sh: слово tg_send в комментарии о причинах ложных «дыр» прибора
   scripts/run-background.sh: tg_send.sh в комментарии о тихой установке — обёртка только глушит канал процессу (HARNESS_CHANNEL_MUTE); дверь не зовёт

@@ -247,14 +247,14 @@ iso_ago() { date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%S.000Z; }
 # ── стенд С: судья работы ───────────────────────────────────────────────────
 C_DIR="$T/c/transcripts/-stand-c"
 C_MAIN="$C_DIR/$SID.jsonl"
-mkdir -p "$T/c/scripts/lib"
+mkdir -p "$T/c/scripts/lib" "$T/c/log"
 cp "$HERE/stall-in-log.py" "$T/c/scripts/"
 cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$T/c/scripts/lib/" 2>/dev/null
 printf 'HELPER_FRESH_MIN=20\n' > "$T/c/harness.conf"
 
 judge() {  # доводы после --работа; пишет judge.out/err/rc
     local rc=0
-    env HELPER_FRESH_MIN=20 HARNESS_CONF="$T/c/harness.conf" \
+    env HELPER_FRESH_MIN=20 HARNESS_CONF="$T/c/harness.conf" LOG_DIR="$T/c/log" \
         python3 "$T/c/scripts/stall-in-log.py" --работа "$@" > "$T/judge.out" 2> "$T/judge.err" || rc=$?
     printf '%s\n' "$rc" > "$T/judge.rc"
 }

@@ -595,9 +595,15 @@ def case_install_mark(yard: Yard) -> None:
 def case_release_key(yard: Yard) -> None:
     """Ключ проверки выпуска ставит root только при чистой установке; живую копию не трогает."""
     (yard.root / "src/config/release-signers").write_text("stand-key\n")
+    # Пускает ли список копию, решает судья пакета; сами отказы списка судит test_release_key_pin.py.
+    (yard.root / "src/config/release-signers-copies").write_text("*\n")
+    library = yard.root / "src/scripts/lib"
+    library.mkdir(parents=True)
+    for name in ("config.py", "release_key_pin.py"):
+        shutil.copy(HERE / "lib" / name, library)
     key, stamps = yard.etc / "release-signers", yard.root / "steps"
     stamps.mkdir()
-    call = (f"HARNESS_ROOT='{yard.etc}'; STAMP_DIR='{stamps}'; RELEASE_SIGNERS_FILE=; "
+    call = (f"HARNESS_ROOT='{yard.etc}'; STAMP_DIR='{stamps}'; RELEASE_SIGNERS_FILE=; PROJECT_NAME=stand; "
             "pin_release_key; echo \"key=$RELEASE_SIGNERS_FILE\"")
 
     def pinned(**env: str) -> tuple[bool, str]:

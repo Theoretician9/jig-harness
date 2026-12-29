@@ -214,12 +214,61 @@ def release_running(ctx: Context) -> bool:
     return done.returncode == 0
 
 
+def turns_on(ctx: Context) -> bool:
+    return bool(ctx.turn_limit and ctx.runner_address and "ворота" in ctx.runner_kinds)
+
+
+@timed("ждёт поезд")
+def await_train(ctx: Context, train: list) -> None:
+    """Пачка собрана и ждёт конца хода поезда train. Один ход: сменился держатель — ждать больше нечего."""
+    say("ворота ждут: второй сервер занят воротами поезда")
+    beaten, cut_until = 0.0, ctx.cut_until
+    while server_turn.holders(ctx.log_dir, server_turn.TRAIN) == train:
+        now = time.monotonic()
+        if now - beaten >= RUNNER_BEAT_SECONDS:
+            beat(ctx)
+            # Ждущая пачка — не стоящая: дежурный меряет движение от этой метки.
+            update_mark(ctx, lambda mark: mark.update({"с": time.time()}))
+            beaten = now
+        # Ворот ещё не было, и прервать её ради срочной даром: возраст пачки пойдёт с их начала.
+        ctx.cut_until = now + ctx.urgent_cut_seconds
+        yield_to_release(ctx)
+        time.sleep(POLL_SECONDS)
+    ctx.cut_until = cut_until and time.monotonic() + ctx.urgent_cut_seconds
+
+
+def enter_turn(ctx: Context) -> None:
+    """Вход пачки в ворота: второй сервер держит она до своего итога (leave_turn). Срочная поезда не ждёт:
+    без починки красной он не поедет."""
+    if ctx.turn or not turns_on(ctx):
+        return
+    started = time.monotonic()
+    train = server_turn.holders(ctx.log_dir, server_turn.TRAIN)
+    if train and not ctx.turn_urgent:
+        await_train(ctx, train)
+    ctx.turn, ctx.turn_waited = server_turn.take(ctx.log_dir, server_turn.PACK), time.monotonic() - started
+
+
+def leave_turn(ctx: Context) -> None:
+    if not ctx.turn:
+        return
+    held = server_turn.held_seconds(ctx.log_dir, server_turn.PACK)
+    ctx.turn.close()
+    ctx.turn = None
+    events.emit(SRC, "mq.ход", "ok", journal=MQ_JOURNAL, data={"ход_с": round(held), "ждал_с": round(ctx.turn_waited)})
+
+
+def runner_shared(ctx: Context) -> bool:
+    """Рядом с пачкой на втором сервере поезд: по расписанию — держит свой ход, без него — идёт выпуск."""
+    return bool(server_turn.holders(ctx.log_dir, server_turn.TRAIN)) if turns_on(ctx) else release_running(ctx)
+
+
 def runner_client_env(ctx: Context, env: dict) -> dict:
     """Пока идёт выпуск, задание очереди на runner берёт меньшую долю потоков ворот: поезд и очередь
     делят ядра runner, и поровну обе идут дольше (16.12: проверка в 1,38 раза дольше при двух
     заданиях сразу). Без выпуска доли нет — очередь берёт всё. Доля — среда HARNESS_*: другую
     коробка из задания не примет."""
-    if not ctx.runner_jobs_in_release or not release_running(ctx):
+    if not ctx.runner_jobs_in_release or not runner_shared(ctx):
         return env
     return {**env, "HARNESS_GATES_JOBS": ctx.runner_jobs_in_release}
 
@@ -414,6 +463,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     диапазонов spans (по умолчанию — ветки, base..tip). Зелёная запись хука на то же дерево
     против текущего master снимает только pre-commit: выбор хук не гонял. Дерево снимается всегда."""
     ctx.refresh_runner_keys()
+    enter_turn(ctx)
     beat(ctx)
     same = checked_tree(ctx, tip)
     report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""

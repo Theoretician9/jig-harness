@@ -8,6 +8,7 @@
 
     release_key_pin.py key|passport <отпечаток>   # под root
     release_key_pin.py --fingerprint <файл>       # отпечаток строки подписанта
+    release_key_pin.py --allowed <файл> <копия>   # 0 — список рядом с файлом пускает копию, 1 — причина в stderr
 """
 from __future__ import annotations
 
@@ -84,6 +85,20 @@ def read_signer(path: Path) -> tuple[str, str]:
     if len(raw) > SOURCE_MAX_BYTES:
         raise Refusal(f"{path} длиннее {SOURCE_MAX_BYTES} байт")
     return parse_signer(raw.decode("utf-8", errors="replace"))
+
+
+def list_refusal(source: Path, name: str) -> str:
+    """Почему копии name ключ source не закрепляется; пусто — список рядом с ним её пускает."""
+    try:
+        lines = source.with_name("release-signers-copies").read_text(encoding="utf-8").split("\n")
+    except OSError as trouble:
+        return f"список копий не прочитан: {trouble.strerror}"
+    except UnicodeDecodeError:
+        return "список копий не прочитан: не UTF-8"
+    if not any(line.strip() for line in lines):
+        return "список копий пуст"
+    listed = "*" in lines or bool(name) and hashlib.sha256(name.encode()).hexdigest() in lines
+    return "" if listed else "копии нет в списке выпуска"
 
 
 def require_root_only(path: Path, kind, place: Place) -> os.stat_result:
@@ -193,6 +208,11 @@ def main(argv: list[str], source: Path) -> int:
             print(f"[ключ выпуска] отказ: {why}", file=sys.stderr)
             return 1
         return 0
+    if len(argv) == 3 and argv[0] == "--allowed":
+        why = list_refusal(Path(argv[1]), argv[2])
+        if why:
+            print(why, file=sys.stderr)
+        return 1 if why else 0
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2

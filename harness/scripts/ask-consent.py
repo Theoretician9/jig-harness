@@ -48,6 +48,7 @@ from pathlib import Path
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 import config                                              # noqa: E402
+import delete_list                                         # noqa: E402
 import door_subjects                                       # noqa: E402
 import events                                              # noqa: E402
 import owner_word                                          # noqa: E402
@@ -107,6 +108,8 @@ def _git(репо: str, *args: str) -> str:
 def предмет_удаления(предмет: str, репо: str | None, дверь: str | None) -> tuple[str, list[str]]:
     """→ (цель для строки запроса, доп. строки вывода)."""
     путь = предмет or дверь or ""
+    if delete_list.is_list(путь):
+        return list_subject(путь), []
     if door_subjects.VOLUME_SUBJECT.fullmatch(путь):
         return путь, []
     if путь.startswith(push_subject.FORCE_PREFIX):
@@ -115,6 +118,19 @@ def предмет_удаления(предмет: str, репо: str | None, �
     if беда:
         raise Отказ(беда)
     return os.path.realpath(путь), []
+
+
+def list_subject(subject: str) -> str:
+    """Предмет списка путей: список кладёт дверь, а годен ли он, судит та же её функция."""
+    try:
+        paths = delete_list.load(Path(events.log_dir()), subject)
+    except delete_list.ListError as err:
+        raise Отказ(str(err)) from None
+    door, knobs = _дверь(), owner_word.конфиг_права("harness.conf")
+    trouble = door.list_refusal(paths, paths, door.корни_установки(owner_word.конфиг_права("install.conf"), knobs), knobs)
+    if trouble:
+        raise Отказ(trouble)
+    return subject
 
 
 def _rewrite_subject(строка: str) -> tuple[str, list[str]]:
@@ -357,6 +373,9 @@ def повтор(вид: str, цель: str) -> str | None:
     if решение and решение["событие"] == "нет" and сейчас - решение["когда"] < ТИШИНА_ПОСЛЕ_НЕТ_СЕК:
         return (f"владелец нажал „Нет“ в {owner_word.время_чм(решение['когда'])} — "
                 "тот же предмет не спрашиваю")
+    отказано = owner_word.refused_since(цель, сейчас - ТИШИНА_ПОСЛЕ_НЕТ_СЕК) if вид == "удаление" else None
+    if отказано:
+        return f"на один из путей списка владелец нажал „Нет“ в {owner_word.время_чм(отказано)} — убери его из списка"
     открытый = owner_word.открытый_запрос(вид, цель)
     if открытый:
         return (f"кнопка уже ушла в {owner_word.время_чм(открытый['когда'])}, "

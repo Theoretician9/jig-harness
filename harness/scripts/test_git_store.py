@@ -171,6 +171,16 @@ check(store().key(root + ["show", "--format=%B", head], KW) is not None,
 check(store().key(root + ["show", "HEAD"], KW) is None,
       "`show HEAD` без пути мимо хранилища: HEAD движется", "`show HEAD` получил ключ")
 
+print("── blame названного коммита ──")
+OLD_BLAME = root + ["blame", "--line-porcelain", FIRST, "--", "a.txt"]
+old_key = store().key(OLD_BLAME, KW)
+old_text = (REPO / "a.txt").read_text(encoding="utf-8")
+write("a.txt", old_text + "правка в работе\n")
+check(old_key is not None and store().key(OLD_BLAME, KW) == old_key != store().key(
+    root + ["blame", "--line-porcelain", head, "--", "a.txt"], KW),
+      "правка файла ключа не меняет, другой коммит — меняет", "ключ blame названного коммита зависит от дерева")
+write("a.txt", old_text)
+
 print("── blame по поданному содержимому ──")
 STDIN_BLAME = root + ["blame", "--line-porcelain", "--contents", "-", "--", "a.txt"]
 committed, edited = ({**KW, "input": (REPO / "a.txt").read_text(encoding="utf-8") + tail} for tail in ("", "чужая\n"))
@@ -184,6 +194,8 @@ if all(keys):
           "закоммиченное сохранено, строки вне коммита (время — текущее) нет", "сохранено не то")
 check(store().key(root + ["log", "--format=%H", "--", "a.txt"], committed) is None,
       "ввод у другой подкоманды — мимо хранилища", "log с вводом получил ключ")
+check(store().key(BLAME, dict(KW, input=None)) is not None,
+      "пустой ввод (input=None) — не ввод: ответ хранится", "вызов с input=None идёт мимо хранилища живым git")
 
 print("── файл сменился посреди сборки ──")
 kept = (REPO / "a.txt").read_text(encoding="utf-8")

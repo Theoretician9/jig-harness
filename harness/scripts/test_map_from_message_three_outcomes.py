@@ -114,6 +114,11 @@ CASES = (
          stub=NEW_EXPORT, model=False, cards=0, triaged="коротк"),
     dict(name="короткий ответ «да, давай»: не-задача «короткий», не «цитата»",
          text="да, давай", stub=NEW_EXPORT, model=False, cards=0, triaged="коротк"),
+    # Зов ждёт ответа, а не карточки; просьба после зова — работа.
+    *(dict(name=f"зов {text!r}: не-задача «короткий», модели нет", text=text, stub=NEW_EXPORT,
+           model=False, cards=0, triaged="коротк") for text in ("Алло", "Алло, привет!")),
+    dict(name="зов и просьба «алло, почини»: решает модель", text="алло, почини",
+         stub=answer("не-задача"), model=True, cards=0, triaged="модел"),
     dict(name="чистая пересылка отчёта: код не судит, решает модель",
          text=FORWARD_UPDATE, stub=answer("не-задача"), model=True, cards=0,
          triaged="модел"),

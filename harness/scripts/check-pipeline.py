@@ -45,6 +45,7 @@ import cards                                              # noqa: E402
 import spec_review                                        # noqa: E402
 import task_history                                       # noqa: E402
 import record_merge                                       # noqa: E402
+import paper_versions                                     # noqa: E402
 
 
 def _дерево_коммита() -> Path:
@@ -505,18 +506,7 @@ def _paper_fingerprints(корень, относительный) -> dict:
 
     История — ВСЕХ веток, не только HEAD: очередь судит с HEAD = master, а
     помощник печатает бумагу в своей ветке, которая в master не входит."""
-    import yaml
-    итог = {}
-    for коммит in (_git_out(корень, "log", "--all", "--format=%H", "--", относительный) or "").split():
-        версия = subprocess.run(["git", "-C", str(корень), "show", f"{коммит}:{относительный}"],
-                                capture_output=True)
-        try:
-            данные = yaml.safe_load(версия.stdout) if версия.returncode == 0 else None
-        except yaml.YAMLError:
-            данные = None
-        if isinstance(данные, dict):
-            итог[hashlib.sha256(версия.stdout).hexdigest()] = str(данные.get("code_fingerprint"))
-    return итог
+    return paper_versions.fingerprints(корень, относительный)
 
 
 def _seal_debts(бумага, относительный, журнал):
@@ -1611,7 +1601,7 @@ def самотест():
         def коммиты_по_задачам(_история):
             return lambda _id: []
 
-    def _прогон(карточки, долги_по_id, обходы=()):
+    def _прогон(карточки, долги_по_id, обходы=(), only=()):
         globals()["_все_карточки"] = lambda: list(карточки)
         globals()["_git_жив"] = lambda: True
         globals()["_модуль_цены"] = lambda: _Цена
@@ -1623,7 +1613,7 @@ def самотест():
         буфер = _io.StringIO()
         try:
             with _ctx.redirect_stdout(буфер):
-                код = по_истории()
+                код = по_истории(only)
         finally:
             globals().update(_свои)
         return код, буфер.getvalue()
@@ -1640,6 +1630,15 @@ def самотест():
     else:
         ok = False
         print(f"  ПЛОХО по-истории назвал не всех: код {код}, вывод {вывод!r}")
+
+    код, вывод = _прогон(_карточки, {"hr.первая": ["нет шага «спека»"],
+                                     "hr.вторая": ["нет шага «план»"]}, only=["hr.вторая"])
+    история_путей += 1
+    if код == 1 and "hr.первая" not in вывод and "hr.вторая" in вывод:
+        print("  ок    по списку судится только названная карточка")
+    else:
+        ok = False
+        print(f"  ПЛОХО список карточек не сузил суд: код {код}, вывод {вывод!r}")
 
     код, вывод = _прогон(_карточки, {"hr.вторая": ["нет шага «план»"]},
                          обходы=[{"задача": "hr.вторая", "почему": "аварийная починка"}])
@@ -2200,10 +2199,10 @@ def долг_задачи(карточка, цена, настройки, ком
 @contextlib.contextmanager
 def память_прогона():
     """Дерево и история за прогон (суд истории, сборка доски) не меняются: скан секретов,
-    коммиты задач, счёт строк и таблица мутаций от задачи не зависят — один раз на прогон."""
+    коммиты задач, счёт строк, версии бумаг и таблица мутаций от задачи не зависят — один раз на прогон."""
     with (_sibling("check_security", "check-security.py").run_cache_scope(),
           _sibling("acceptance", "acceptance.py").table_cache_scope(),
-          _модуль_цены().run_cache_scope(), task_history.run_cache_scope()):
+          _модуль_цены().run_cache_scope(), task_history.run_cache_scope(), paper_versions.run_cache_scope()):
         yield
 
 
@@ -2216,10 +2215,10 @@ def _tree_state() -> tuple:
     return tuple(done.stdout if done.returncode == 0 else None for done in answers)
 
 
-def по_истории() -> int:
-    """Суд истории по неподвижному дереву: память прогона сверяла бы новое дерево со старым blame."""
+def по_истории(only=()) -> int:
+    """only — id карточек, которые судить; пусто — все. Суд истории по неподвижному дереву: память прогона сверяла бы новое дерево со старым blame."""
     before = _tree_state()
-    code = _judge_history()
+    code = _judge_history(only)
     if None in before or _tree_state() != before:
         print("[пайплайн-история] дерево сменилось посреди прогона (или git смолчал) — "
               "вердикту верить нельзя, перегнать")
@@ -2238,8 +2237,8 @@ def _grown_marks(marks) -> list:
 
 
 @память_прогона()
-def _judge_history() -> int:
-    """Судит по всей истории КАЖДУЮ незакрытую задачу, а не одну.
+def _judge_history(only=()) -> int:
+    """Судит по всей истории КАЖДУЮ незакрытую задачу, а не одну; only сужает суд для предпроверки очереди.
 
     Зачем отдельный режим. Гейт стоит в pre-commit, а `git commit --no-verify`
     проходит мимо любого pre-commit целиком. У секретов такой обход закрыт
@@ -2290,7 +2289,7 @@ def _judge_history() -> int:
         # отличали от живых, гейт требовал бумаг у задачи, которую владелец
         # велел не трогать: красный, который нечем погасить, не нарушив его
         # слова (замер 13.10.2026).
-        if карточка.get("status") in ("done", "беклог"):
+        if карточка.get("status") in ("done", "беклог") or (only and карточка.get("id") not in only):
             continue
         незакрытых += 1
         # Тот же водораздел, что у проверки закрытия: задачи, начатые до
@@ -2340,7 +2339,7 @@ def _judge_history() -> int:
     if по_отметке:
         print(f"[пайплайн-история] долг старых карточек по отметкам {task_history.DEBT_MARKS}: "
               f"карточек {len(по_отметке)}, бед {sum(len(беды) for *_, беды in по_отметке)}")
-    if лишние:
+    if лишние and not only:
         print(f"[пайплайн-история] долг стал меньше отметки — опусти её: {', '.join(sorted(лишние))}")
     if немые:
         print(f"[пайплайн-история] СУДИТЬ НЕ УДАЛОСЬ: {len(немые)} — "
@@ -2766,7 +2765,7 @@ def main():
     if "--selftest" in sys.argv:
         return самотест()
     if "--по-истории" in sys.argv:
-        return по_истории()
+        return по_истории(sys.argv[sys.argv.index("--карточки") + 1:] if "--карточки" in sys.argv else ())
     if "--commit-msg" in sys.argv:
         position = sys.argv.index("--commit-msg") + 1
         if position >= len(sys.argv):

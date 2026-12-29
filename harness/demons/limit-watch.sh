@@ -236,14 +236,14 @@ SVEZHIJ_OTKAZ=0
 [ -n "$LIMIT_MIN" ] && [ "$LIMIT_MIN" -le "$LIMIT_FRESH_MIN" ] && SVEZHIJ_OTKAZ=1
 OTKAZ_BYL=$SVEZHIJ_OTKAZ
 # Помощники смены идут тем же аккаунтом, а главная, пока ждёт их, молчит: отказ 429
-# помощника — тот же факт лимита. Судятся только транскрипты, тронутые за окно свежести:
-# помощников за смену десятки, и каждый — запуск судьи.
+# помощника — тот же факт лимита. Судятся только транскрипты, тронутые за окно свежести,
+# и все одним запуском судьи: помощников за смену десятки.
 HELPER_LIMIT_MIN=""
-while IFS= read -r -d '' helper; do
-    m=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" "$helper" 2>/dev/null) || continue
-    if [ -z "$HELPER_LIMIT_MIN" ] || [ "$m" -lt "$HELPER_LIMIT_MIN" ]; then HELPER_LIMIT_MIN=$m; fi
-done < <(find "${TRANSCRIPT%.jsonl}/subagents" -maxdepth 1 -name '*.jsonl' -type f \
-             -mmin "-$LIMIT_FRESH_MIN" -print0 2>/dev/null)
+mapfile -d '' -t FRESH_HELPERS < <(find "${TRANSCRIPT%.jsonl}/subagents" -maxdepth 1 -name '*.jsonl' -type f \
+    -mmin "-$LIMIT_FRESH_MIN" -print0 2>/dev/null)
+if [ "${#FRESH_HELPERS[@]}" -gt 0 ]; then
+    HELPER_LIMIT_MIN=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" --свежайший "${FRESH_HELPERS[@]}" 2>/dev/null) || HELPER_LIMIT_MIN=""
+fi
 if [ -n "$HELPER_LIMIT_MIN" ] && [ "$HELPER_LIMIT_MIN" -le "$LIMIT_FRESH_MIN" ]; then
     SVEZHIJ_OTKAZ=1; OTKAZ_BYL=1
     if [ -z "$LIMIT_MIN" ] || [ "$HELPER_LIMIT_MIN" -lt "$LIMIT_MIN" ]; then LIMIT_MIN=$HELPER_LIMIT_MIN; fi

@@ -2,21 +2,15 @@
 # Число только убывает: перевёл место на дорогу — уменьши или сними строку. Новый файл сюда не
 # вносится: он сразу зовёт дорогу. Часть мест — текст с командой внутри строки, а не вызов.
 мест_по_файлам:
-  harness/demons/disk-cleanup.sh: 8
-  harness/demons/resource_report.py: 1
-  harness/demons/server_hygiene_check.py: 2
   scripts/check-secret-in-logs.py: 2
   scripts/check-security.py: 2
   scripts/check-typical-copy.py: 12
   scripts/docker-sweep.py: 1
-  scripts/hooks/session_state.sh: 2
   scripts/install-docker.sh: 8
   scripts/install-probe.sh: 25
   scripts/lib/door_checks.sh: 35
   scripts/lib/door_stages.sh: 20
   scripts/lib/process_state.py: 1
-  scripts/persistent-tmp-sweep.py: 2
-  scripts/product-power.sh: 8
-  scripts/restore-probe.sh: 34
+  scripts/restore-probe.sh: 7
   scripts/stack-template.py: 1
   scripts/verify-mechanisms.py: 1

@@ -127,6 +127,17 @@ print(clean)
 PYC
 }
 
+update_since() {  # $1 = эпоха; код 0 — после неё началась постановка обновления
+    python3 - "$LOG_DIR/обновления.jsonl" "$1" <<'PYU'
+import datetime, json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    if '"update.start"' in line and (row := json.loads(line))["data"].get("действие") == "постановка" \
+       and datetime.datetime.fromisoformat(row["ts"]).timestamp() >= int(sys.argv[2]):
+        sys.exit(0)
+sys.exit(1)
+PYU
+}
+
 report_no_summary() {  # $1 = код выхода демона
     [ -n "$VERDICT" ] && return 0
     say "ОТКАЗ: прогон закончился без итога (код демона $1), журнал $ZHURNAL"
@@ -230,7 +241,18 @@ TG
     proba "БОЛЬНОЙ: обновления не дождались — прогона нет, весть ушла" "1 постановка 1" \
           "$SLED $(grep -c 'Ночного прогона ворот не было' "$T/tg.log")"
 
-    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 13 путей, из них 6 больных"; exit 0; }
+    # Обновление, начатое после снимка: замок к началу прогона был свободен, виден только журнал.
+    s_obnovleniem() {  # $1 = сдвиг начала постановки от начала прогона, с
+        : > "$T/tg.log"
+        printf '{"ts": "%s", "event": "update.start", "data": {"действие": "постановка"}}\n' \
+            "$(date -d "$1 seconds" -Iseconds)" > "$T/обновления.jsonl"
+        progon '=== итог: зелёных 99, красных 6 ==='
+        grep -c 'ставилось обновление' "$T/tg.log"
+    }
+    proba "БОЛЬНОЙ: обновление начато посреди прогона — весть о красных это называет" "1" "$(s_obnovleniem 30)"
+    proba "обновление было до прогона — весть о нём молчит" "0" "$(s_obnovleniem -3600)"
+
+    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 15 путей, из них 7 больных"; exit 0; }
     echo "САМОТЕСТ ПРОВАЛЕН"; exit 1
 fi
 
@@ -361,8 +383,15 @@ if [ "${KRASNYH:-0}" -gt 0 ]; then
     MORE=$(( $(wc -l <<< "$IMENA") - NAMES_IN_MESSAGE ))
     IMENA="$(head -n "$NAMES_IN_MESSAGE" <<< "$IMENA" | paste -sd, -)"
     [ "$MORE" -le 0 ] || IMENA="$IMENA и ещё $MORE"
+    # Снимок держит прежний код, а пакет и эталон личности обновление сменило под ним.
+    UPDATE_NOTE=""
+    if update_since "$START_TS" 2>/dev/null; then
+        UPDATE_NOTE="
+Во время прогона ставилось обновление: часть красных может быть ложной"
+        say "во время прогона ставилось обновление — часть красных может быть ложной"
+    fi
     kanal "Ночной прогон ворот: $SVODKA
-Красные: ${IMENA:-не разобрал}$KARANTIN_STROKA
+Красные: ${IMENA:-не разобрал}$KARANTIN_STROKA$UPDATE_NOTE
 Журнал: $(basename "$ZHURNAL")" --вид "$RED_KIND" "${RED_TASK[@]}"
 else
     say "красных нет — владельца не беспокою"

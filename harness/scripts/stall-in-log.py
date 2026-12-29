@@ -45,11 +45,14 @@
 пишущего. Свежесть ответов остаётся меркой пульса «работа идёт» (`работа_мин`)
 и потолком «завис» (HELPER_HUNG_MIN).
 """
+import copy
 import datetime
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -287,22 +290,24 @@ def helper_ledger(main_path, at: float | None = None, agents=None) -> dict:
     их родители (все транскрипты смены — сотни мегабайт, хук старта столько не ждёт).
     """
     at = float("inf") if at is None else at
+    sources = [main_path, *(_helper_files(main_path) if agents is None else _bodies_of(main_path, agents))]
+    return _ledger_of(event for path in sources for record in _lines(path, LEDGER_NEEDLES)
+                      for event in _ledger_events(record) if event[2] <= at)
+
+
+def _ledger_of(events) -> dict:
+    """Реестр из событий _ledger_events всех транскриптов сессии."""
     starts, resumes, notes = {}, {}, {}
     sends, refused_calls = [], set()
-    sources = [main_path, *(_helper_files(main_path) if agents is None else _bodies_of(main_path, agents))]
-    for path in sources:
-        for record in _lines(path, LEDGER_NEEDLES):
-            for kind, agent_id, moment, call_id in _ledger_events(record):
-                if moment > at:
-                    continue
-                if kind == "start":
-                    starts[agent_id] = max(moment, starts.get(agent_id, 0.0))
-                elif kind == "resume":
-                    sends.append((call_id, agent_id, moment))
-                elif kind == "refused":
-                    refused_calls.add(call_id)
-                else:
-                    notes.setdefault(agent_id, []).append(moment)
+    for kind, agent_id, moment, call_id in events:
+        if kind == "start":
+            starts[agent_id] = max(moment, starts.get(agent_id, 0.0))
+        elif kind == "resume":
+            sends.append((call_id, agent_id, moment))
+        elif kind == "refused":
+            refused_calls.add(call_id)
+        else:
+            notes.setdefault(agent_id, []).append(moment)
     # Возврат, который хук отклонил, помощника не поднял: без этого он вечно
     # «идёт» — уведомления о конце после него не будет.
     for call_id, agent_id, moment in sends:
@@ -379,42 +384,13 @@ def _description(path) -> str:
     return " ".join(str(_meta(path).get("description") or "").split())
 
 
-def _launch_calls(sources, at: float):
-    """→ ({id вызова: (момент, описание)}, {id вызовов, у которых есть результат}).
-
-    Запуск помощника не фоном виден только так: у вызова Agent/Task нет записи
-    tool_result. Фоновый запуск результат получает сразу («launched»), поэтому
-    сюда он попадает закрытым — его ведёт реестр.
-    """
-    calls, answered = {}, set()
-    for path in sources:
-        try:
-            stream = open(path, encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        with stream:
-            for line in stream:
-                if '"tool_result"' in line:
-                    stamp = RECORD_STAMP.search(line)
-                    moment = _epoch(stamp.group(1)) if stamp else None
-                    if moment is None or moment <= at:
-                        answered.update(RESULT_ID.findall(line))
-                elif '"tool_use"' in line and LAUNCH_CALL.search(line):
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    moment = _epoch(record.get("timestamp"))
-                    message = record.get("message")
-                    content = message.get("content") if isinstance(message, dict) else None
-                    if moment is None or moment > at or not isinstance(content, list):
-                        continue
-                    for block in content:
-                        if isinstance(block, dict) and block.get("type") == "tool_use" \
-                                and block.get("name") in LAUNCH_TOOLS:
-                            description = (block.get("input") or {}).get("description") or ""
-                            calls[str(block.get("id"))] = (moment, " ".join(str(description).split()))
-    return calls, answered
+def _launch_calls(record) -> dict:
+    """{id вызова Agent/Task: описание} записи ассистента."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return {str(block.get("id")): " ".join(str((block.get("input") or {}).get("description") or "").split())
+            for block in (content if isinstance(content, list) else [])
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in LAUNCH_TOOLS}
 
 
 def _mtime(path) -> float | None:
@@ -438,10 +414,136 @@ def _is_progress(record) -> bool:
         isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
 
 
-def _last_progress(paths, at: float) -> float | None:
-    moments = [_epoch(r.get("timestamp")) for path in paths
-               for r in _lines(path, ('"assistant"', '"tool_result"')) if _is_progress(r)]
-    return max((m for m in moments if m is not None and m <= at), default=None)
+# ── факты транскрипта и память о них ───────────────────────────────────────
+# Судья спрашивает у транскрипта одно и то же каждую минуту, а сессия с помощниками — сотни
+# мегабайт. Факты накапливаются построчно, поэтому между запусками помнится место и свод до него.
+MEMORY_NAME = "stall-memory.json"
+MEMORY_SESSIONS = 4      # смена, дорабатывающая и запас: судят их, остальное — прошлое
+
+
+def _no_facts() -> dict:
+    """events — для реестра; calls — запуски {id: [момент, описание]}; answered — те из них, у которых есть
+    результат; success, refusal, progress — последние моменты; newest — самая новая учтённая запись."""
+    return {"events": [], "calls": {}, "answered": [], "success": None, "refusal": None, "progress": None, "newest": 0.0}
+
+
+def _latest(facts: dict, name: str, moment: float) -> None:
+    facts[name] = moment if facts[name] is None else max(facts[name], moment)
+
+
+def _fold_line(facts: dict, line: str, at: float) -> None:
+    """Вносит в факты одну строку транскрипта не позже at.
+
+    Результат и отказ помнятся только для своего вызова: он в транскрипте всегда раньше ответа,
+    а чужих tool_result на порядки больше.
+    """
+    if not ('"assistant"' in line or '"tool_result"' in line or any(needle in line for needle in LEDGER_NEEDLES)):
+        return
+    if '"tool_result"' in line:
+        stamp = RECORD_STAMP.search(line)
+        moment = _epoch(stamp.group(1)) if stamp else None
+        if moment is None or moment <= at:
+            facts["answered"] += [call for call in RESULT_ID.findall(line) if call in facts["calls"]]
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return
+    moment = _epoch(record.get("timestamp"))
+    if moment is None or moment > at:
+        return
+    facts["newest"] = max(facts["newest"], moment)
+    if '"tool_result"' not in line and '"tool_use"' in line:
+        facts["calls"].update((call, [moment, description]) for call, description in _launch_calls(record).items())
+    for event in _ledger_events(record):
+        if event[0] != "refused" or any(kind == "resume" and call == event[3] for kind, _, _, call in facts["events"]):
+            facts["events"].append(list(event))
+    kind = record.get("type")
+    if kind == "assistant":
+        _latest(facts, "refusal" if record.get("isApiErrorMessage") or record.get("error") else "success", moment)
+    if _is_progress(record):
+        _latest(facts, "progress", moment)
+
+
+def _facts_of(path, at: float) -> dict:
+    """Факты транскрипта на момент at, чтением целиком; файла нет — пустые."""
+    facts = _no_facts()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                _fold_line(facts, line, at)
+    except OSError:
+        pass   # помощник исчез между перечислением и чтением
+    return facts
+
+
+def _facts_since_mark(reader, path, entry: dict, at: float) -> tuple:
+    """(запись памяти о транскрипте, факты на момент at)."""
+    fresh = reader.appended(path, entry.get("mark"))
+    facts = _no_facts() if fresh.restarted else entry["facts"]
+    for line in fresh.lines:
+        _fold_line(facts, line.decode("utf-8", "replace"), float("inf"))
+    entry = {"mark": fresh.mark, "facts": facts}
+    if fresh.tail:
+        # Недописанная строка судится сейчас, но в память не идёт: её дочитает следующий запуск.
+        facts = copy.deepcopy(facts)
+        _fold_line(facts, fresh.tail.decode("utf-8", "replace"), float("inf"))
+    # Свод знает «сейчас», а спросили о прошлом (или часы писателя впереди) — только чтение целиком.
+    return entry, facts if facts["newest"] <= at else _facts_of(path, at)
+
+
+def session_facts(paths, at: float) -> dict:
+    """{путь: факты} транскриптов сессии без памяти."""
+    return {str(path): _facts_of(path, at) for path in paths}
+
+
+def remembered_facts(paths, at: float) -> dict:
+    """То же, что session_facts, но читается только дописанное с прошлого запуска.
+
+    Память — ускоритель, а не источник: нет её, испорчена, писана другой редакцией судьи или
+    некуда писать — транскрипты читаются целиком.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    try:
+        import append_reader
+        import config
+    except ImportError:
+        return session_facts(paths, at)      # стенд пробы без библиотек
+    memory_path = Path(config.log_dir()) / MEMORY_NAME
+    judge = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    try:
+        memory = json.loads(memory_path.read_text(encoding="utf-8"))
+        sessions = memory["sessions"] if memory["judge"] == judge else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        sessions = {}
+    main_path = str(paths[0])
+    known, entries, facts = sessions.pop(main_path, {}), {}, {}
+    for path in map(str, paths):
+        try:
+            entries[path], facts[path] = _facts_since_mark(append_reader, path, known.get(path, {}), at)
+        except OSError:
+            facts[path] = _no_facts()        # помощник исчез между перечислением и чтением
+    others = [(path, entry) for path, entry in sessions.items() if os.path.exists(path)]
+    recent = dict([*others, (main_path, entries)][-MEMORY_SESSIONS:])
+    _remember(memory_path, {"judge": judge, "sessions": recent})
+    return facts
+
+
+def _remember(memory_path: Path, memory: dict) -> None:
+    """Судей несколько (сторожа, хуки), замка нет: пишется целый файл, и прав любой последний."""
+    try:
+        draft, name = tempfile.mkstemp(dir=memory_path.parent, prefix=MEMORY_NAME + ".")
+    except OSError:
+        return
+    try:
+        with os.fdopen(draft, "w", encoding="utf-8") as stream:
+            json.dump(memory, stream, ensure_ascii=False)
+        os.replace(name, memory_path)
+    except OSError:
+        os.unlink(name)
+
+
+def _newest_of(facts: dict, paths, name: str) -> float | None:
+    return max((facts[str(path)][name] for path in paths if facts[str(path)][name] is not None), default=None)
 
 
 def _with_live_descendants(paths, files, ledger):
@@ -475,16 +577,19 @@ def _is_fresh_work(answered, refused, at: float, fresh_sec: int) -> bool:
     return refused is None or refused <= answered
 
 
-def work_judgement(main_path, at: float, fresh_min: int, hung_min: int = HELPER_HUNG_DEFAULT_MIN) -> Judgement:
+def work_judgement(main_path, at: float, fresh_min: int, hung_min: int = HELPER_HUNG_DEFAULT_MIN,
+                   read_facts=session_facts) -> Judgement:
     """Работа сессии: главная ИЛИ живой помощник; at — момент суждения (epoch).
 
     helpers — идущие (запуск без результата), hung — идущие, но молчащие дольше
     hung_min; обе группы удерживают ротацию, а в `работа_*` входят только свежие
-    ответы.
+    ответы. read_facts — чем читать транскрипты: целиком или с памятью (remembered_facts).
     """
     files = {path.stem[len("agent-"):]: path for path in _helper_files(main_path)}
-    ledger = helper_ledger(main_path, at)
-    calls, answered_calls = _launch_calls([main_path, *files.values()], at)
+    facts = read_facts([main_path, *files.values()], at)
+    ledger = _ledger_of(event for found in facts.values() for event in found["events"])
+    calls = {call: info for found in facts.values() for call, info in found["calls"].items()}
+    answered_calls = {call for found in facts.values() for call in found["answered"]}
     open_calls = {call: info for call, info in calls.items() if call not in answered_calls}
     fresh_sec, hung_sec = fresh_min * 60, hung_min * 60
     live, hung, ages = [], [], []
@@ -499,9 +604,9 @@ def work_judgement(main_path, at: float, fresh_min: int, hung_min: int = HELPER_
         if entry.activated_at is None or entry.notified_at is not None:
             continue
         path = files.get(agent_id)
-        answered, refused = _answers(path, at) if path else (None, None)
+        answered, refused = (facts[str(path)][name] if path else None for name in ("success", "refusal"))
         started = entry.started_at if entry.started_at is not None else entry.activated_at
-        written = _last_progress(_with_live_descendants([path], files, ledger), at) if path else None
+        written = _newest_of(facts, _with_live_descendants([path], files, ledger), "progress") if path else None
         silent_since = max(started, written) if written is not None else started
         helper = _make_helper(agent_id, _description(path) if path else "", answered, started, silent_since, at)
         place(helper, answered, refused, at - silent_since, bool(path) and _orphan(path, ledger))
@@ -516,10 +621,8 @@ def work_judgement(main_path, at: float, fresh_min: int, hung_min: int = HELPER_
         # Без метки вызова в .meta.json помощник не фоном — любой посторонний файл,
         # тронутый после запуска: старее запуска он принадлежать этому вызову не может.
         mine = mine or [outside[a] for a in stray if (_mtime(outside[a]) or 0) >= moment]
-        answers = [_answers(path, at) for path in mine]
-        answered = max((a for a, _ in answers if a is not None), default=None)
-        refused = max((r for _, r in answers if r is not None), default=None)
-        written = _last_progress(_with_live_descendants(mine, files, ledger), at)
+        answered, refused = _newest_of(facts, mine, "success"), _newest_of(facts, mine, "refusal")
+        written = _newest_of(facts, _with_live_descendants(mine, files, ledger), "progress")
         silent_since = max(moment, written) if written is not None else moment
         place(_make_helper(call, description, answered, moment, silent_since, at),
               answered, refused, at - silent_since, any(_orphan(path, ledger) for path in mine))
@@ -530,14 +633,14 @@ def work_judgement(main_path, at: float, fresh_min: int, hung_min: int = HELPER_
             written = _mtime(outside[agent_id])
             if written is None or 0 <= at - written >= fresh_sec:
                 continue    # файл, не тронутый дольше порога, свежего ответа не несёт
-            answered, _ = _answers(outside[agent_id], at)
+            answered = facts[str(outside[agent_id])]["success"]
             if answered is not None and at - answered < fresh_sec:
                 unknown.append(agent_id)
         if unknown:
             raise LedgerRefusal(
                 f"отказ: в реестре помощников нет {len(unknown)} живых транскриптов "
                 f"(моложе {fresh_min} мин): {', '.join(unknown)} — формат записи запуска сменился?")
-    main_answered, _ = _answers(main_path, at)
+    main_answered = facts[str(main_path)]["success"]
     main_min = None
     if main_answered is not None:
         ages.append(max(0, at - main_answered))
@@ -684,7 +787,7 @@ def _work_cli(argv) -> int:
     if path is None:
         return 1
     try:
-        judgement = work_judgement(path, at, fresh_minutes(), hung_minutes())
+        judgement = work_judgement(path, at, fresh_minutes(), hung_minutes(), remembered_facts)
     except LedgerRefusal as refusal:
         print(refusal, file=sys.stderr)
         return 3

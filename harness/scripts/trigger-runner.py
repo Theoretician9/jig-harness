@@ -42,10 +42,6 @@ LAUNCHES = ("фон", "юнит")
 # Сторож не знает про тик исполнителя: минута между проверками входит в срок как есть.
 TICK_MIN = 1
 DEFAULT_MARGIN = 2
-# Журнал прогонов читается с конца кусками, пока не встретится строка старше окна.
-RUNS_CHUNK_BYTES = 1 << 20
-# Час сверх окна: строки пишут разные процессы, и порядок их в файле не строго по времени.
-RUNS_WINDOW_SLACK_H = 1
 MEASURE_TIMEOUT_DEFAULT_S = 20
 # Чужие юниты ОС, которых нет в журнале прогонов, спрашиваем у systemd.
 SYSTEM_UNITS = {"apt-daily-upgrade": "apt-daily-upgrade.service"}
@@ -101,51 +97,16 @@ def runs_window_h(table: dict, conf: dict) -> float:
             widths.append(row_window_h(row or {}, conf))
         except (KeyError, ValueError, TypeError, AttributeError):
             continue  # кривую строку судит её решение «ошибка»; окно — по остальным
-    return max(widths) + RUNS_WINDOW_SLACK_H
-
-
-def older_than(chunk: bytes, since: float, starts_file: bool) -> bool:
-    """Первая целая строка куска старше since? Первая строка куска из середины файла оборвана."""
-    lines = chunk.split(b"\n")[:-1]
-    rows = process_load.jsonl_rows(line.decode("utf-8", "replace") for line in (lines if starts_file else lines[1:]))
-    stamp = next((ts for ts in (process_load.parse_ts(row.get("ts")) for row in rows) if ts is not None), None)
-    return stamp is not None and stamp < since
-
-
-def tail_since(path: str, since: float) -> tuple:
-    """(строки файла с конца до первой строки старше since, дошли ли до неё)."""
-    try:
-        handle = open(path, "rb")
-    except FileNotFoundError:
-        return [], False
-    with handle:
-        pos, chunks, reached = handle.seek(0, os.SEEK_END), [], False
-        while pos > 0 and not reached:
-            step = min(RUNS_CHUNK_BYTES, pos)
-            pos -= step
-            handle.seek(pos)
-            chunks.append(handle.read(step))
-            reached = older_than(chunks[-1], since, pos == 0)
-    lines = b"".join(reversed(chunks)).decode("utf-8", "replace").splitlines()
-    return (lines[1:] if pos > 0 else lines), reached
-
-
-def read_run_lines(path: str, since: float) -> list:
-    """Журнал прогонов не моложе since; начало окна до ротации — в архиве .1 (process-dispatcher)."""
-    lines, reached = tail_since(path, since)
-    if reached:
-        return lines
-    return tail_since(path + ".1", since)[0] + lines
+    return max(widths)
 
 
 def build_tick(now: float, table: dict) -> Tick:
     values = config.конфиг()
-    runs = os.path.join(events.log_dir(), "process-runs.jsonl")
     since = now - runs_window_h(table, config.из_файла(config.путь_harness_conf())) * 3600
     return Tick(
         now=now,
         # Жив ли pid, судит настоящее время машины, а не подменные часы.
-        last=process_state.last_runs(read_run_lines(runs, since), "/proc"),
+        last=process_state.last_runs(process_load.read_since(events.log_dir(), "process-runs", since), "/proc"),
         marks_dir=config.heartbeat_dir(),
         git_dir=os.environ.get("TRIGGER_GIT_DIR") or values.get("PROJECT_DIR") or str(HERE.parent),
         uptime_file=os.environ.get("TRIGGER_UPTIME_FILE") or "/proc/uptime",

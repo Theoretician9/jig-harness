@@ -54,7 +54,10 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import config  # noqa: E402
 import events  # noqa: E402
 import launch_plan_lib  # noqa: E402
+import parallel_tasks  # noqa: E402
+import process_load  # noqa: E402
 import rotation_flag  # noqa: E402
+import yaml_fast  # noqa: E402
 from cards import dev_map_ids  # noqa: E402
 
 SRC = "harness/demons/speed_mode.py"
@@ -210,15 +213,24 @@ def step_above(steps: list, value: int):
 
 # ───────────────────────── счёт задач (3.2) ─────────────────────────
 
-def load_cards() -> list:
+def read_map() -> dict:
+    """Карта одним чтением на проход; разбираются только карточки не из памяти, общей с work-queue.py."""
     path = Path(os.environ.get("HARNESS_DEVMAP") or ROOT / "dev-map.yaml")
     try:
-        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-        tree = yaml.load(path.read_text(encoding="utf-8"), Loader=loader) or {}
+        return yaml_fast.load_map(path.read_text(encoding="utf-8"),
+                                  Path(events.log_dir()) / parallel_tasks.CARDS_MEMORY) or {}
     except (OSError, yaml.YAMLError) as exc:
         raise MeasureError(f"карта {path} не читается: {exc}") from exc
+
+
+def cards_of(tree: dict) -> list:
     return [(line.get("id"), card) for line in tree.get("lines") or []
             for card in line.get("tasks") or [] if isinstance(card, dict)]
+
+
+def load_queue():
+    """Прибор очереди модулем: отдельный процесс прочёл бы карту второй раз."""
+    return load_script("work_queue", os.environ.get("WORK_QUEUE_BIN") or "work-queue.py")
 
 
 def meta_index(transcripts, session) -> dict:
@@ -299,31 +311,6 @@ def count_launches(now: float, data: dict, card_ids: set) -> dict:
     return {"tasks": tasks, "phantoms": phantoms}
 
 
-def run_work_queue() -> tuple[list, list, int]:
-    """(готовые id по порядку, строки «битая зависимость», число зависимостей в карте)."""
-    queue = os.environ.get("WORK_QUEUE_BIN") or str(ROOT / "scripts" / "work-queue.py")
-    devmap = os.environ.get("HARNESS_DEVMAP") or str(ROOT / "dev-map.yaml")
-    try:
-        done = subprocess.run([sys.executable, queue, devmap, "--готовые", "--битые"],
-                              capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise MeasureError(f"work-queue не ответил: {exc}") from exc
-    if done.returncode != 0:
-        raise MeasureError(f"work-queue код {done.returncode}: {done.stderr.strip()[-200:]}")
-    lines = done.stdout.splitlines()
-    try:
-        count = int(lines[0].split(":")[1])
-    except (IndexError, ValueError) as exc:
-        raise MeasureError("work-queue: нет строки «готовых: N»") from exc
-    ready, broken, deps = lines[1:1 + count], [], 0
-    for line in lines[1 + count:]:
-        if line.startswith("битая зависимость:"):
-            broken.append(line.split(": ", 1)[1])
-        elif line.startswith("зависимостей в карте:"):
-            deps = int(line.split(":")[1])
-    return ready, broken, deps
-
-
 # Подкаталоги очереди слияния, где ветка ждёт поезда: заявка, взятая в пачку, удержанная при красном master.
 MERGE_WAITING = ("заявки", "взяты", "держатся")
 # Тревога «очередь не перенесла ветку» и имя rb-ветки переноса — как их пишет scripts/merge-queue.py.
@@ -390,7 +377,8 @@ def busy_batches(cards: list, busy: set) -> set:
 def claimed_cards(now: float) -> set:
     """id карточек со свежей заявкой на файл: смену без помощника журнал запусков не видит."""
     window = conf_float("FILE_CLAIM_MIN", 60) * 60
-    rows = read_tail_rows(Path(events.log_dir()) / "заявки-на-файлы.jsonl", ('"file.claim"',))
+    lines = process_load.read_since(events.log_dir(), "заявки-на-файлы", now - window)
+    rows = process_load.jsonl_rows(line for line in lines if '"file.claim"' in line)
     return {r.get("task") for r in rows if r.get("event") == "file.claim" and r.get("outcome") == "ok"
             and 0 <= now - (parse_ts(r.get("ts")) or 0) <= window}
 
@@ -415,18 +403,51 @@ def recent_commit_cards(now: float) -> set:
     return set(dev_map_ids(done.stdout))
 
 
-def code_commits(project: str, *revisions: str) -> dict:
-    """id карточки → её коммиты кода; ключ — время автора и заголовок: перенос очереди меняет sha, не их."""
-    done = subprocess.run(["git", "-C", project, "log", "--format=%x1e%at %s%x1f%B", *revisions, "--", ".",
-                           *(f":(exclude){p}" for p in DATA_PATHS)], capture_output=True, text=True, timeout=60)
+def git_lines(project: str, *args: str, given: str | None = None) -> str:
+    done = subprocess.run(["git", "-C", project, *args], input=given, capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
-        raise MeasureError(f"git log слитого: {done.stderr.strip()[-200:]}")
-    found = {}
-    for row in done.stdout.split("\x1e")[1:]:
-        key, body = row.split("\x1f", 1)
-        for task_id in dev_map_ids(body):
-            found.setdefault(task_id, set()).add(key)
-    return found
+        raise MeasureError(f"git {args[0]} слитого: {done.stderr.strip()[-200:]}")
+    return done.stdout
+
+
+# Что тронул коммит, не меняется никогда: история спрашивается один раз, дальше — только новые коммиты.
+COMMITS_MEMORY = Path(parallel_tasks.CARDS_MEMORY).with_name("commits.json")
+
+
+def commit_facts(project: str, commits: list) -> dict:
+    """sha → [ключ, id карточек…] коммита кода; пустой список — тронул одни данные или карточки не назвал.
+    Ключ — время автора и заголовок: перенос очереди меняет sha, не их."""
+    path = Path(events.log_dir()) / COMMITS_MEMORY
+    memory = read_state(path) or {}
+    known = memory.get("commits") or {} if memory.get("data_paths") == list(DATA_PATHS) else {}
+    new = [sha for sha in commits if sha not in known]
+    if not new:
+        return known
+    known = {sha: known.get(sha, []) for sha in commits}
+    text = git_lines(project, "log", "--no-walk=unsorted", "--ignore-missing", "--stdin", "--format=%x1e%H%x1f%at %s%x1f%B",
+                     "--", ".", *(f":(exclude){p}" for p in DATA_PATHS), given="\n".join(new))
+    for row in text.split("\x1e")[1:]:
+        sha, key, body = row.split("\x1f", 2)
+        if ids := dev_map_ids(body):
+            known[sha] = [key, *ids]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_state(path, {"data_paths": DATA_PATHS, "commits": known})
+    return known
+
+
+def code_commits(project: str) -> tuple[dict, dict]:
+    """(слитое, неслитое в ветках): id карточки → ключи её коммитов кода."""
+    merged = git_lines(project, "rev-list", "master").split()
+    unmerged = git_lines(project, "rev-list", "--branches", "--not", "master").split()
+    facts = commit_facts(project, merged + unmerged)
+
+    def by_card(commits: list) -> dict:
+        found = {}
+        for key, *ids in filter(None, map(facts.get, commits)):
+            for task_id in ids:
+                found.setdefault(task_id, set()).add(key)
+        return found
+    return by_card(merged), by_card(unmerged)
 
 
 def merged_idle_cards(cards: list, busy: set) -> set:
@@ -438,8 +459,7 @@ def merged_idle_cards(cards: list, busy: set) -> set:
     project = config.конфиг().get("PROJECT_DIR") or str(ROOT)
     if not idle or not (Path(project) / ".git").exists():
         return set()
-    merged = code_commits(project, "master")
-    unmerged = code_commits(project, "--branches", "--not", "master")
+    merged, unmerged = code_commits(project)
     return {i for i in idle & set(merged) if unmerged.get(i, set()) <= merged[i]}
 
 
@@ -467,10 +487,10 @@ def waiting_answer(mine: list, queue) -> list:
     return sorted(rows)
 
 
-def later_phase_cards(status: dict) -> set:
+def later_phase_cards(queue, status: dict) -> set:
     """id фаз план_работ после первой открытой: план идёт фазами, а не весом.
     План читает прибор очереди (одно место чтения work-plan.yaml)."""
-    plan = load_script("work_queue", "work-queue.py").план_работ(os.environ.get("SPEED_WORK_PLAN"))
+    plan = queue.план_работ(os.environ.get("SPEED_WORK_PLAN"))
     later, open_seen = set(), False
     for phase in plan:
         ids = phase.get("задачи") or []
@@ -481,7 +501,8 @@ def later_phase_cards(status: dict) -> set:
 
 
 def gather(now: float, data: dict, want_ready: bool = True) -> dict:
-    cards = load_cards()
+    tree, queue = read_map(), load_queue()
+    cards = cards_of(tree)
     line = config.активная_линия()
     mine = [card for line_id, card in cards if not line or line_id == line]
     status = {card.get("id"): card.get("status") for card in mine}
@@ -499,12 +520,11 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     # Начатые — wip активной линии: с помощником или брошенные недоделанными. Новое берут, только пока их мало.
     # Поданное, заявленное или закоммиченное сменой, поздняя фаза плана и зонтик (работу ведут
     # дети) — не свободная работа: их не предлагают. Ждущее ответа места не занимает.
-    queue = load_script("work_queue", "work-queue.py")
     queued = queued_cards(cards) & set(status)
     claimed = (claimed_cards(now) | recent_commit_cards(now)) & {i for i, st in status.items() if st in ("plan", "wip")}
     blocked = {card.get("id") for _, card in cards if queue.card_blocker(card)}
     umbrellas = umbrella_cards(cards)
-    later = later_phase_cards({card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
+    later = later_phase_cards(queue, {card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
     own = {i: st for i, st in status.items() if i not in umbrellas}
     started = sorted(i for i, st in own.items() if st == "wip" and i not in queued | claimed | blocked | later)
     idle_waiting = waiting - launched
@@ -516,7 +536,8 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     if not want_ready:
         return snap
     snap["started"] = sorted(set(started) - merged_idle_cards(cards, launched))
-    ready, snap["broken"], snap["deps"] = run_work_queue()
+    ready = queue.ready_ids(tree)
+    snap["broken"], snap["deps"] = queue.broken_dependencies(tree)
     bound = busy_batches(cards, launched | claimed | {i for i, st in status.items() if st == "wip"})
     # Код харнеса у копии чинит строитель харнеса (alert-task.py for_builder): смене копии брать нечего.
     foreign = {card.get("id") for _, card in cards if card.get("исполнитель") == "строитель"}
@@ -649,7 +670,8 @@ def facts() -> dict:
 
 
 def file_warnings(now: float) -> int:
-    rows = read_tail_rows(Path(events.log_dir()) / "заявки-на-файлы.jsonl", ("file.claim.warn",))
+    lines = process_load.read_since(events.log_dir(), "заявки-на-файлы", now - 1800)
+    rows = process_load.jsonl_rows(line for line in lines if "file.claim.warn" in line)
     return sum(1 for r in rows if r.get("event") == "file.claim.warn"
                and 0 <= now - (parse_ts(r.get("ts")) or 0) <= 1800)
 

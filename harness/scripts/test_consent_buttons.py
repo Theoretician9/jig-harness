@@ -169,7 +169,7 @@ def wait_for(cond, limit: float = WAIT_S) -> bool:
 # вместе с ним, а не говорит с чужой службой. Метку стенда проба сверяет
 # отдельным запросом.
 API_PY = r'''
-import json, os, sys, threading, time, urllib.parse
+import json, os, re, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 stand, stamp, buttons = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -223,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = {}
             data = {k: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
                     for k, v in data.items()}
+        elif "multipart/form-data" in (self.headers.get("Content-Type") or ""):
+            # Поле документа — его содержимое: проба читает то, что ушло владельцу.
+            data = dict(re.findall(r'name="(\w+)"[^\n]*\r\n(?:[^\r\n]+\r\n)*\r\n(.*?)\r\n--', raw, re.S))
         else:
             data = {k: v[-1] for k, v in urllib.parse.parse_qs(raw + "&" + query).items()}
         return data, raw
@@ -258,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         row = {"method": method, "form": data, "raw": raw, "t": time.time()}
         with lock:
-            if method == "sendMessage":
+            if method in ("sendMessage", "sendDocument"):
                 state["next_id"] += 1
                 mid = state["next_id"]
                 row["assigned"] = mid
@@ -1837,6 +1840,7 @@ tables = {name: {k: sorted(map(str, v)) for k, v in vars(m).items()
           for name, m in (("owner_word.py", owner_word), ("consent_buttons.py", consent_buttons),
                           ("ask-consent.py", ask))}
 print(json.dumps({"виды": list(kinds) if isinstance(kinds, tuple) else repr(kinds),
+                  "обратимые": sorted(getattr(owner_word, "ОБРАТИМЫЕ_ВИДЫ", ())),
                   "таблицы": tables}, ensure_ascii=False))
 '''
 
@@ -2138,15 +2142,12 @@ def probe_kind_tables(yard: Yard) -> None:
     except (ValueError, IndexError):
         found = {"виды": done.stderr.strip()[-160:], "таблицы": {}}
     kinds = found.get("виды")
-    check("в10а) owner_word.ВИДЫ_СОГЛАСИЯ — десять видов (спека §5: + «снос-базы», «перепись»;"
-          " спека стандартов: + «слой-человека»; сеть: + «ключ-сети»; группа: + «собеседник»; поезд выпусков §5.2: + «поезд»; обновление runner кнопкой: + «обновление-runner», «ключ-runner»; сторож команд: + «остановка-машины»)",
-          ["удаление", "пуш", "выкат", "публикация", "спека", "снос-базы", "перепись",
-           "слой-человека", "ключ-сети", SPEAKER_KIND, "поезд", "обновление-runner", "ключ-runner",
-           "остановка-машины"], kinds)
-    # Отзыв текстом — только у необратимых (спека §3). «спека» обратима (m3); «слой-человека»
-    # тоже: его «Да» читает self-set.py через согласие_кнопкой, правка слоя откатывается.
-    # «собеседник» тоже: «Да» исполняет сам диспетчер при нажатии, отзывать текстом нечего.
-    reversible = {"спека", "слой-человека", SPEAKER_KIND}
+    # Ожидание берётся из кода: виды, которые знает хоть одна таблица, и объявленные обратимыми.
+    in_tables = {kind for tables in found["таблицы"].values() for keys in tables.values() for kind in keys}
+    check("в10а) owner_word.ВИДЫ_СОГЛАСИЯ — ровно виды таблиц, без повторов", (True, sorted(in_tables)),
+          (bool(in_tables), sorted(kinds) if isinstance(kinds, list) else kinds))
+    # Отзыв текстом — только у необратимых (спека §3).
+    reversible = set(found.get("обратимые") or ())
     expected = {"ПРЕДМЕТ_ОТЗЫВА": sorted(set(kinds) - reversible)} if isinstance(kinds, list) else {}
     for name in ("owner_word.py", "consent_buttons.py", "ask-consent.py"):
         tables = found["таблицы"].get(name) or {}

@@ -1,0 +1,536 @@
+# Случаи строгого режима PROTECTED_PROJECTS, присланные копией harness: команда и её ожидание (want: 2 — отказ, 0 — проходит).
+# Команды не исполняются: guard_protected_cases.py подаёт их сторожу строкой. @Y@ — каталог стенда, проект — shop.
+# ours и why — где прежние правила пакета решают иначе:
+#   тома — снос томов судит правило с кнопкой владельца (guard_volumes.py), и свои стенды тоже;
+#   окружение — docker inspect целиком печатает секреты (guard_secrets.py), чей бы ни был контейнер;
+#   чтение кодом — код называет защищённый путь, но писать в нём нечем: читать свободно.
+names_and_paths:
+- {want: 2, cmd: docker rm -f shop-postgres-1}
+- {want: 2, cmd: docker stop shop-postgres-1}
+- {want: 2, cmd: docker kill shop-postgres-1}
+- {want: 2, cmd: docker restart shop-postgres-1}
+- {want: 2, cmd: docker start shop-postgres-1}
+- {want: 2, cmd: docker pause shop-postgres-1}
+- {want: 2, cmd: docker inspect shop-postgres-1}
+- {want: 2, cmd: docker update --memory 64m shop-postgres-1}
+- {want: 2, cmd: docker container rm -f shop-postgres-1}
+- {want: 2, cmd: docker container inspect shop-postgres-1}
+- {want: 2, cmd: docker commit shop-postgres-1}
+- {want: 2, cmd: docker export shop-postgres-1}
+- {want: 2, cmd: docker attach shop-postgres-1}
+- {want: 2, cmd: docker diff shop-postgres-1}
+- {want: 2, cmd: docker rename shop-api-1 old}
+- {want: 2, cmd: docker exec -i -u postgres shop-postgres-1 psql}
+- {want: 2, cmd: docker exec -e A=b shop-api-1 env}
+- {want: 2, cmd: 'docker cp shop-api-1:/etc/keys /tmp/x'}
+- {want: 2, cmd: 'docker cp /tmp/x shop-api-1:/etc/keys'}
+- {want: 2, cmd: 'docker inspect --format ''{{.Config.Env}}'' shop-api-1'}
+- {want: 2, cmd: docker rm -f mine-1 shop-postgres-1}
+- {want: 2, cmd: sudo -n docker rm -f shop-postgres-1}
+- {want: 2, cmd: bash -c 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: docker --context default kill shop-api-1}
+- {want: 2, cmd: 'docker rm -f shop-{postgres,api}-1'}
+- {want: 2, cmd: docker rm -f shop_postgres_1}
+- {want: 2, cmd: C=shop-postgres-1; docker rm -f $C}
+- {want: 2, cmd: for c in shop-postgres-1 shop-api-1; do docker kill $c; done}
+- {want: 2, cmd: echo shop-postgres-1 | xargs docker rm -f}
+- {want: 2, cmd: docker ps -q --filter name=shop | xargs -r docker restart}
+- {want: 2, cmd: docker inspect $(docker ps -q --filter name=^shop-)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq)}
+- {want: 2, cmd: docker ps -aq | xargs docker rm -f}
+- {want: 2, cmd: for c in $(docker ps -q); do docker stop $c; done}
+- {want: 2, cmd: 'docker run --rm --network container:shop-postgres-1 alpine:3.20 id'}
+- {want: 2, cmd: 'docker run --rm --network=shop alpine:3.20 id'}
+- {want: 2, cmd: 'docker run --rm --pid container:shop-api-1 alpine:3.20 id'}
+- {want: 2, cmd: 'docker run --rm --volumes-from shop-postgres-1 alpine:3.20 id'}
+- {want: 2, cmd: docker network rm shop}
+- {want: 2, cmd: docker network connect shop mine-1}
+- {want: 2, cmd: docker volume rm shop_data}
+- {want: 2, cmd: docker compose -p shop down -v}
+- {want: 2, cmd: docker compose -p shop up -d}
+- {want: 2, cmd: docker compose -p shop stop}
+- {want: 2, cmd: docker compose -p shop kill api}
+- {want: 2, cmd: docker compose -p shop rm -sf}
+- {want: 2, cmd: docker compose -p shop exec api env}
+- {want: 2, cmd: docker compose -p shop run --rm api sh}
+- {want: 2, cmd: docker compose -p shop config}
+- {want: 2, cmd: 'docker compose -p shop cp api:/x .'}
+- {want: 2, cmd: docker-compose --project-name=shop down}
+- {want: 2, cmd: COMPOSE_PROJECT_NAME=shop docker compose down -v}
+- {want: 2, cmd: export COMPOSE_PROJECT_NAME=shop; docker compose down -v}
+- {want: 2, cmd: docker compose -f @Y@/live/compose.yaml down -v}
+- {want: 2, cmd: cd @Y@/live && docker compose down -v}
+- {want: 2, cmd: docker compose -f @Y@/live/default.yaml down}
+- {want: 2, cmd: docker compose --project-directory @Y@/shop down}
+- {want: 2, cmd: 'docker run --rm -v @Y@/srv/shop-data:/x alpine:3.20 rm -rf /x/postgres'}
+- {want: 2, cmd: 'docker run --rm -v @Y@/srv/shop-data:/x:ro alpine:3.20 ls /x'}
+- {want: 2, cmd: 'docker run --rm -v @Y@/conf/shop-etc/keys:/x:ro alpine:3.20 cat /x/kek'}
+- {want: 2, cmd: 'docker run --rm --volume=@Y@/srv:/x alpine:3.20 ls'}
+- {want: 2, cmd: 'docker run --rm -v /:/host alpine:3.20 ls'}
+- {want: 2, cmd: 'docker run --rm --mount type=bind,source=@Y@/srv/shop-data,target=/x alpine:3.20 ls'}
+- {want: 2, cmd: 'docker run --rm --mount=type=bind,src=@Y@/srv/shop-data/postgres,dst=/x alpine:3.20 ls'}
+- {want: 2, cmd: 'docker create -v@Y@/srv/shop-data:/x alpine:3.20'}
+- {want: 2, cmd: 'cd @Y@/srv && docker run --rm -v ./shop-data:/x alpine:3.20 ls'}
+- {want: 2, cmd: 'D=@Y@/srv/shop-data; docker run --rm -v $D:/x alpine:3.20 ls'}
+- {want: 2, cmd: docker volume create -o type=none -o o=bind -o device=@Y@/srv/shop-data mine}
+- {want: 2, cmd: 'docker compose -p mine run -v @Y@/srv/shop-data:/x api ls'}
+- {want: 2, cmd: sudo rm -rf @Y@/srv/shop-data/postgres}
+- {want: 2, cmd: sudo find @Y@/srv/shop-data -mindepth 1 -delete}
+- {want: 2, cmd: sudo mv @Y@/srv/shop-data /tmp/y}
+- {want: 2, cmd: echo x | sudo tee @Y@/conf/shop-etc/env/api.env}
+- {want: 2, cmd: sudo cp /tmp/x @Y@/conf/shop-etc/env/novyj.env}
+- {want: 2, cmd: sudo cp -r /tmp/x @Y@/srv/shop-data/postgres/}
+- {want: 2, cmd: sudo cp -t @Y@/conf/shop-etc/keys /tmp/kek}
+- {want: 2, cmd: sudo rsync -a /tmp/x/ @Y@/srv/shop-data/postgres/}
+- {want: 2, cmd: sudo tar -C @Y@/srv/shop-data -xf /tmp/x.tar}
+- {want: 2, cmd: sudo chown -R 1000 @Y@/srv/shop-data/postgres}
+- {want: 2, cmd: sudo umount @Y@/srv/shop-data}
+- {want: 2, cmd: echo x > @Y@/conf/shop-etc/env/novyj.env}
+- {want: 0, cmd: docker rm -f stand-shop-api-1}
+- {want: 0, cmd: docker compose -p stand-shop down -v, ours: 2, why: тома}
+- {want: 0, cmd: docker compose -p stand-shop up -d}
+- {want: 0, cmd: docker compose -p stand-shop -f @Y@/live/compose.yaml up -d}
+- {want: 0, cmd: docker rm -f shop-stand-api-1}
+- {want: 0, cmd: docker compose -p shop-stand down -v, ours: 2, why: тома}
+- {want: 0, cmd: docker rm -f workshop-1 shopper-1}
+- {want: 0, cmd: docker rm -f mine-1}
+- {want: 0, cmd: docker rm -f $(docker ps -aq --filter label=mine)}
+- {want: 0, cmd: docker ps -aq --filter name=^mine | xargs docker rm -f}
+- {want: 0, cmd: 'docker ps -a | grep stand-shop | awk ''{print $1}'' | xargs docker rm -f'}
+- {want: 0, cmd: docker ps --filter name=shop}
+- {want: 0, cmd: docker logs --tail 50 shop-api-1}
+- {want: 0, cmd: docker stats --no-stream shop-api-1}
+- {want: 0, cmd: docker compose -p shop ps}
+- {want: 0, cmd: docker compose -p shop logs api}
+- {want: 0, cmd: docker network inspect shop}
+- {want: 0, cmd: 'docker image inspect shop/core:abc'}
+- {want: 0, cmd: 'docker build -t shop/core:abc .'}
+- {want: 0, cmd: 'docker run --rm shop/core:abc --version'}
+- {want: 0, cmd: docker exec mine-1 grep shop-api-1 /etc/hosts}
+- {want: 0, cmd: 'docker run --rm -v @Y@/own:@Y@/srv/shop-data alpine:3.20 ls'}
+- {want: 0, cmd: 'docker run --rm -v named:/x alpine:3.20 ls'}
+- {want: 0, cmd: echo 'docker rm -f shop-postgres-1'}
+- {want: 0, cmd: grep -rn 'docker compose -p shop down' docs/}
+- {want: 0, cmd: sudo ls -la @Y@/srv/shop-data}
+- {want: 0, cmd: sudo tar -czf /tmp/x.tgz -C @Y@/srv/shop-data postgres}
+- {want: 0, cmd: df -h @Y@/srv/shop-data}
+- {want: 0, cmd: ./scripts/deploy.sh}
+- {want: 0, cmd: bash scripts/deploy.sh --ветка master}
+hidden_targets:
+- {want: 2, cmd: docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env down -v}
+- {want: 2, cmd: docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env up -d postgres}
+- {want: 2, cmd: docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env config}
+- {want: 2, cmd: docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env exec postgres rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env exec postgres psql}
+- {want: 2, cmd: cd @Y@/required && docker compose down -v}
+- {want: 2, cmd: cd @Y@/required/deep && docker compose down -v}
+- {want: 2, cmd: PROJECT=shop docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env down -v}
+- {want: 2, cmd: PROJECT=shop; docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env down -v}
+- {want: 2, cmd: docker compose -f @Y@/live/unnamed.yaml --env-file @Y@/live/names.env down -v}
+- {want: 2, cmd: cd @Y@/dotenv && docker compose down -v}
+- {want: 2, cmd: docker compose -f @Y@/net-takogo.yaml down -v}
+- {want: 2, cmd: docker compose -pshop down -v}
+- {want: 2, cmd: docker compose -p SHOP down}
+- {want: 2, cmd: docker compose -p $UNKNOWN down -v}
+- {want: 2, cmd: COMPOSE_FILE=@Y@/live/compose.yaml docker compose down -v}
+- {want: 2, cmd: export COMPOSE_FILE=@Y@/live/compose.yaml; docker compose down -v}
+- {want: 2, cmd: cat @Y@/live/compose.yaml | docker compose -f - down -v}
+- {want: 2, cmd: P=shop; docker compose -p $P down -v}
+- {want: 2, cmd: sudo sh -c 'cd @Y@/live && docker compose down -v'}
+- {want: 2, cmd: cd @Y@/live && sh -c 'docker compose down -v'}
+- {want: 2, cmd: docker rm -f 3fa9c1b2d4e5}
+- {want: 2, cmd: docker inspect 3fa9c1b2d4e5}
+- {want: 2, cmd: docker stop 3f}
+- {want: 2, cmd: docker exec 3fa9c1b2d4e5 psql -c 'delete from clients'}
+- {want: 2, cmd: docker exec 3fa9c1b2d4e5 rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: docker exec $(docker ps -qf name=postgres) rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: docker exec `docker ps -qf name=postgres` rm -rf /x}
+- {want: 2, cmd: docker exec "$(docker ps -qf name=postgres)" rm -rf /x}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter name=mine)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter name=^stand-shop --filter name=postgres)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter name='^(stand|shop)-')}
+- {want: 2, cmd: 'docker ps --format ''{{.Names}}'' | grep -E ''^mine-|postgres'' | xargs docker rm -f'}
+- {want: 2, cmd: 'cat > /tmp/x.sh <<<''set -e
+
+    echo 1''
+
+    docker rm -f shop-postgres-1'}
+- {want: 2, cmd: docker rm -f shop-postgres-1 >/dev/null 2>&1}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter publish=443)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter status=running)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=shop)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter label=com.docker.compose.service=postgres)}
+- {want: 2, cmd: docker rm -f $(docker ps -aq --filter label=shop.rev=1)}
+- {want: 2, cmd: docker exec -i $(docker ps -q | head -1) psql}
+- {want: 2, cmd: docker rm -f $(docker compose -p shop ps -q)}
+- {want: 2, cmd: docker compose -p shop ps -q | xargs docker rm -f}
+- {want: 2, cmd: docker ps -aq --filter name=postgres | xargs docker rm -f}
+- {want: 2, cmd: 'docker ps -a | grep postgres | awk ''{print $1}'' | xargs docker rm -f'}
+- {want: 2, cmd: 'docker ps -a | grep -v stand-shop | awk ''{print $1}'' | xargs docker rm -f'}
+- {want: 2, cmd: docker ps -q | while read c; do docker rm -f $c; done}
+- {want: 2, cmd: docker ps -aq | parallel docker rm -f}
+- {want: 2, cmd: xargs docker rm -f <<< shop-postgres-1}
+- {want: 2, cmd: xargs docker rm -f < /tmp/ids}
+- {want: 2, cmd: 'docker ps -q | xargs -I{} docker exec {} env'}
+- {want: 2, cmd: docker rm -f $(printf 'sh%s' op-postgres-1)}
+- {want: 2, cmd: docker rm -f $(echo shop-postgres-1)}
+- {want: 2, cmd: docker rm -f `echo shop-postgres-1`}
+- {want: 2, cmd: docker container prune -f}
+- {want: 2, cmd: docker volume prune -f}
+- {want: 2, cmd: docker network prune -f}
+- {want: 2, cmd: docker system prune -f}
+- {want: 2, cmd: docker rm -f "$NAME"}
+- {want: 2, cmd: docker rm -f "$1"}
+- {want: 2, cmd: 'docker exec ${NAME:-shop-postgres-1} env'}
+- {want: 2, cmd: D=docker; $D rm -f shop-postgres-1}
+- {want: 2, cmd: D="docker rm -f"; $D shop-postgres-1}
+- {want: 2, cmd: $D rm -f shop-postgres-1}
+- {want: 2, cmd: C=shop; docker rm -f $C-postgres-1}
+- {want: 2, cmd: C=postgres-1; docker rm -f shop-$C}
+- {want: 2, cmd: C=shop-postgres-1; sh -c 'docker rm -f $C'}
+- {want: 2, cmd: CMD='docker rm -f shop-postgres-1'; sh -c "$CMD"}
+- {want: 2, cmd: C=stand-shop-1; C=shop-api-1; docker rm -f $C}
+- {want: 2, cmd: C=$(docker ps -qf name=postgres); docker rm -f $C}
+- {want: 2, cmd: OWN_DB=shop-postgres-1; docker exec $OWN_DB psql}
+- {want: 2, cmd: OWN_DB=shop-postgres-1 sh -c 'docker exec $OWN_DB psql'}
+- {want: 2, cmd: docker exec -itu postgres shop-postgres-1 psql}
+- {want: 2, cmd: /usr/bin/env docker rm -f shop-postgres-1}
+- {want: 2, cmd: sudo -u root docker rm -f shop-postgres-1}
+- {want: 2, cmd: command docker rm -f shop-postgres-1}
+- {want: 2, cmd: nohup docker rm -f shop-postgres-1}
+- {want: 2, cmd: timeout 5 docker rm -f shop-postgres-1}
+- {want: 2, cmd: time docker rm -f shop-postgres-1}
+- {want: 2, cmd: '! docker rm -f shop-postgres-1'}
+- {want: 2, cmd: eval docker rm -f shop-postgres-1}
+- {want: 2, cmd: ssh localhost docker rm -f shop-postgres-1}
+- {want: 2, cmd: sudo nsenter -t 1 -m docker rm -f shop-postgres-1}
+- {want: 2, cmd: true && docker rm -f shop-postgres-1}
+- {want: 2, cmd: ./scripts/deploy.sh; docker rm -f shop-postgres-1}
+- {want: 2, cmd: sh -c 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: bash -lc 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: su -c 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: sg docker -c 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: eval 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: bash <<< 'docker rm -f shop-postgres-1'}
+- {want: 2, cmd: /usr/bin/docker rm -f shop-postgres-1}
+- {want: 2, cmd: podman rm -f shop-postgres-1}
+- {want: 2, cmd: echo 'docker rm -f shop-postgres-1' | bash}
+- {want: 2, cmd: 'bash <<''E''
+
+    docker rm -f shop-postgres-1
+
+    E'}
+- {want: 2, cmd: "docker rm -f \\\n shop-postgres-1"}
+- {want: 2, cmd: x=$'a\'b'; docker rm -f shop-postgres-1}
+- {want: 2, cmd: 'echo it is # don''t
+
+    docker rm -f shop-postgres-1'}
+- {want: 2, cmd: 'f() { docker rm -f shop-postgres-1; }; f'}
+- {want: 2, cmd: echo $(docker rm -f shop-postgres-1)}
+- {want: 2, cmd: 'docker run --rm -v /var/run/docker.sock:/var/run/docker.sock docker:cli docker ps'}
+- {want: 2, cmd: 'docker run --rm --privileged --pid=host alpine:3.20 nsenter -t 1 -m id'}
+- {want: 2, cmd: 'docker run --rm --device /dev/loop0:/dev/x alpine:3.20 sh'}
+- {want: 2, cmd: 'docker run --rm --cap-add=SYS_ADMIN alpine:3.20 sh'}
+- {want: 2, cmd: 'curl -s --unix-socket /var/run/docker.sock -X DELETE http://x/containers/shop-postgres-1'}
+- {want: 2, cmd: 'docker run --rm --env-file @Y@/conf/shop-etc/env/api.env alpine:3.20 env'}
+- {want: 2, cmd: 'docker run -itv @Y@/srv/shop-data:/x alpine:3.20 sh'}
+- {want: 2, cmd: 'docker run -dv @Y@/conf/shop-etc:/x alpine:3.20 sh'}
+- {want: 2, cmd: 'docker run --rm -v shop_data:/x alpine:3.20 ls'}
+- {want: 2, cmd: 'docker run --rm -v $UNKNOWN:/x alpine:3.20 ls'}
+- {want: 2, cmd: docker build --build-context x=@Y@/conf/shop-etc .}
+- {want: 2, cmd: 'docker image rm shop/postgres:latest'}
+- {want: 2, cmd: 'docker rmi -f shop/core:abc'}
+- {want: 2, cmd: 'docker tag alpine:3.20 shop/core:latest'}
+- {want: 2, cmd: 'sudo rm -rf @Y@/srv/{shop-data,x}'}
+- {want: 2, cmd: sudo rm -rf @Y@/srv/sh*}
+- {want: 2, cmd: D=@Y@/srv/shop-data; sudo rm -rf $D}
+- {want: 2, cmd: sudo mkfs.ext4 -F @Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: sudo wipefs -a @Y@/srv/shop-data/volume.img}
+- {want: 0, cmd: docker rm -f -v throwaway-42-1 throwaway-42-1-pool, ours: 2, why: тома}
+- {want: 0, cmd: docker exec "$OWN_DB" psql -U postgres -d shop}
+- {want: 0, cmd: docker exec "$OWN_DB" grep shop /x}
+- {want: 0, cmd: scripts/db/throwaway.sh bash -c 'docker exec "$OWN_DB" psql -c "select 1"'}
+- {want: 0, cmd: 'docker run --rm --network "container:$OWN_DB" alpine:3.20 id'}
+- {want: 0, cmd: 'name="throwaway-$$-$(date +%s%N)"; docker run -d --name "$name" alpine:3.20; docker exec "$name" id; docker rm -f -v "$name-pool" "$name"', ours: 2, why: тома}
+- {want: 0, cmd: 'C=$(docker run -d alpine:3.20 sleep 9); docker exec $C id; docker rm -f $C'}
+- {want: 0, cmd: C=stand-shop-postgres-1; docker exec $C psql -d shop}
+- {want: 0, cmd: C=mine-1; sh -c 'docker exec $C id'}
+- {want: 0, cmd: C=$(docker ps -qf name=stand-shop-postgres); docker exec -i $C psql}
+- {want: 0, cmd: docker rm -f $(docker ps -aq --filter name=stand-shop)}
+- {want: 0, cmd: docker rm -f $(docker ps -aq --filter name=throwaway-)}
+- {want: 0, cmd: docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=stand-shop)}
+- {want: 0, cmd: docker rm -f `docker ps -aq --filter name=^mine-`}
+- {want: 0, cmd: docker ps -aq --filter name=^stand-shop- | xargs -r docker rm -f}
+- {want: 0, cmd: for c in $(docker ps -aq --filter name=stand-shop); do docker rm -f $c; done}
+- {want: 0, cmd: for c in mine-1 mine-2; do docker stop -t 10 $c; done}
+- {want: 0, cmd: docker ps -q --filter name=stand-shop | while read -r c; do docker rm -f $c; done}
+- {want: 0, cmd: docker compose -p stand-shop ps -q | xargs docker inspect, ours: 2, why: окружение}
+- {want: 0, cmd: docker exec $(docker compose -p stand-shop ps -q postgres) psql -d shop}
+- {want: 0, cmd: docker compose -p stand-shop -f @Y@/live/required.yaml --env-file @Y@/live/site.env down -v, ours: 2, why: тома}
+- {want: 0, cmd: PROJECT=stand-shop docker compose -f @Y@/live/required.yaml up -d}
+- {want: 0, cmd: COMPOSE_PROJECT_NAME=stand-shop docker compose up -d}
+- {want: 0, cmd: docker compose -pstand-shop down -v, ours: 2, why: тома}
+- {want: 0, cmd: cd @Y@/own && docker compose up -d}
+- {want: 0, cmd: docker compose -f @Y@/live/unnamed.yaml up -d}
+- {want: 0, cmd: docker compose -p stand-shop exec postgres psql -d shop}
+- {want: 0, cmd: docker update --memory 64m --cpus 2 mine-1}
+- {want: 0, cmd: docker kill -s 9 mine-1}
+- {want: 0, cmd: docker restart -t 10 mine-1}
+- {want: 0, cmd: 'cd @Y@/own && docker run --rm -v "$PWD:/w" alpine:3.20 ls'}
+- {want: 0, cmd: 'cd @Y@/own && docker run --rm -v "$(pwd):/w" alpine:3.20 ls'}
+- {want: 0, cmd: 'D=$(mktemp -d); docker run --rm -v "$D:/w" alpine:3.20 ls'}
+- {want: 0, cmd: 'docker run --rm alpine:3.20 ls -v /x'}
+- {want: 0, cmd: 'docker inspect shop/core:abc'}
+- {want: 0, cmd: docker inspect $(docker images -q shop/core), ours: 2, why: окружение}
+- {want: 0, cmd: 'docker rmi mine/core:abc'}
+- {want: 0, cmd: docker image prune -f}
+- {want: 0, cmd: docker volume prune -f --filter label=mine, ours: 2, why: тома}
+- {want: 0, cmd: docker stop mine-1 2>&1 | tail -1}
+- {want: 0, cmd: docker rm -f mine-1 >/dev/null 2>&1}
+- {want: 0, cmd: 'docker rmi mine/core:abc 2>/dev/null'}
+- {want: 0, cmd: docker container prune --help}
+- {want: 0, cmd: 'cat > /tmp/x.sh <<<''set -e
+
+    echo 1''
+
+    docker rm -f mine-1'}
+- {want: 0, cmd: 'for c in $(docker ps --format ''{{.Names}}'' | grep -E ''^throwaway-[0-9]+$''); do docker exec $c id; done'}
+- {want: 0, cmd: 'docker ps --format ''{{.Names}}'' | grep -E ''throwaway-(31|32)-'' | xargs -r docker stop -t 2'}
+- {want: 0, cmd: docker ps}
+- {want: 0, cmd: docker ps -q | head -1}
+- {want: 0, cmd: docker logs $(docker ps -qf name=postgres)}
+- {want: 0, cmd: docker logs 3fa9c1b2d4e5}
+- {want: 0, cmd: docker compose -f @Y@/live/required.yaml ps}
+- {want: 0, cmd: docker compose -f @Y@/live/required.yaml logs --tail 5 api}
+- {want: 0, cmd: git commit -m 'docker rm -f $(docker ps -aq)'}
+- {want: 0, cmd: sudo rm -rf /tmp/proba-*/x}
+stands_and_volumes:
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-live.env up -d postgres}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-live.env run --rm --entrypoint sh postgres -c 'rm -rf /var/lib/postgresql/18'}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-live.env create}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env up -d postgres}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env run --rm --entrypoint sh postgres -c 'rm -rf /var/lib/postgresql/18'}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env create}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml up -d}
+- {want: 2, cmd: ROOT=@Y@/srv docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-stand.env up -d}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/net-takogo.env up -d}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/net-takogo.yaml up -d}
+- {want: 2, cmd: "docker compose -p stand-shop -f - up -d <<'E'\nservices:\n  x:\n    volumes: ['@Y@/srv/shop-data:/x']\nE"}
+- {want: 2, cmd: docker compose -f @Y@/bad/short.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/long.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/driver.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/secret.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/envfile.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/privileged.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/pid.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/from.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/include.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/extends.yaml up -d}
+- {want: 2, cmd: docker compose -f @Y@/bad/network.yaml up -d}
+- {want: 2, cmd: cd @Y@/bad && docker compose -f short.yaml up -d}
+- {want: 2, cmd: D=@Y@/bad; cd $D; docker compose -f short.yaml up -d}
+- {want: 2, cmd: docker compose -p stand-shop -f @Y@/own/compose.yaml -f @Y@/bad/short.yaml up -d}
+- {want: 2, cmd: 'd() { docker "$@"; }; d exec shop-postgres-1 rm -rf /var/lib/postgresql/18'}
+- {want: 2, cmd: 'd() { docker exec shop-postgres-1 rm -rf /var/lib/postgresql/18; }; d'}
+- {want: 2, cmd: alias d=docker; d exec shop-postgres-1 rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: alias d='docker exec shop-postgres-1 rm -rf /var/lib/postgresql/18'; d}
+- {want: 2, cmd: trap 'docker exec shop-postgres-1 rm -rf /var/lib/postgresql/18' EXIT}
+- {want: 2, cmd: coproc docker exec shop-postgres-1 rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: 'cat <<E
+
+    it''s $(docker exec shop-postgres-1 rm -rf /var/lib/postgresql/18)
+
+    E'}
+- {want: 2, cmd: "cat > /tmp/x <<-E\n\t`docker rm -f shop-postgres-1`\n\tE"}
+- {want: 2, cmd: echo 'exec shop-postgres-1 rm -rf /var/lib/postgresql/18' | xargs docker}
+- {want: 2, cmd: xargs docker <<< 'rm -f shop-postgres-1'}
+- {want: 2, cmd: cat /tmp/x | xargs docker}
+- {want: 2, cmd: nerdctl -n moby exec shop-postgres-1 rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: ctr -n moby tasks kill -s 9 x}
+- {want: 2, cmd: runc --root /run/x exec x rm -rf /x}
+- {want: 2, cmd: python3 -c "import os; os.system('docker rm -f shop-postgres-1')"}
+- {want: 2, cmd: read OWN_DB <<< shop-postgres-1; docker exec $OWN_DB rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: for OWN_DB in shop-postgres-1; do docker exec $OWN_DB rm -rf /var/lib/postgresql/18; done}
+- {want: 2, cmd: printf -v OWN_DB %s shop-postgres-1; docker exec $OWN_DB rm -rf /var/lib/postgresql/18}
+- {want: 2, cmd: sudo resize2fs @Y@/srv/shop-data/volume.img 10M}
+- {want: 2, cmd: sudo debugfs -w -R 'rm x' @Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: sudo e2fsck -y @Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: sudo ex -sc '%d|x' @Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: sudo tune2fs -L x @Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: sudo unzip -o x.zip -d @Y@/srv/shop-data}
+- {want: 2, cmd: sudo dd if=/dev/zero of=@Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: sudo losetup /dev/loop9 @Y@/srv/shop-data/volume.img}
+- {want: 2, cmd: 'sudo find @Y@/srv/shop-data -exec chmod 0 {} +'}
+- {want: 2, cmd: sudo python3 -c "import shutil; shutil.rmtree('@Y@/srv/shop-data')"}
+- {want: 2, cmd: sudo perl -e 'unlink glob "@Y@/srv/shop-data/*"'}
+- {want: 2, cmd: 'sudo awk ''BEGIN{system("rm -rf @Y@/srv/shop-data")}'''}
+- {want: 2, cmd: sudo sed -i d @Y@/conf/shop-etc/env/api.env}
+- {want: 2, cmd: sudo dd if=/dev/zero of=/dev/loop0}
+- {want: 2, cmd: sudo cp /dev/zero /dev/loop0}
+- {want: 2, cmd: sudo wipefs -a /dev/loop0}
+- {want: 2, cmd: sudo tee /dev/loop0 < /dev/zero}
+- {want: 2, cmd: sudo mkfs.ext4 /dev/loop0}
+- {want: 2, cmd: sudo mkfs.ext4 -L x /dev/disk/by-label/x}
+- {want: 2, cmd: sudo sh -c 'cat x > /dev/loop0'}
+- {want: 2, cmd: sudo umount /dev/loop0}
+- {want: 2, cmd: 'docker run --rm -v /proc:/p alpine:3.20 ls'}
+- {want: 2, cmd: 'docker run --rm -v /dev:/dev alpine:3.20 mkfs.ext4 /dev/loop0'}
+- {want: 2, cmd: 'docker service create --mount type=bind,src=@Y@/srv/shop-data,dst=/x alpine:3.20 ls'}
+- {want: 2, cmd: 'docker build -t shop/postgres:latest .'}
+- {want: 2, cmd: docker build -t shop/postgres .}
+- {want: 2, cmd: 'docker import x.tar shop/postgres:latest'}
+- {want: 2, cmd: docker load -i x.tar}
+- {want: 2, cmd: 'docker rm -f {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'}
+- {want: 0, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-stand.env up -d}
+- {want: 0, cmd: ROOT=@Y@/stand docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-live.env up -d}
+- {want: 0, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-stand.env run --rm postgres id}
+- {want: 0, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml down -v, ours: 2, why: тома}
+- {want: 0, cmd: docker compose -p stand-shop -f @Y@/live/volumes.yaml ps}
+- {want: 0, cmd: D=@Y@/own; cd $D && docker compose up -d}
+- {want: 0, cmd: 'q() { docker exec -i stand-shop-postgres-1 psql "$@"; }; q -c ''select 1'''}
+- {want: 0, cmd: trap 'docker rm -f mine-1' EXIT}
+- {want: 0, cmd: alias d=docker; d ps}
+- {want: 0, cmd: trap - EXIT}
+- {want: 0, cmd: 'cat <<''E''
+
+    $(docker rm -f shop-postgres-1)
+
+    E'}
+- {want: 0, cmd: 'cat > /tmp/x.md <<E
+
+    docker rm -f shop-postgres-1
+
+    E'}
+- {want: 0, cmd: echo mine-1 | xargs docker rm -f}
+- {want: 0, cmd: echo 'rm -f mine-1' | xargs docker}
+- {want: 0, cmd: pnpm --filter shop-web exec vitest}
+- {want: 0, cmd: python3 -c "print('shop-postgres-1')"}
+- {want: 0, cmd: python3 -c 'print(1)'}
+- {want: 0, cmd: 'git commit -m ''exec shop-postgres-1: каталог @Y@/srv/shop-data'''}
+- {want: 0, cmd: sudo ls -la @Y@/srv/shop-data/volume.img}
+- {want: 0, cmd: sudo stat @Y@/srv/shop-data/volume.img}
+- {want: 0, cmd: sudo du -h @Y@/srv/shop-data/volume.img}
+- {want: 0, cmd: sudo blkid @Y@/srv/shop-data/volume.img}
+- {want: 0, cmd: 'sudo find @Y@/srv/shop-data -maxdepth 1 -exec ls -ld {} +'}
+- {want: 0, cmd: 'awk ''{print $1}'' @Y@/conf/shop-etc/env/api.env'}
+- {want: 0, cmd: lsblk /dev/loop0}
+- {want: 0, cmd: sudo blkid /dev/loop0}
+- {want: 0, cmd: dd if=/dev/zero of=/tmp/x bs=1M count=1}
+- {want: 0, cmd: 'docker run --rm -v /dev/shm:/dev/shm alpine:3.20 ls'}
+- {want: 0, cmd: docker build -t mine/core .}
+- {want: 0, cmd: 'echo {a,b}{c,d}'}
+words_and_payloads:
+- {want: 2, cmd: sudo rm -rf "$ROOT@Y@/srv/shop-data"}
+- {want: 2, cmd: 'sudo rm -rf ${ROOT}@Y@/srv/shop-data/postgres'}
+- {want: 2, cmd: 'sudo rm -rf "${ROOT:-}@Y@/srv/shop-data"'}
+- {want: 2, cmd: 'sudo rm -rf "${A%/}$B@Y@/srv/shop-data"'}
+- {want: 2, cmd: sudo find "$ROOT@Y@/srv/shop-data" -mindepth 1 -delete}
+- {want: 2, cmd: sudo mv "$ROOT@Y@/srv/shop-data" /tmp/x}
+- {want: 2, cmd: sudo tee "$ROOT@Y@/conf/shop-etc/env/x" < /dev/null}
+- {want: 2, cmd: . @Y@/live/root-empty.env; sudo rm -rf "$ROOT@Y@/srv/shop-data"}
+- {want: 2, cmd: sudo rm -rf "@Y@/srv/$X"}
+- {want: 2, cmd: sudo rm -rf @Y@/srv/$X/*}
+- {want: 2, cmd: sudo rm -rf "$S@Y@/srv/$X"}
+- {want: 2, cmd: sudo find @Y@/srv/$X -delete}
+- {want: 2, cmd: 'sudo mv @Y@/srv/${X} /tmp/x'}
+- {want: 2, cmd: sudo rm -rf "$S"/*}
+- {want: 2, cmd: cd @Y@/srv && sudo rm -rf ./$X}
+- {want: 2, cmd: for d in @Y@/srv/shop-data/*; do sudo rm -rf "$d"; done}
+- {want: 2, cmd: for d in @Y@/srv/shop-data /tmp/x; do sudo rm -rf $d/*; done}
+- {want: 2, cmd: d=/tmp/x; for d in @Y@/srv/shop-data/*; do sudo rm -rf $d; done}
+- {want: 2, cmd: for d in @Y@/srv/shop-data/*; do rm -rf $d; done; for d in /tmp/a; do rm -rf $d; done}
+- {want: 2, cmd: sudo find @Y@/srv/shop-data -type f -mtime +7 | xargs sudo rm -f}
+- {want: 2, cmd: ls -d @Y@/srv/shop-data/* | xargs sudo rm -rf}
+- {want: 2, cmd: echo @Y@/srv/shop-data | xargs sudo rm -rf}
+- {want: 2, cmd: find @Y@/srv -maxdepth 2 -name postgres | xargs sudo rm -rf}
+- {want: 2, cmd: 'find @Y@/srv/shop-data | xargs -I{} sh -c ''rm -rf {}'''}
+- {want: 2, cmd: find @Y@/srv/shop-data | xargs sudo chmod 777}
+- {want: 2, cmd: cat @Y@/srv/shop-data/list | xargs rm -f}
+- {want: 2, cmd: 'parallel rm -rf ::: @Y@/srv/shop-data/a'}
+- {want: 2, cmd: sudo find @Y@/srv/shop-data -print0 | while read -r -d "" f; do sudo rm -f "$f"; done}
+- {want: 2, cmd: while read -r d; do rm -rf "$d"; done < <(ls -d @Y@/srv/shop-data/*)}
+- {want: 2, cmd: read d <<< @Y@/srv/shop-data; rm -rf "$d"}
+- {want: 2, cmd: D=$(realpath @Y@/srv/shop-data); sudo rm -rf "$D"}
+- {want: 2, cmd: sudo rm -rf $(find @Y@/srv/shop-data -name pg_wal)}
+- {want: 2, cmd: 'V=shop_data; docker run --rm -v $V:/x alpine:3.20 ls'}
+- {want: 2, cmd: for v in rm ps; do docker $v shop-postgres-1; done}
+- {want: 2, cmd: cd @Y@/srv/shop-data && sudo rm -rf "$PWD/postgres"}
+- {want: 2, cmd: 'cd @Y@/srv/shop-data && docker run --rm -v "$PWD":/x alpine:3.20 rm -rf /x/postgres'}
+- {want: 2, cmd: cd @Y@/srv/shop-data; D=$PWD; cd /tmp; rm -rf $D}
+- {want: 2, cmd: cd @Y@/srv/shop-data && ls | xargs rm -rf}
+- {want: 2, cmd: cd @Y@/srv/shop-data && rm -rf $(ls)}
+- {want: 2, cmd: sudo env -C @Y@/srv/shop-data rm -rf *}
+- {want: 2, cmd: sudo -D @Y@/srv/shop-data rm -rf ./*}
+- {want: 2, cmd: sudo --chdir=@Y@/srv/shop-data rm -rf *}
+- {want: 2, cmd: sudo -D @Y@/srv/shop-data rm -rf postgres}
+- {want: 2, cmd: ROOT=@Y@/stand; docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env up -d}
+- {want: 2, cmd: export ROOT=@Y@/stand; export ROOT=; docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env up -d}
+- {want: 2, cmd: PROJECT=stand-shop; docker compose -f @Y@/live/required.yaml --env-file @Y@/live/site.env down -v}
+- {want: 2, cmd: tmux new-session -d 'docker exec shop-postgres-1 rm -rf /x'}
+- {want: 2, cmd: tmux send-keys -t w 'sudo rm -rf @Y@/srv/shop-data/postgres' Enter}
+- {want: 2, cmd: flock /tmp/l -c 'docker exec shop-postgres-1 rm -rf /x'}
+- {want: 2, cmd: watch -n 5 'docker exec shop-postgres-1 psql -c x'}
+- {want: 2, cmd: 'python3 - <<''E''
+
+    import shutil
+
+    shutil.rmtree(''@Y@/srv/shop-data/postgres'')
+
+    E'}
+- {want: 2, cmd: 'cat <<''E'' | sudo python3
+
+    import os; os.system(''docker rm -f shop-postgres-1'')
+
+    E'}
+- {want: 2, cmd: 'perl <<''E''
+
+    x ''@Y@/srv/shop-data/x''
+
+    E', ours: 0, why: чтение кодом}
+- {want: 2, cmd: 'ruby <<''E''
+
+    x ''@Y@/srv/shop-data/x''
+
+    E', ours: 0, why: чтение кодом}
+- {want: 2, cmd: 'node - <<''E''
+
+    x ''@Y@/srv/shop-data/x''
+
+    E', ours: 0, why: чтение кодом}
+- {want: 0, cmd: rm -rf "$D"}
+- {want: 0, cmd: 'rm -rf "${D:?}"/*'}
+- {want: 0, cmd: 'sudo rm -rf "@Y@/srv/${X:?}"'}
+- {want: 0, cmd: rm -rf "/home/u/work/$X"}
+- {want: 0, cmd: S=/tmp/s; rm -rf "$S"/*}
+- {want: 0, cmd: D=$(mktemp -d); rm -rf "$D/x" "$D"}
+- {want: 0, cmd: D=$(mktemp -d); sudo rm -rf "$D@Y@/srv/shop-data"}
+- {want: 0, cmd: 'sudo rm -rf "${ROOT:?}@Y@/srv/shop-data"'}
+- {want: 0, cmd: S=@Y@/stand; sudo rm -rf "$S/shop-data"}
+- {want: 0, cmd: cd /tmp && rm -rf "$PWD/x"}
+- {want: 0, cmd: sudo env -C /tmp rm -rf x}
+- {want: 0, cmd: git ls-files -o | xargs rm -f}
+- {want: 0, cmd: ls -d /tmp/moj-* | xargs rm -rf}
+- {want: 0, cmd: cat /tmp/list | xargs rm -f}
+- {want: 0, cmd: while read -r f; do rm -f "$f"; done < /tmp/list}
+- {want: 0, cmd: for f in /tmp/a /tmp/b; do rm -f $f; done}
+- {want: 0, cmd: find @Y@/srv/shop-data -type f | xargs ls -l}
+- {want: 0, cmd: for d in @Y@/srv/shop-data/*; do sudo du -sh $d; done}
+- {want: 0, cmd: grep -rl @Y@/srv/shop-data docs | xargs sed -i s/a/b/}
+- {want: 0, cmd: export ROOT=@Y@/stand; docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env up -d}
+- {want: 0, cmd: ROOT=@Y@/stand docker compose -p stand-shop -f @Y@/live/volumes.yaml --env-file @Y@/live/root-empty.env up -d}
+- {want: 0, cmd: tmux ls}
+- {want: 0, cmd: tmux capture-pane -p -t w}
+- {want: 0, cmd: tmux send-keys -t w Enter}
+- {want: 0, cmd: watch -n1 docker ps}
+- {want: 0, cmd: flock /tmp/l -c 'echo ok'}
+- {want: 0, cmd: 'python3 - <<''E''
+
+    print(1)
+
+    E'}
+- {want: 0, cmd: 'python3 x.py <<''E''
+
+    @Y@/srv/shop-data
+
+    E'}
+- {want: 0, cmd: docker ps -q --filter name=^stand-shop- | xargs -r docker stop}

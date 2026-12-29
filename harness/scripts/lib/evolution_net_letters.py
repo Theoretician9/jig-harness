@@ -123,6 +123,16 @@ def my_replies(cfg: Settings, blobs: dict, letters: list, hosts: set) -> dict:
     return replies
 
 
+def broadcast_judge(cfg: Settings, letters: list, read):
+    """Судья «моё письмо — рассылка»: то же тело под тем же именем лежит в ящике ещё одной копии. Ответом одной копии оно не служит."""
+    twins = {}
+    for path, _box, _day, rest in letters:
+        if rest.startswith(f"{cfg.project_name}-"):
+            twins.setdefault(Path(path).name, []).append(path)
+    body = lambda path: (split_entry(read(path)) or ([], read(path)))[1]
+    return lambda path: any(other != path and body(other) == body(path) for other in twins.get(Path(path).name, ()))
+
+
 def asks_answer(data: bytes) -> bool:
     text = (split_entry(data) or ([], data))[1].decode(errors="replace")
     return any(ASKS.search(part) and not ASKS_ONLY_IF.search(part) for part in SENTENCE_END.split(text))
@@ -173,10 +183,10 @@ def answers_outside(cfg: Settings, data: bytes) -> bool:
 
 def unanswered_letters(cfg: Settings) -> list:
     """[(день, отправитель, переписка вне сети)] писем в мой ящик, которые ждут моего ответа. Только по клону на диске, сеть не трогается.
-    Письмо другой копии гасит моё более позднее письмо ей: ссылок в живой переписке нет. Письмо хозяина ждёт,
+    Письмо другой копии гасит моё более позднее письмо ей, кроме рассылки: ссылок в живой переписке нет. Письмо хозяина ждёт,
     если просит ответа, и гасит его ответ, который это письмо называет: находки копии идут хозяину каждый день и о другом.
     Имя письма, поле «ответ:», отказ автора и смена выпуска гасят любое.
-    День берётся из имени; порядок внутри дня — из истории клона, если письмо не старше недели."""
+    День берётся из имени; порядок внутри дня — из истории клона, если письмо не старше LETTER_OLD_DAYS."""
     blobs = tree_blobs(cfg.clone, "refs/remotes/origin/main")
     me, copies = cfg.project_name, {Path(path).stem for path in blobs if path.startswith("серверы/")}
     letters = []
@@ -187,8 +197,9 @@ def unanswered_letters(cfg: Settings) -> list:
     hosts = host_names(cfg, blobs, copies) | {HOST_BOX}
     replies = my_replies(cfg, blobs, letters, hosts)
     mine = {me, HOST_BOX} if cfg.role == "host" else {me}
-    order, waiting = letter_order(cfg, 7), []
+    order, waiting = letter_order(cfg, LETTER_OLD_DAYS), []
     read = functools.lru_cache(maxsize=None)(lambda path: blob_bytes(cfg.clone, blobs[path]))
+    is_broadcast = broadcast_judge(cfg, letters, read)
     # Имя отправителя в пути сверяет суд; без него письмо мог положить только хозяин.
     sender_of = lambda rest: max((name for name in copies | hosts if rest.startswith(f"{name}-")), key=len, default=HOST_BOX)
     incoming = [(path, day, sender, rest.removeprefix(f"{sender}-")) for path, box, day, rest in letters
@@ -197,7 +208,7 @@ def unanswered_letters(cfg: Settings) -> list:
     for path, day, sender, gist in incoming:
         after = [p for d, p in replies.get(sender, []) if d > day or d == day and order.get(p, 0) >= order.get(path, 0)]
         from_host = sender in hosts and cfg.role != "host"
-        if after and not from_host:
+        if not from_host and any(not is_broadcast(p) for p in after):
             continue
         release = release_of(gist)
         replaced = bool(release) and any(who == sender and release_of(name) > release and later(path, day, other, when)

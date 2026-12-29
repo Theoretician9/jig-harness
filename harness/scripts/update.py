@@ -338,7 +338,7 @@ def _blob(файл: Path) -> str | None:
 # файл был один. Части нет — точку входа подняли посреди раскладки, раньше её lib.
 PARTS = ("version", "copy_edits", "preflight", "reds", "report",
          "gates", "rollback", "own_commits", "install", "layout_commit",
-         "after_layout", "layout", "modes", "snapshots", "outcome")
+         "after_layout", "layout", "held", "modes", "snapshots", "outcome")
 for _part in PARTS:
     _path = _LIB / f"updater_{_part}.py"
     try:

@@ -64,6 +64,16 @@
     отказ с её именем и выводом; красна и на master — строка, а не отказ;
   * п39 долгая по замеру не зовётся; без замера и не вошедшая в общий потолок названы; порог 0 — не зовутся;
   * п40 проверку, которую берёт только полный выбор (перепись читателей), предпроверка не зовёт: её судит очередь.
+  * п41 «кто зовёт» в режиме коммита: паспорт ветки без вызова — отказ с файлом, с вызовом — чисто; мёртвый
+    и на master не держит ветку, даже если она правит его файл; при конфликте реестра чужой паспорт не судится.
+  * п42 «кто зовёт» не винит ветку в чужом: правленый паспорт мёртвого и на master, паспорт, снятый на master;
+    сбой судьи на master — «проверка не исполнилась».
+  * п43 «файлы суда ветки» в боевом списке: ветка подключила к хуку файл мимо `файлы_суда:` — отказ с именем;
+    внесла его в список — чисто.
+  * п44 долг кода судится до заявки: длинная функция и поднятая рукой отметка — отказ; отставшая отметка и
+    конфликт отметок с master — чисто, их пересобирает очередь.
+  * п45 карточка трейлера судится по всей истории с веткой: бумаги нет — отказ со словом судьи, бумага
+    приехала в ветке — чисто; чужая карточка с долгом ветку не держит.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py [--случай <часть имени>]
@@ -504,6 +514,8 @@ def case_listed_reds(tmp: Path) -> None:
     listed = yaml.safe_load((root / "harness/config/release-train.yaml").read_text(encoding="utf-8"))["предпроверка_дерева"]
     gates = (root / "scripts/gates.sh").read_text(encoding="utf-8").splitlines()
     mq.check("п36: «отправители» в боевом списке", True, "отправители" in listed)
+    # Быстрые проверки при конфликте собранного документа молчат, а список судит и такое дерево.
+    mq.check("п36: «реестр /tmp» в боевом списке", True, "реестр /tmp" in listed)
     for number, (check, (judge, rel, text)) in enumerate(LISTED_REDS.items(), 1):
         s = stand(tmp, f"p36-{number}")
         line = next(row for row in gates if row.startswith(f'проверка "{check}" '))
@@ -916,6 +928,169 @@ def case_quick_cheap_rules(tmp: Path) -> None:
              (code, sorted(seen)))
 
 
+PASSPORTS = "harness/config/mechanisms.yaml"
+
+
+def passports(*names: str) -> str:
+    return "механизмы:\n" + "".join(f"- {{файл: scripts/{name}.py, вид: гейт, когда: в воротах}}\n" for name in names)
+
+
+def case_who_calls(tmp: Path) -> None:
+    # Поломка: проба с паспортом, но без вызова в воротах, жгла круги пачки; либо чужая красная держит ветку.
+    print("п41) «кто зовёт» судит паспорта ветки до заявки")
+    s = stand(tmp, "p41")
+    judge = "scripts/check-who-calls.py"
+    libs = ("scripts/lib/demon_parts.py", "scripts/lib/config.py")
+    mq.commit_files(s.proj, {**{rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in (judge, *libs)},
+                             "scripts/old_dead.py": "x = 1\n", "scripts/moved.py": "x = 1\n",
+                             PASSPORTS: passports("old_dead", "moved"),
+                             "scripts/calls_moved.sh": "python3 scripts/moved.py\n"}, "судья вызовов")
+    dead = {"scripts/fresh.py": "x = 1\n", PASSPORTS: passports("old_dead", "moved", "fresh")}
+    code, found, out = branch_verdict(s, "p41a", dead)
+    mq.check("п41: паспорт без вызова — отказ", (3, [("кто зовёт", "scripts/fresh.py")]), (code, found))
+    mq.check("п41: красная строка судьи показана", True, "✗ scripts/fresh.py — в реестре" in out)
+    called = {**dead, "scripts/calls_fresh.sh": "python3 scripts/fresh.py\n"}
+    mq.check("п41: вызов есть — чисто", (0, []), branch_verdict(s, "p41b", called)[:2])
+    code, found, out = branch_verdict(s, "p41c", {"scripts/old_dead.py": "x = 2\n"})
+    mq.check("п41: мёртв и на master — не отказ, назван", (0, [], True),
+             (code, found, "не судила · кто зовёт, красно и на master: ✗ scripts/old_dead.py" in out))
+    branch, wt = s.tree("p41d")
+    mq.commit_files(wt, called, "ветка дописала реестр")
+    # master снял вызов вместе с паспортом: в реестре вершины ветки паспорт ещё есть, но он не её.
+    mq.git(s.proj, "rm", "-q", "scripts/calls_moved.sh")
+    mq.commit_files(s.proj, {PASSPORTS: passports("old_dead", "other"), "scripts/other.py": "x = 1\n",
+                             "scripts/calls_other.sh": "python3 scripts/other.py\n"}, "master сменил реестр")
+    mq.check("п41: конфликт реестра — судится только паспорт ветки", (0, []), checked_branch(s, branch)[:2])
+
+
+def case_who_calls_blame(tmp: Path) -> None:
+    # Поломка: беда master или сбой самого судьи выдаётся за вину ветки.
+    print("п42) «кто зовёт» не винит ветку в чужом")
+    judge = "scripts/check-who-calls.py"
+    libs = ("scripts/lib/demon_parts.py", "scripts/lib/config.py")
+    sources = {rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in (judge, *libs)}
+    s = stand(tmp, "p42")
+    mq.commit_files(s.proj, {**sources, "scripts/old_dead.py": "x = 1\n", "scripts/moved.py": "x = 1\n",
+                             "scripts/calls_moved.sh": "python3 scripts/moved.py\n",
+                             PASSPORTS: passports("old_dead", "moved")}, "судья вызовов")
+    reworded = passports("old_dead", "moved").replace("в воротах", "на воротах", 1)
+    code, found, out = branch_verdict(s, "p42a", {PASSPORTS: reworded})
+    mq.check("п42: правлен паспорт мёртвого и на master — не отказ, назван", (0, [], True),
+             (code, found, "красно и на master: ✗ scripts/old_dead.py" in out))
+    branch, wt = s.tree("p42b")
+    mq.commit_files(wt, {"scripts/moved.py": "x = 2\n", "scripts/fresh.py": "x = 1\n",
+                         "scripts/calls_fresh.sh": "python3 scripts/fresh.py\n",
+                         PASSPORTS: passports("old_dead", "moved", "fresh")}, "ветка правит файл и реестр")
+    mq.git(s.proj, "rm", "-q", "scripts/calls_moved.sh")
+    mq.commit_files(s.proj, {PASSPORTS: passports("old_dead")}, "master снял паспорт с вызовом")
+    mq.check("п42: паспорт снят на master, файл правлен веткой — не отказ", (0, []), checked_branch(s, branch)[:2])
+    mq.commit_files(s.proj, {judge: "raise SystemExit(5)\n"}, "судья master сломан")
+    code, found, out = branch_verdict(s, "p42c", {judge: sources[judge], "scripts/fresh.py": "x = 1\n",
+                                                  PASSPORTS: passports("old_dead", "fresh")})
+    mq.check("п42: судья на master упал — отказ сбоем проверки, а не виной ветки",
+             (3, [("проверка не исполнилась", "кто зовёт на master")], True),
+             (code, found, "scripts/fresh.py" in out))
+
+
+def case_judge_files(tmp: Path) -> None:
+    # Поломка: файл, подключённый веткой к хуку мимо списка суда, находил только поезд, под конец хода.
+    print("п43) «файлы суда ветки» судятся до заявки")
+    root, check, train = SOURCE.parent, "файлы суда ветки", "harness/config/release-train.yaml"
+    listed = yaml.safe_load((root / train).read_text(encoding="utf-8"))["предпроверка_дерева"]
+    line = next(row for row in (root / "scripts/gates.sh").read_text(encoding="utf-8").splitlines()
+                if row.startswith(f'проверка "{check}" '))
+    s = stand(tmp, "p43")
+    hook = STUB_GATE + '# "$SCRIPT_DIR/check-secrets.sh" "$SCRIPT_DIR/lib/config.py"\n'
+    court = s.read(train) + f"предпроверка_дерева: {json.dumps([n for n in listed if n == check], ensure_ascii=False)}\n" + \
+        "файлы_суда:\n  - scripts/pre-commit-gate.sh\n  - scripts/check-secrets.sh\n  - scripts/lib/config.py\n"
+    judge = "scripts/test_judge_files.py"
+    mq.commit_files(s.proj, {
+        judge: (root / judge).read_text(encoding="utf-8"), "scripts/check-secrets.sh": "exit 0\n",
+        "scripts/pre-commit-gate.sh": hook, train: court,
+        "scripts/gates.sh": s.read("scripts/gates.sh") + line + "\n"}, "судья списка суда")
+    joined = {"scripts/pre-commit-gate.sh": hook + '# "$SCRIPT_DIR/lib/fresh.py"\n', "scripts/lib/fresh.py": "x = 1\n"}
+    code, found, out = branch_verdict(s, "p43a", joined)
+    mq.check("п43: файл хука мимо списка — отказ, файл назван", (3, [("проверка дерева", check)], True),
+             (code, found, "scripts/lib/fresh.py" in out))
+    mq.check("п43: внесён в список — чисто", (0, []),
+             branch_verdict(s, "p43b", {**joined, train: court + "  - scripts/lib/fresh.py\n"})[:2])
+
+
+DEBT_MARKS = "docs/code-debt.yaml"
+DEBT_FILES = ("scripts/check-code-debt.py", "scripts/build-code-debt.py", "scripts/check-file-names.py",
+              *(f"scripts/lib/{name}.py" for name in ("code_debt", "stand", "layout_manifest", "patterns", "config")))
+
+
+def long_function(name: str, lines: int) -> str:
+    return f"def {name}():\n" + "    x = 1\n" * (lines - 1)
+
+
+def case_code_debt(tmp: Path) -> None:
+    # Поломка: долг кода судил только pre-commit очереди, и красная ветка возвращала всю пачку.
+    print("п44) долг кода судится до заявки")
+    s = stand(tmp, "p44")
+    first, second = "scripts/long_a.py", "scripts/long_b.py"
+    mq.commit_files(s.proj, {
+        **{rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in DEBT_FILES},
+        first: long_function("a", 300), second: long_function("b", 300),
+        DEBT_MARKS: f"{first}::a: 300\n{second}::b: 300\n",
+        PASSPORTS: f"механизмы:\n- {{файл: scripts/build-code-debt.py, собирает: {DEBT_MARKS}}}\n"}, "судья долга")
+    refused = (3, [("долг кода", "ветка поверх master")])
+    code, found, out = branch_verdict(s, "p44a", {"scripts/fresh.py": long_function("fresh", 200)})
+    mq.check("п44: новая длинная функция — отказ, функция названа", (*refused, True),
+             (code, found, "scripts/fresh.py: функция fresh" in out))
+    mq.check("п44: короткая — чисто", (0, []),
+             branch_verdict(s, "p44b", {"scripts/fresh.py": long_function("fresh", 20)})[:2])
+    raised = {first: long_function("a", 320), DEBT_MARKS: f"{first}::a: 320\n{second}::b: 300\n"}
+    code, found, out = branch_verdict(s, "p44c", raised)
+    mq.check("п44: отметка поднята рукой — отказ", (*refused, True), (code, found, "поднята до 320" in out))
+    mq.check("п44: отметка отстала — чисто", (0, []),
+             branch_verdict(s, "p44d", {first: long_function("a", 170)})[:2])
+    branch, wt = s.tree("p44e")
+    mq.commit_files(wt, {first: long_function("a", 170), DEBT_MARKS: f"{first}::a: 170\n{second}::b: 300\n"}, "короче")
+    moved = "scripts/long_c.py"
+    mq.git(s.proj, "mv", second, moved)
+    mq.commit_files(s.proj, {DEBT_MARKS: f"{first}::a: 300\n{moved}::b: 300\n"}, "master перенёс функцию")
+    mq.check("п44: стенд — отметки в конфликте", True, DEBT_MARKS in subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--name-only", "master", branch], cwd=s.proj,
+        capture_output=True, text=True).stdout)
+    mq.check("п44: конфликт отметок — чисто", (0, []), checked_branch(s, branch)[:2])
+
+
+# Судья стенда: у карточки с двумя коммитами в истории HEAD обязана быть бумага; без списка судит все.
+HISTORY_JUDGE = """import pathlib, re, subprocess, sys
+assert sys.argv[1] == "--по-истории", sys.argv
+log = subprocess.run(["git", "log", "--format=%B"], capture_output=True, text=True, check=True).stdout
+ids = re.findall("^Dev-Map: (.*)$", log, re.M)
+only = sys.argv[sys.argv.index("--карточки") + 1:] if "--карточки" in sys.argv else sorted(set(ids))
+debts = [i for i in only if ids.count(i) > 1 and not pathlib.Path(".tasks", i, "review.md").exists()]
+for i in debts:
+    print(f"{i}: нет шага «ревью кода»")
+sys.exit(bool(debts))
+"""
+
+
+def case_card_history(tmp: Path) -> None:
+    # Поломка: каждый коммит карточки мал, а их сумму без бумаг видел только поезд.
+    print("п45) карточка ветки судится по всей истории до заявки")
+    s = stand(tmp, "p45")
+    mq.commit_files(s.proj, {"scripts/check-pipeline.py": HISTORY_JUDGE}, "судья истории")
+    for number in (1, 2):
+        mq.commit_files(s.proj, {"scripts/other.py": f"x = {number}\n"}, "чужое\n\nDev-Map: hr.auto2")
+    mq.commit_files(s.proj, {"scripts/part.py": "x = 1\n"}, "первая часть\n\nDev-Map: hr.a")
+
+    def verdict(name: str, files: dict) -> tuple:
+        branch, wt = s.tree(name)
+        mq.commit_files(wt, files, "вторая часть\n\nDev-Map: hr.a")
+        return checked_branch(s, branch)
+
+    code, found, out = verdict("p45a", {"scripts/part.py": "x = 2\n"})
+    mq.check("п45: сумма без бумаги — отказ, бумага названа", (3, [("пайплайн-история", "hr.a")], True, False),
+             (code, found, "hr.a: нет шага «ревью кода»" in out, "hr.auto2" in out))
+    mq.check("п45: бумага приехала в ветке — чисто", (0, []),
+             verdict("p45b", {"scripts/part.py": "x = 2\n", ".tasks/hr.a/review.md": "ревью\n"})[:2])
+
+
 CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
          case_pipeline_auto, case_pipeline_missing, case_pipeline_ok, case_pipeline_size,
          case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry,
@@ -925,7 +1100,9 @@ CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_m
          case_texts_unrun, case_list_broken, case_check_renamed, case_package_moves, case_judge_data,
          case_table_broken, case_built_deleted, case_traces, case_map_judge_crashed,
          case_untracked_in_main, case_inputs_checks, case_inputs_rebuilt,
-         case_listed_reds, case_quick_red, case_quick_limits, case_quick_cheap_rules)
+         case_listed_reds, case_quick_red, case_quick_limits, case_quick_cheap_rules, case_who_calls,
+         case_who_calls_blame, case_judge_files, case_code_debt,
+         case_card_history)
 
 
 def run_case(case, tmp: Path) -> None:

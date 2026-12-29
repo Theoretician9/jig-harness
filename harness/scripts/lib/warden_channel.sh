@@ -211,6 +211,7 @@ agent_prompt() {  # текст
     case "$cmd" in
         claude|node) pane_kick_service "$1"; return $? ;;
     esac
+    PANE_REFUSAL="в панели '$cmd', не claude/node"
     say "в панели '$cmd', не claude/node — текст агенту НЕ шлю (оболочка исполнила бы его как команды)"
     return 1
 }
@@ -289,7 +290,7 @@ agent_rotation_prompt() {  # текст
     # Весть о переходе — отдельным первым сообщением, ДО пинка: слепок прошлой смены читают
     # раньше STATE.md. Не дошла — пинок всё равно идёт, а слепок назван в журнале сторожа.
     [ -z "${HANDOVER_STUB_NOTE:-}" ] || pane_command text "$HANDOVER_STUB_NOTE" || say "весть о слепке в панель не ушла"
-    if pane_command text "Ты — новая сессия после перезапуска. Прочитай STATE.md, последний docs/handover/SESSION-HANDOFF-*.md и CLAUDE.md, назови владельцу в канал текущую задачу и следующий шаг — и ПРОДОЛЖАЙ ТЕКУЩИЙ ШАГ с того места, где он оборвался. Входящие ($LOG_DIR/inbox/) разбери на ближайшем рубеже шага, не бросая его на полпути: срочное свод поднимет сам.$queue_note"; then
+    if pane_command text "Ты — новая сессия после перезапуска. Прочитай STATE.md, последний docs/handover/SESSION-HANDOFF-*.md и CLAUDE.md$(shift_report_words ', назови владельцу в канал текущую задачу и следующий шаг') — и ПРОДОЛЖАЙ ТЕКУЩИЙ ШАГ с того места, где он оборвался. Входящие ($LOG_DIR/inbox/) разбери на ближайшем рубеже шага, не бросая его на полпути: срочное свод поднимет сам.$queue_note"; then
         date +%s > "$KICK_STAMP"
         [ -z "$queue_numbers" ] || python3 "$HARNESS_SCRIPTS/hooks/rotation_queue_guard.py" --mark $queue_numbers 2>/dev/null \
             || say "отложенные запуски не помечены выпущенными — выпущу снова"

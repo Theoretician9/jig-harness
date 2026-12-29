@@ -34,6 +34,7 @@ import importlib.util
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -508,27 +509,101 @@ def busy_index_git(fails: int) -> dict:
     return {**os.environ, "PATH": f"{door}:{os.environ['PATH']}"}
 
 
+def returned_edit_cases() -> None:
+    """Правка копии, поверх которой укладка закоммитила файл выпуска: откат возвращает её на диск, а в
+    историю — только ту, что лежала там до укладки."""
+    print("— Ф1-у. откат: возвращённая правка копии коммитится, если до укладки была в истории")
+    rel, edit, release = EDITED_KEPT, LOCAL_EDIT[EDITED_KEPT], "ek выпуск\n"
+    for name, committed in (("закоммичена", True), ("не закоммичена", False)):
+        project = STAND / f"проект-возврат-{committed}"
+        make_project(project, passing_hook(STAND / f"хук-возврат-{committed}"))
+        if committed:
+            git(project, "commit", "-q", "-m", "правка копии", "--", rel)
+        write(project, rel, release)
+        git(project, "commit", "-q", "-m", "Укладка", "--", rel)
+        write(project, rel, edit)
+        back = STAND / f"архив-возврат-{committed}"
+        back.mkdir()
+        (back / "journal.tsv").write_text(
+            "# прогон 103 откат план=1 перекрыть=0 по=/x\n"
+            + journal_line("возвращён", blob(release), blob(edit), rel) + journal_line("готово", "-", "-", rel)
+            + journal_line("итог", "-", "-", "1"), encoding="utf-8")
+        done = update.commit_layout(project, project / ".layout-manifest", back, "Откат", rollback=True,
+                                    only=lambda path: path == rel)
+        check(f"у) правка до укладки {name}: в коммите отката {'есть' if committed else 'нет'}",
+              (True, [rel] if committed else [], [] if committed else [rel]),
+              (done.ok, done.paths, dirty(project, [rel])))
+        check(f"у) правка до укладки {name}: на диске она", edit, (project / rel).read_text(encoding="utf-8"))
+
+
+# Из чего self-prompt.py собирает карточки.
+CARD_SOURCES = ("scripts/self-prompt.py", "scripts/lib", "harness/self", "harness/config/launch-policy.yaml")
+# Прочие карточки политики собраны тем же зовом, в счёт случая не идут.
+CARDS_BESIDE = {".claude/agents/harness-lead.md"}
+
+
 def cards_and_lock_cases() -> None:
     """Письма копий 22.12: карточки помощников оставались грязными, index.lock соседа ронял коммит."""
     print("— Ф1-п. карточки помощников, пересобранные после раскладки, — в коммите укладки")
     project = STAND / "проект-карточки"
     make_project(project, passing_hook(STAND / "хук-карточки"))
-    card, own_card = ".claude/agents/harness-worker.md", ".claude/agents/own-agent.md"
-    for rel in (card, own_card):
+    card, edited_card, own_card = (f".claude/agents/{name}.md" for name in
+                                   ("harness-worker", "harness-explorer", "own-agent"))
+    # Сборщик карточек и его источники — настоящие; строк о карточках раскладчик в опись не пишет.
+    for rel in CARD_SOURCES:
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        source = HERE.parent / rel
+        if source.is_dir():
+            shutil.copytree(source, project / rel, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(source, project / rel)
+    for rel in (card, edited_card, own_card):
         write(project, rel, "прежняя\n")
-    git(project, "add", "-A", ".claude")
+    git(project, "add", "-A", ".claude", *CARD_SOURCES)
     git(project, "commit", "-q", "-m", "карточки")
     archive = STAND / "архив-карточки"
     lay_forward(project, archive)
-    # Карточка харнеса — строка группы agents описи; каталога harness/agents/ в проекте копии нет.
-    manifest = project / ".layout-manifest"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
-        "# оставлено\n", f"{blob('из пакета' + chr(10))}\tagents\t{card}\n# оставлено\n", 1), encoding="utf-8")
-    for rel in (card, own_card):
-        write(project, rel, "пересобранная\n")
-    ok, paths, _, failure = commit_layout(project, project / ".layout-manifest", archive, "Укладка с карточками")
-    check("п) карточка харнеса в коммите, своя карточка копии — нет", (True, "", sorted([*SELECTED, card])),
-          (ok, failure, head_paths(project)))
+    built = subprocess.run([sys.executable, str(project / "scripts" / "self-prompt.py"), "--карточки",
+                            "--в", str(project / ".claude" / "agents")], capture_output=True, text=True)
+    check("п) условие: карточки стенда собраны", True, built.returncode in (0, 3) or built.stderr)
+    edits = {edited_card: "правка копии поверх сборки\n", own_card: "своя карточка копии\n"}
+    for rel, text in edits.items():
+        write(project, rel, text)
+    ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive, "Укладка с карточками")
+    check("п) карточка харнеса в коммите; правленная копией и своя карточка копии — нет",
+          (True, "", sorted([*SELECTED, card])),
+          (ok, failure, [rel for rel in head_paths(project) if rel not in CARDS_BESIDE]))
+    check("п) правки копии в карточках целы", edits,
+          {rel: (project / rel).read_text(encoding="utf-8") for rel in edits})
+
+    print("— Ф1-п2. дверь коммита укладки признаёт собранную карточку, правленную — нет")
+    door_archive = STAND / "копии" / "раскладка" / "стенд-20261229-010203-7"
+    shutil.copytree(archive, door_archive)
+    git(project, "reset", "-q", "HEAD^")
+    for rel, want in ((card, 0), (edited_card, 1)):
+        git(project, "add", rel)
+        judged = subprocess.run([sys.executable, str(HERE / "lib" / "layout_journal.py"), "--коммит-укладки",
+                                 str(door_archive)], cwd=project, capture_output=True, text=True)
+        check(f"п2) {rel}: код двери", (want, ""), (judged.returncode, judged.stderr))
+        git(project, "reset", "-q")
+
+    print("— Ф1-п3. откат: собранные прежней версией карточки — своим коммитом поверх коммита отката")
+    commit_layout(project, project / ".layout-manifest", archive, "Укладка с карточками")
+    laid = head_paths(project)
+    # До сборки: карточка несёт значения паспорта, и сборка при коммите обязана дать те же байты.
+    PASSPORT.write_text(f'PROJECT_NAME="стенд"\nPROJECT_DIR="{project}"\nLOG_DIR="{LOGS}"\n', encoding="utf-8")
+    with open(project / "harness" / "self" / "roles" / "worker.md", "a", encoding="utf-8") as role:
+        role.write("строка прежней версии\n")
+    subprocess.run([sys.executable, str(project / "scripts" / "self-prompt.py"), "--карточки",
+                    "--в", str(project / ".claude" / "agents")], capture_output=True, text=True)
+    check("п3) условие: карточка разошлась с коммитом укладки", [card], dirty(project, [card]))
+    back = STAND / "архив-карточки-откат"
+    lay_rollback(project, back, archive)
+    update._commit_rollback("b" * 40, "a" * 40, back, laid=laid)
+    check("п3) два коммита: откат без карточек, карточки следом",
+          ["Откат укладки bbbbbbb → aaaaaaa: карточки помощников", "Откат укладки bbbbbbb → aaaaaaa", "Укладка с карточками"],
+          git(project, "log", "-3", "--format=%s").stdout.splitlines())
+    check("п3) карточка чиста", [], dirty(project, [card]))
 
     print("— Ф1-р. index.lock соседа: коммит укладки повторяется, а не отказывает")
     project = STAND / "проект-замок"
@@ -1054,7 +1129,7 @@ def quarantine_cases() -> None:
 
 def main() -> int:
     groups = (function_cases, refusal_cases, review_minor_cases, busy_index_cases, cards_and_lock_cases,
-              install_cases, peer_letter_cases, quarantine_cases)
+              returned_edit_cases, install_cases, peer_letter_cases, quarantine_cases)
     try:
         for group in groups:
             if not sys.argv[1:] or group.__name__ in sys.argv[1:]:

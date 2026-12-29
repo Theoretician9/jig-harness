@@ -205,7 +205,8 @@ own_cgroup=$(sed 's|$|/|' /proc/self/cgroup 2>/dev/null || true)
 while read -r unit; do
   if [[ "$own_cgroup" == *"/$unit/"* ]]; then
     echo "ВНИМАНИЕ: $unit работает на старом коде, раскладка запущена из неё и сама её не перезапускает — это сделает обновлятор последним шагом; при ручной раскладке выполните: sudo systemctl restart $unit"
-  elif sudo -n systemctl restart "$unit" 2>/dev/null; then
+  # Право — первым: отказ самой команде sudo шлёт тревогой хозяину машины.
+  elif sudo -n -l systemctl restart "$unit" >/dev/null 2>&1 && sudo -n systemctl restart "$unit" 2>/dev/null; then
     echo "перезапущена служба на старом коде: $unit"
   else
     echo "ВНИМАНИЕ: $unit работает на старом коде, прав на рестарт нет — выполните: sudo systemctl restart $unit"

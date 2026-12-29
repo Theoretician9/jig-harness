@@ -299,6 +299,15 @@ retagged_from() {  # $1 — sha12
 retagged_previous() { has "$(cat "$STAND/docker.log")" "tag proba-api:previous proba-api:latest"; }
 bump() { git -C "$PRODUCT" -c user.email="proba@stend" -c user.name="проба" commit -q --allow-empty -m "$1"; }
 
+# shellcheck source=lib/deploy_announce_cases.sh disable=SC1091
+source "$HERE/lib/deploy_announce_cases.sh"
+if [ "${1:-}" = "--случай" ]; then
+    [ "${2:-}" = объявление ] || { echo "незнакомый случай «${2:-}»; известен: объявление"; exit 2; }
+    announce_cases
+    printf '\nВЫКАТ-ПРОДУКТА: путей %d, неудач %d\n' "$paths" "$fails"
+    [ "$fails" -eq 0 ]; exit
+fi
+
 echo "── 2. --план: что сделал бы, без ворот и без выката ──"
 conf "STACK_BUILD_CMD=\"echo sborka\"
 STACK_MIGRATE_CMD=\"echo migracii\"
@@ -1169,6 +1178,8 @@ for slovo in gates.sh devmap fix-claude-mem; do
     itog "нет" "$(has "$VYVOD" "$slovo")" "18 в выводе выката нет «$slovo»"
     itog "нет" "$(has "$ZHURNAL_NOVOE" "$slovo")" "18 в deploy.log этого выката нет «$slovo»"
 done
+
+announce_cases
 
 printf '\nВЫКАТ-ПРОДУКТА: путей %d, неудач %d\n' "$paths" "$fails"
 [ "$fails" -eq 0 ]

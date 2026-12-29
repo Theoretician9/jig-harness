@@ -13,7 +13,8 @@
 # Данные прода и стенда не трогаются: заливка идёт в НОВУЮ базу.
 #
 # Запуск: bash scripts/restore-probe.sh [дамп]
-#         (без аргумента берётся самый свежий дамп PostgreSQL db-*.dump из $BACKUP_DIR)
+#         (без аргумента берётся самый свежий дамп PostgreSQL db-*.dump из $BACKUP_DIR,
+#          а при ключе RESTORE_PROBE_CMD копию берёт и судит команда продукта)
 set -uo pipefail
 # Ручной прогон не должен будить владельца: --без-отправки печатает вердикт в
 # stdout и дверь тревоги не зовёт. Флаг снимается из аргументов до разбора дампа.
@@ -24,6 +25,9 @@ done
 set -- ${_args[@]+"${_args[@]}"}
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
+# shellcheck disable=SC1091
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/db_dumps.sh"
+DOCKER=(/bin/sh "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/docker_road.sh")
 konf_zagruzit
 : "${BACKUP_DIR:?пуст BACKUP_DIR}" "${LOG_DIR:?пуст LOG_DIR}"
 # Проверять нечего, если в каталоге копий НЕТ ДАМПОВ. Судится явление, а не
@@ -32,7 +36,14 @@ konf_zagruzit
 # живое доказательство И-1 выключалось бы одной строкой конфига.
 # Самопроверка исключена явно: ранний выход убил бы её, а идти она обязана
 # при любом конфиге (поймано живым прогоном 28.09.2026).
-if [ "${1:-}" != "--selftest" ]; then
+# Команда продукта (RESTORE_PROBE_CMD) берёт копию сама, хоть снаружи: каталог копий ей не нужен.
+# Дамп, названный доводом, судит обычная проба. Значение без единой команды (пробелы,
+# комментарий) — пустой ключ: bash -c ответил бы на него 0, ничего не проверив.
+PRODUCT_CMD=""
+if [ $# = 0 ] && grep -qE '^[[:space:]]*[^#[:space:]]' <<< "${RESTORE_PROBE_CMD:-}"; then
+    PRODUCT_CMD="$RESTORE_PROBE_CMD"
+fi
+if [ "${1:-}" != "--selftest" ] && [ -z "$PRODUCT_CMD" ]; then
     EST_DAMP=$(find "$BACKUP_DIR" -name 'db-*.dump' -type f 2>/dev/null | head -1)
     if [ -z "$EST_DAMP" ]; then
         # Расхождение ключа и диска называется вслух: «базы снимаются, а
@@ -91,7 +102,7 @@ USER_DB="${PROBE_DB_USER:-postgres}"
 
 нужен_свой_контейнер() { # $1 = имя контейнера из конфига
     свой_нужен_по_ответу "${1:-}" \
-        "$(docker inspect -f '{{.State.Running}}' "${1:-}" 2>/dev/null | head -1)"
+        "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "${1:-}" 2>/dev/null | head -1)"
 }
 
 # Роли создаются ТОЛЬКО в своём одноразовом контейнере: в боевом это правка
@@ -116,13 +127,13 @@ USER_DB="${PROBE_DB_USER:-postgres}"
     local svoj_tom="${1:-}" staryj ubrano_kont=0 ubrano_tom=0
     while IFS= read -r staryj; do
         [ -n "$staryj" ] || continue
-        docker rm -fv "$staryj" >/dev/null 2>&1 && ubrano_kont=$((ubrano_kont + 1))
-    done < <(docker ps -aq --filter "name=harness-restore-proba-" 2>/dev/null)
+        "${DOCKER[@]}" rm -fv "$staryj" >/dev/null 2>&1 && ubrano_kont=$((ubrano_kont + 1))
+    done < <("${DOCKER[@]}" ps -aq --filter "name=harness-restore-proba-" 2>/dev/null)
     while IFS= read -r staryj; do
         [ -n "$staryj" ] || continue
         [ "$staryj" = "$svoj_tom" ] && continue
-        docker volume rm -f "$staryj" >/dev/null 2>&1 && ubrano_tom=$((ubrano_tom + 1))
-    done < <(docker volume ls -q --filter "name=harness-restore-proba-" 2>/dev/null)
+        "${DOCKER[@]}" volume rm -f "$staryj" >/dev/null 2>&1 && ubrano_tom=$((ubrano_tom + 1))
+    done < <("${DOCKER[@]}" volume ls -q --filter "name=harness-restore-proba-" 2>/dev/null)
     printf 'жнец прошлых прогонов: контейнеров убрано %s, томов %s\n' "$ubrano_kont" "$ubrano_tom"
 }
 
@@ -152,6 +163,25 @@ USER_DB="${PROBE_DB_USER:-postgres}"
     } 2>/dev/null | grep -vx 'PUBLIC' | LC_ALL=C sort -u
 }
 
+# SQL дампа: текстовый — как есть, двоичный (pg_dump -Fc) разворачивает pg_restore контейнера.
+# Дальше путь один: метакоманды, роли и счёт строк судят текст. На диск развёрнутое не кладётся —
+# оно в разы больше архива. Код pg_restore — код функции: обрыв архива виден только в нём.
+dump_sql() { # $1 = дамп, дальше доводы pg_restore (текстовому дампу не нужны) → SQL в stdout
+    local f="$1"; shift
+    if [ "$(dump_kind "$f")" = PGDMP ]; then "${DOCKER[@]}" exec -i "$CONT" pg_restore -f - "$@" < "$f"
+    else cat "$f"; fi
+}
+
+# Старшее число версии pg_dump. В шапке архива строки версий стоят парой: сервер, затем pg_dump.
+dump_major() { # $1 = дамп → число или пусто
+    if [ "$(dump_kind "$1")" = PGDMP ]; then
+        head -c 4096 "$1" | LC_ALL=C tr -c '[:print:]' '\n' \
+            | grep -oE '^[0-9]+(\.[0-9]|beta|rc|devel)' | sed -n '2s/[^0-9].*//p'
+    else
+        head -n 30 "$1" 2>/dev/null | grep -m1 -oE '^-- Dumped by pg_dump version [0-9]+' | grep -oE '[0-9]+$'
+    fi
+}
+
 # Образ своего контейнера под версию pg_dump, снявшего дамп. Дамп pg_dump 17 в
 # сервере 16 не заливается («transaction_timeout», «\restrict»), а pg_dump не
 # снимает сервер новее себя — значит, ориентир именно его версия из шапки.
@@ -159,8 +189,7 @@ USER_DB="${PROBE_DB_USER:-postgres}"
 # весь ради отказа незачем.
 image_for_dump() { # $1 = дамп, $2 = образ по умолчанию, $3 = шаблон с {major}
     local major
-    major=$(head -n 30 "$1" 2>/dev/null | grep -m1 -oE '^-- Dumped by pg_dump version [0-9]+' \
-        | grep -oE '[0-9]+$')
+    major=$(dump_major "$1")
     if [ -n "$major" ] && [ -n "${3:-}" ]; then
         printf '%s\n' "${3//\{major\}/$major}"
     else
@@ -217,14 +246,14 @@ dump_source_container() { # $1 = путь дампа
 # указывает на файл, примонтированный в продукт, а в стенде его нет.
 # Печатает строки «I<TAB>образ», «E<TAB>NAME=VALUE», «C<TAB>аргумент команды».
 source_run_profile() { # $1 = имя контейнера-источника → rc 1, если inspect не ответил
-    docker inspect "$1" 2>/dev/null | python3 -c '
+    "${DOCKER[@]}" inspect "$1" 2>/dev/null | python3 -c '
 import json, re, sys
 try:
     c = json.load(sys.stdin)[0]["Config"]
     print("I\t" + c["Image"])
 except Exception:
     sys.exit(1)
-allowed = re.compile(r"(POSTGRES_(USER|DB|INITDB_ARGS|INITDB_WALDIR|HOST_AUTH_METHOD)|PGDATA|LANG|LC_[A-Z_]+|TZ)$")
+allowed = re.compile(r"(POSTGRES_(USER|DB|INITDB_ARGS|INITDB_WALDIR|HOST_AUTH_METHOD)|LANG|LC_[A-Z_]+|TZ)$")
 for e in c.get("Env") or []:
     if allowed.match(e.split("=", 1)[0]):
         print("E\t" + e)
@@ -241,11 +270,13 @@ if cmd[:1] == ["postgres"]:
 # Текст тревоги владельцу — по виду исхода; пусто = молчать. «Не применима» —
 # решение владельца (дампов нет), тревога о нём стала бы шумом. Без кодов
 # инвариантов и путей: владелец их не открывает.
-alert_message() { # $1 = вид (not_restored|not_run|not_applicable|restored), $2 = ошибок, $3 = таблиц, $4 = причина
+alert_message() { # $1 = вид (not_restored|product_failed|not_run|not_applicable|restored), $2 = ошибок, $3 = таблиц, $4 = причина
     case "${1:-}" in
         not_restored)
             printf 'Проверка резервной копии: база из свежей копии НЕ восстановилась целиком. Ошибок при заливке: %s, таблиц поднялось: %s. Пока это не разобрано, копии нельзя считать годными. Подробности в журнале проверки; управляющий разберёт причину.\n' \
                 "${2:-?}" "${3:-0}" ;;
+        product_failed)
+            printf 'Проверка резервной копии: база из копии НЕ восстановилась. Пока это не разобрано, копии нельзя считать годными. Подробности в журнале проверки; управляющий разберёт причину.\n' ;;
         not_run)
             printf 'Проверка резервной копии не проведена: %s. Годна ли копия, пока неизвестно; проверка повторится по расписанию, а причину надо устранить сейчас.\n' \
                 "${4:-причина не названа}" ;;
@@ -271,6 +302,44 @@ alert_owner() { # те же доводы, что у alert_message
 abort_not_run() { # $1 = причина
     echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА НЕ ПРОВЕДЕНА: $1"
     alert_owner not_run "" "" "$1" || true
+    exit 1
+}
+
+# Метка присмотра: без неё смерть этой пробы незаметна. Пишется ПОСЛЕ прогона
+# и независимо от исхода — метка отвечает на вопрос «проба ходила», а исход
+# говорит сама проба своим кодом возврата.
+mark_run() {
+    mkdir -p "${HEARTBEAT_DIR}" 2>/dev/null || true
+    : > "${HEARTBEAT_DIR}/restore-probe" 2>/dev/null || true
+}
+
+finish_restored() { # $1 = чем доказано
+    echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА ЗАВЕРШЕНА: дамп восстанавливается ($1)"
+    # Зелёное снимает карточку отказа; писателя может не быть — проба от этого не падает.
+    if [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
+        python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve restore-probe:failed </dev/null >/dev/null 2>&1 || true
+    fi
+    exit 0
+}
+
+# Проба продукта: копия снаружи, шифрование, сверка своей программой — это знает продукт.
+# Здесь остаются срок, метка и тревога. Ответ команды: 0 — копия годна, 77 — проверить не
+# удалось (хранилище молчит), прочее — копия не поднялась. Ключи -eu и pipefail обязательны:
+# без них отказ посреди списка или в начале трубы прячется за кодом последней команды, а
+# «$ПУТЬ» с незаданной переменной — пустая команда с ответом 0.
+product_probe() { # $1 = команда
+    local limit="${RESTORE_PROBE_TIMEOUT_SEC:-3600}" rc=0
+    echo "=== проба восстановления командой продукта: $(date '+%Y-%m-%d %H:%M:%S') ==="
+    timeout -k 30 "$limit" bash -euo pipefail -c "$1" </dev/null || rc=$?
+    case "$rc" in
+        77) abort_not_run "команда продукта не смогла её провести" ;;
+        124|137) abort_not_run "команда продукта не уложилась в $limit с или убита" ;;
+        125|126|127) abort_not_run "команда продукта не запустилась (код $rc)" ;;
+    esac
+    mark_run
+    [ "$rc" != 0 ] || finish_restored "команда продукта ответила 0"
+    echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА ЗАВЕРШЕНА: дамп НЕ восстановился, команда продукта ответила $rc — это отказ И-1, разбирайся сейчас"
+    alert_owner product_failed || true
     exit 1
 }
 
@@ -392,22 +461,22 @@ PostgreSQL init process complete; ready for start up."; then
     else echo "  ПЛОХО журнал чужого образа принят за подтверждённую готовность"; ok=0; fi
     # Жнец — живой случай: остаток прошлого прогона должен исчезнуть, и число
     # убранного должно быть названо вслух.
-    obraz_dlya_zhnetsa=$(docker images -q 2>/dev/null | head -1)
+    obraz_dlya_zhnetsa=$("${DOCKER[@]}" images -q 2>/dev/null | head -1)
     if [ -z "$obraz_dlya_zhnetsa" ]; then
         echo "  ПЛОХО живую пробу жнеца провести нечем: ни одного локального образа docker"; ok=0
     else
         kont_ostatok="harness-restore-proba-selftest-$$"
         tom_ostatok="harness-restore-proba-selftest-$$-data"
-        docker create --name "$kont_ostatok" -v "$tom_ostatok:/data" \
+        "${DOCKER[@]}" create --name "$kont_ostatok" -v "$tom_ostatok:/data" \
             "$obraz_dlya_zhnetsa" >/dev/null 2>&1 || true
         vyvod_zhnetsa=$(убрать_прошлые_прогоны "нет-такого-тома")
-        if ! docker inspect "$kont_ostatok" >/dev/null 2>&1 \
-           && ! docker volume inspect "$tom_ostatok" >/dev/null 2>&1; then
+        if ! "${DOCKER[@]}" inspect "$kont_ostatok" >/dev/null 2>&1 \
+           && ! "${DOCKER[@]}" volume inspect "$tom_ostatok" >/dev/null 2>&1; then
             echo "  ок    БОЛЬНОЙ СЛУЧАЙ: остаток прерванного прогона (контейнер и том) убран жнецом"
         else
             echo "  ПЛОХО остаток прогона не убран — утечка томов продолжится"; ok=0
-            docker rm -fv "$kont_ostatok" >/dev/null 2>&1 || true
-            docker volume rm -f "$tom_ostatok" >/dev/null 2>&1 || true
+            "${DOCKER[@]}" rm -fv "$kont_ostatok" >/dev/null 2>&1 || true
+            "${DOCKER[@]}" volume rm -f "$tom_ostatok" >/dev/null 2>&1 || true
         fi
         if printf '%s' "$vyvod_zhnetsa" | grep -qE 'контейнеров убрано [1-9]'; then
             echo "  ок    жнец назвал число убранного — утечка не подбирается молча"
@@ -496,6 +565,12 @@ PostgreSQL init process complete; ready for start up."; then
     obraz "postgis/postgis:16-3.5" "$(shapka 16.4 16.4)" "$shablon" "дамп 16 — образ major 16"
     obraz "postgis/postgis:17-3.5" "$(shapka 15.8 17.6)" "$shablon" \
         "сервер 15, pg_dump 17 — образ по pg_dump"
+    arhiv=$(mktemp)
+    printf 'PGDMP\1\17\0\4\10\1\1\0\0\0\0\0\4\0\0\0core\0\32\0\0\00015.8 (Debian 15.8-1.pgdg12+1)\0\40\0\0\00017.6 (Ubuntu 17.6-1.pgdg22.04+1)\0\1\0\0\000' > "$arhiv"
+    obraz_arhiva=$(image_for_dump "$arhiv" "postgis/postgis:16-3.4" "$shablon"); rm -f "$arhiv"
+    if [ "$obraz_arhiva" = "postgis/postgis:17-3.5" ]; then
+        echo "  ок    БОЛЬНОЙ СЛУЧАЙ: двоичный дамп, сервер 15, pg_dump 17 — образ по pg_dump из шапки архива"
+    else echo "  ПЛОХО двоичный дамп pg_dump 17: образ «$obraz_arhiva»"; ok=0; fi
     obraz "postgis/postgis:16-3.4" "-- дамп без шапки" "$shablon" \
         "шапки нет — PROBE_DB_IMAGE как есть"
     obraz "postgis/postgis:16-3.4" "$(shapka 17.6 17.6)" "" \
@@ -636,9 +711,11 @@ STUB
         echo "  ок    имя контейнера из команды дампа: опции с аргументом пропущены, не-docker — пусто"
     else echo "  ПЛОХО разбор команды дампа"; ok=0; fi
     rm -rf "$dvor_zhivoj" "$dvor_trevogi"
-    (( ok )) && { echo "SELFTEST: зелёный (56 путей: 6 метакоманды, 5 выбор контейнера, 5 дампов нет вовсе, 2 замок ролей, 1 роли владельцев, 7 роли из GRANT/REVOKE, 2 маркер готовности, 2 жнец остатков, 2 пароль, 5 образ по версии дампа, 2 шаблон образа, 7 тревога владельцу, 10 образ и запуск источника, вердикт без отправки)"; exit 0; }
+    (( ok )) && { echo "SELFTEST: зелёный (57 путей: 6 метакоманды, 5 выбор контейнера, 5 дампов нет вовсе, 2 замок ролей, 1 роли владельцев, 7 роли из GRANT/REVOKE, 2 маркер готовности, 2 жнец остатков, 2 пароль, 6 образ по версии дампа, 2 шаблон образа, 7 тревога владельцу, 10 образ и запуск источника, вердикт без отправки)"; exit 0; }
     echo "SELFTEST: КРАСНЫЙ"; exit 1
 fi
+
+[ -z "$PRODUCT_CMD" ] || product_probe "$PRODUCT_CMD"
 
 
 # Годность копии судят СТРОКИ, а не таблицы: схема без данных поднимается
@@ -676,16 +753,21 @@ fi
     done <<< "$1"
 }
 
-# Самый свежий дамп PostgreSQL: в psql заливается только он. BACKUP_DBS снимает
+# Самый свежий дамп PostgreSQL, текстовый или двоичный: в psql заливается только он. BACKUP_DBS снимает
 # рядом и MySQL, и MariaDB; их дамп свежее, но в psql не льётся, и целую копию
-# проба объявляла невосстановимой. Вид — по той же шапке, что и DUMP_END_MARKERS
-# в backup.sh (первые 4 КБ).
+# проба объявляла невосстановимой. Вид судит lib/db_dumps.sh — тот же судья, что у backup.sh.
+# Дамп кластера берётся ради отказа вслух (он сам переключает базы): пропусти его молча —
+# годность объявили бы по соседнему дампу.
 newest_pg_dump() { # $1 = каталог копий → путь или пусто
     local f
     while IFS= read -r f; do
-        if head -c 4096 "$f" 2>/dev/null | grep -qE '^-- PostgreSQL database dump$'; then
-            printf '%s\n' "$f"; return 0
-        fi
+        case "$(dump_kind "$f")" in
+            PostgreSQL-cluster)
+                # Одни роли (--globals-only): базы внутри нет, проверять восстановлением нечего.
+                grep -qaE '^(\\connect |-- PostgreSQL database dump$)' "$f" || { echo "дамп $f — только роли, беру следующий" >&2; continue; }
+                printf '%s\n' "$f"; return 0 ;;
+            PostgreSQL|PGDMP) printf '%s\n' "$f"; return 0 ;;
+        esac
     done < <(find "$1" -name 'db-*.dump' -type f -printf '%T@ %p\n' 2>/dev/null \
              | sort -nr | cut -d' ' -f2-)
 }
@@ -738,13 +820,15 @@ if нужен_свой_контейнер "$CONT"; then
     # обрыва на следующем прогоне, а при недельном расписании разбор почти
     # наверняка случается позже (ревью 28.09.2026, F-15).
     KONT_LOG="$LOG_DIR/проба-восстановления.контейнер.$(date +%F_%H%M).log"
-    trap 'rm -f "${ENV_FILE:-}"; docker logs "$CONT" > "$KONT_LOG" 2>&1 || true;
-          docker rm -fv "$CONT" >/dev/null 2>&1 || true;
-          docker volume rm -f "$TOM" >/dev/null 2>&1 || true' INT TERM EXIT
+    trap 'rm -f "${ENV_FILE:-}"; "${DOCKER[@]}" logs "$CONT" > "$KONT_LOG" 2>&1 || true;
+          "${DOCKER[@]}" rm -fv "$CONT" >/dev/null 2>&1 || true;
+          "${DOCKER[@]}" volume rm -f "$TOM" >/dev/null 2>&1 || true' INT TERM EXIT
+    # Том — в /var/lib/postgresql, а данные — в своём подкаталоге (PGDATA): образ Postgres 18 на
+    # томе в …/data не стартует. Явный PGDATA одинаков для всех версий, ветки по версии нет.
     # Переменные идут файлом 0600, а не -e: argv виден в `ps` всем.
     ENV_FILE=$(mktemp); chmod 600 "$ENV_FILE"
-    { printf '%s\n' ${RUN_ENV[@]+"${RUN_ENV[@]}"}; printf 'POSTGRES_PASSWORD=%s\n' "$(пароль_пробы)"; } > "$ENV_FILE"
-    ZAPUSK=$(docker run -d --name "$CONT" -v "$TOM:/var/lib/postgresql/data" \
+    { printf '%s\n' ${RUN_ENV[@]+"${RUN_ENV[@]}"}; printf 'PGDATA=/var/lib/postgresql/probe\nPOSTGRES_PASSWORD=%s\n' "$(пароль_пробы)"; } > "$ENV_FILE"
+    ZAPUSK=$("${DOCKER[@]}" run -d --name "$CONT" -v "$TOM:/var/lib/postgresql" \
             --env-file "$ENV_FILE" "$OBRAZ" ${RUN_CMD[@]+"${RUN_CMD[@]}"} 2>&1); RC_RUN=$?
     rm -f "$ENV_FILE"
     [ "$RC_RUN" = 0 ] || {
@@ -760,12 +844,12 @@ if нужен_свой_контейнер "$CONT"; then
     # посреди COPY словами «received fast shutdown request» (замер 28.09.2026 —
     # три прогона впустую). Признак — строка образа о завершении инициализации.
     for _ in $(seq 1 90); do
-        маркер_готовности "$(docker logs "$CONT" 2>&1)" && break
+        маркер_готовности "$("${DOCKER[@]}" logs "$CONT" 2>&1)" && break
         sleep 2
     done
     # Чем кончилось ожидание — говорим вслух: маркер печатает только вход
     # официального образа и только при первой инициализации, а образ — данные.
-    if маркер_готовности "$(docker logs "$CONT" 2>&1)"; then
+    if маркер_готовности "$("${DOCKER[@]}" logs "$CONT" 2>&1)"; then
         echo "готовность: маркер инициализации получен"
     else
         echo "ВНИМАНИЕ: образ $OBRAZ не напечатал маркер инициализации за 180 с —"
@@ -773,10 +857,10 @@ if нужен_свой_контейнер "$CONT"; then
         echo "          временного сервера снова возможен (замер 28.09.2026: три прогона)"
     fi
     for _ in $(seq 1 60); do
-        docker exec -i "$CONT" pg_isready -U "$USER_DB" >/dev/null 2>&1 && break
+        "${DOCKER[@]}" exec -i "$CONT" pg_isready -U "$USER_DB" >/dev/null 2>&1 && break
         sleep 2
     done
-    if ! docker exec -i "$CONT" pg_isready -U "$USER_DB" >/dev/null 2>&1; then
+    if ! "${DOCKER[@]}" exec -i "$CONT" pg_isready -U "$USER_DB" >/dev/null 2>&1; then
         echo "ОТКАЗ: свой контейнер не стал готов за 300 с (образ $OBRAZ: нет строки о готовности или база не отвечает)"
         abort_not_run "база не поднялась"
     fi
@@ -793,19 +877,30 @@ DB="${PREFIX}restore_$(date +%m%d_%H%M)"
 # (ревью 28.09.2026, F-04). Утечку своих контейнеров и томов сторожит жнец выше.
 OLD_PROBES=0
 if [ "$SVOJ_KONT" = 0 ]; then
-    OLD_PROBES=$(docker exec -i "$CONT" psql -U "$USER_DB" -d postgres -tAc \
+    OLD_PROBES=$("${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d postgres -tAc \
         "select count(*) from pg_database where datname like '${PREFIX}restore_%'" 2>/dev/null | tr -d ' ')
 fi
 if [ "${OLD_PROBES:-0}" -gt 0 ] 2>/dev/null; then
     echo "ОТКАЗ: прежних пробных баз — ${OLD_PROBES}. Убери их штатной дверью:"
-    docker exec -i "$CONT" psql -U "$USER_DB" -d postgres -tAc \
+    "${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d postgres -tAc \
         "select '  DB_ADMIN_EXEC=''docker exec -i $CONT'' bash scripts/drop-database.sh '||datname \
          ||'   ('||pg_size_pretty(pg_database_size(datname))||')' \
          from pg_database where datname like '${PREFIX}restore_%'" 2>/dev/null
     abort_not_run "место занято прежней пробной базой"
 fi
 
-FOUND=$(метакоманды_в_дампе "$DUMP")
+# Метакоманды и роли судятся по файлу: у текстового дампа это он сам, у архива — его схема
+# (данных в ней нет, поэтому она мала).
+DUMP_SCHEMA="$DUMP"
+if [ "$(dump_kind "$DUMP")" = PGDMP ]; then
+    DUMP_SCHEMA=$(mktemp)
+    dump_sql "$DUMP" --schema-only > "$DUMP_SCHEMA" \
+        || { rm -f "$DUMP_SCHEMA"; abort_not_run "pg_restore не прочитал двоичный дамп"; }
+fi
+FOUND=$(метакоманды_в_дампе "$DUMP_SCHEMA")
+ROLES=$(роли_в_дампе "$DUMP_SCHEMA")
+ROLE_CHANGES=$(grep -am3 -nE '^(CREATE|ALTER|DROP) ROLE ' "$DUMP_SCHEMA" | cut -c1-60)
+[ "$DUMP_SCHEMA" = "$DUMP" ] || rm -f "$DUMP_SCHEMA"
 if [ -n "$FOUND" ]; then
     echo "ОТКАЗ: в дампе есть команды смены базы — заливка ушла бы мимо пробной:"
     printf '  %s\n' "$FOUND"
@@ -813,9 +908,15 @@ if [ -n "$FOUND" ]; then
     abort_not_run "дамп уводит заливку в чужую базу"
 fi
 
+# Роли общие на всю СУБД: ALTER ROLE из копии вернул бы боевой базе старые пароли и права.
+if [ -n "$ROLE_CHANGES" ] && ! роли_создавать "$SVOJ_KONT"; then
+    echo "ОТКАЗ: дамп меняет роли, а контейнер $CONT — боевой; для такой копии PROBE_DB_CONTAINER оставь пустым"
+    abort_not_run "дамп меняет роли боевой базы"
+fi
+
 echo "=== проба восстановления: $(date '+%Y-%m-%d %H:%M:%S') ==="
 echo "дамп: $DUMP ($(du -h "$DUMP" | cut -f1)) → база $DB в контейнере $CONT"
-docker exec -i "$CONT" psql -U "$USER_DB" -d postgres -c "CREATE DATABASE \"$DB\"" \
+"${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d postgres -c "CREATE DATABASE \"$DB\"" \
     || { echo "ОТКАЗ: базу не создать — проба не проведена"; abort_not_run "пробную базу не создать"; }
 if роли_создавать "$SVOJ_KONT"; then
     # Роли владельцев нужны дампу: в чистом контейнере их нет, и заливка даёт
@@ -827,28 +928,31 @@ if роли_создавать "$SVOJ_KONT"; then
         # печатал бы тревогу каждый прогон — сторож, который кричит всегда.
         # </dev/null: `docker exec -i` читает stdin цикла и съедал все роли, кроме
         # первой (стенд 02.11.2026: app_y не заведена, хотя найдена в дампе).
-        docker exec -i "$CONT" psql -U "$USER_DB" -d postgres \
+        "${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d postgres \
             -c "DO \$\$ BEGIN CREATE ROLE \"$rol\" NOLOGIN;
                 EXCEPTION WHEN duplicate_object THEN NULL; END \$\$" >/dev/null 2>&1 </dev/null \
             || echo "проба: роль $rol не создана — ошибки владельца возможны"
-    done <<< "$(роли_в_дампе "$DUMP")"
+    done <<< "$ROLES"
 fi
 
 T0=$(date +%s)
-docker exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -v ON_ERROR_STOP=0 < "$DUMP" \
+# pipefail: отказ pg_restore посреди архива роняет и код заливки.
+{ dump_sql "$DUMP" | "${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -v ON_ERROR_STOP=0; } \
     > /dev/null 2> "$LOG_DIR/проба-восстановления.err"
 RC=$?
 T1=$(date +%s)
-ERRS=$(grep -c '^ERROR' "$LOG_DIR/проба-восстановления.err" 2>/dev/null)
-TABLES=$(docker exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -tAc \
+# Готовая роль — не потеря: роли заведены выше или есть в образе, а дамп с ролями создаёт их снова.
+LOAD_ERRORS=$(grep '^ERROR' "$LOG_DIR/проба-восстановления.err" | grep -vE '^ERROR: +role ".*" already exists$')
+ERRS=$(grep -c . <<< "$LOAD_ERRORS")
+TABLES=$("${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -tAc \
     "select count(*) from information_schema.tables where table_schema='public'" 2>/dev/null)
-DUMP_ROWS=$(строки_в_дампе "$DUMP")
+DUMP_ROWS=$(строки_в_дампе <(dump_sql "$DUMP" 2>/dev/null))
 DB_ROWS=""
-[ -n "$DUMP_ROWS" ] && DB_ROWS=$(docker exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -tAc \
+[ -n "$DUMP_ROWS" ] && DB_ROWS=$("${DOCKER[@]}" exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -tAc \
     "$(запрос_строк "$DUMP_ROWS")" 2>/dev/null </dev/null)
 сверка_строк "$DUMP_ROWS" "$DB_ROWS"
-echo "psql rc=$RC, время $((T1 - T0)) с, строк ERROR: ${ERRS:-?}, таблиц поднялось: ${TABLES:-0}, строк $ROWS_DB из $ROWS_DUMP (по блокам COPY дампа)"
-[ "${ERRS:-1}" != 0 ] && grep '^ERROR' "$LOG_DIR/проба-восстановления.err" | cut -c1-110 | head -3
+echo "заливка rc=$RC, время $((T1 - T0)) с, строк ERROR: ${ERRS:-?}, таблиц поднялось: ${TABLES:-0}, строк $ROWS_DB из $ROWS_DUMP (по блокам COPY дампа)"
+[ "${ERRS:-1}" != 0 ] && printf '%s\n' "$LOAD_ERRORS" | cut -c1-110 | head -3
 [ "$ROWS_DUMP" = 0 ] && echo "в дампе нет ни одной строки данных — копия пуста, восстанавливать из неё нечего"
 [ -n "$SHORTAGE" ] && echo "строк меньше, чем в дампе: $SHORTAGE"
 
@@ -860,21 +964,11 @@ else
     echo "ПРОБНАЯ БАЗА: $DB (контейнер $CONT)"
 fi
 echo "  убрать: DB_ADMIN_EXEC='docker exec -i $CONT' bash scripts/drop-database.sh $DB"
-# Метка присмотра: без неё смерть этой пробы незаметна. Пишется ПОСЛЕ прогона
-# и независимо от исхода — метка отвечает на вопрос «проба ходила», а исход
-# говорит сама проба своим кодом возврата. Улика 13.09.2026: демон стоял в
-# кроне без срока в HEARTBEAT_PERIODS, и его молчание не заметил бы никто.
-mkdir -p "${HEARTBEAT_DIR}" 2>/dev/null || true
-: > "${HEARTBEAT_DIR}/restore-probe" 2>/dev/null || true
+mark_run
 
 if [ "$RC" = 0 ] && [ "${ERRS:-1}" = 0 ] && [ "${TABLES:-0}" -gt 0 ] \
    && [ "$ROWS_DUMP" -gt 0 ] && [ -z "$SHORTAGE" ]; then
-    echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА ЗАВЕРШЕНА: дамп восстанавливается (таблиц ${TABLES}, строк $ROWS_DB из $ROWS_DUMP, ошибок 0)"
-    # Зелёное снимает карточку отказа; писателя может не быть — проба от этого не падает.
-    if [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
-        python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve restore-probe:failed </dev/null >/dev/null 2>&1 || true
-    fi
-    exit 0
+    finish_restored "таблиц ${TABLES}, строк $ROWS_DB из $ROWS_DUMP, ошибок 0"
 fi
 echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА ЗАВЕРШЕНА: дамп НЕ восстановился целиком — это отказ И-1, разбирайся сейчас"
 alert_owner not_restored "${ERRS:-?}" "${TABLES:-0}" "" || true

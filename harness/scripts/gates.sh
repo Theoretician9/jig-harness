@@ -385,6 +385,7 @@ done
 проверка "личность: носитель claude-run" bash scripts/test_claude_run.sh
 проверка "аккаунт: переключение смены" bash scripts/test_switch_account.sh
 проверка "аккаунт: смена из Telegram" bash scripts/test_switch_account_bot.sh
+проверка "аккаунт: ключ, присланный боту" python3 scripts/test_account_key_intake.py
 проверка "аккаунт: автопереход — сигналы лимита" bash scripts/test_switch_account_limit.sh
 проверка "личность: карточки помощников" python3 scripts/test_agent_cards.py
 проверка "личность: печать эталона"   bash scripts/test_self_seal.sh
@@ -475,6 +476,9 @@ done
 # merge-queue.py или remote-run.py без этой пробы пустила бы в очередь ожидание runner или
 # молчаливый уход в локальный прогон (спека runner §3.1 п. 2, §8).
 проверка "очередь через runner" python3 scripts/test_merge_queue_runner.py
+# Ворота поезда и пачки на втором сервере идут по очереди: без пробы они молча пошли бы снова рядом или одна
+# сторона заперла бы другую.
+проверка "второй сервер по очереди" python3 scripts/test_server_turn.py
 # Обновление входа runner — только кнопкой владельца на sha master, ключ у службы панели (S-01):
 # без пробы исполнитель мог бы звать ssh без «Да» или слать не тот коммит.
 проверка "обновление runner кнопкой" python3 scripts/test_runner_update_button.py
@@ -534,6 +538,7 @@ done
 проверка "дверь данных"   python3 scripts/test_data_delete_door.py
 проверка "слово у двери удаления" python3 scripts/test_protected_delete_word.py
 проверка "дверь удаления каталога" python3 scripts/test_dir_delete_door.py
+проверка "дверь удаления списка" python3 scripts/test_delete_list_door.py
 проверка "живая проверка" python3 scripts/build-live-check-list.py --проверить
 проверка "живая проверка в pre-commit" bash scripts/test_precommit_live_check.sh
 # Список файлов сверке подаётся ЯВНО. БОЛЬНОЙ СЛУЧАЙ 12.08.2026: без него
@@ -552,6 +557,7 @@ done
 # Красный судья под xargs даёт 123, а предпроверка очереди вердиктом считает только 0 и 1.
 проверка "кириллица"      bash -c 'find . -name "*.sh" '"$SKIP_ARGS"' -print0 | xargs -0 python3 scripts/check-cyrillic-in-names.py || exit 1'
 проверка "секрет в логах" python3 scripts/check-secret-in-logs.py
+проверка "секрет в логах: самотест" python3 scripts/check-secret-in-logs.py --selftest
 проверка "секрет в логах: ключи" python3 scripts/test_secret_in_logs_keys.py
 проверка "секрет в логах: значение и транскрипты" python3 scripts/test_secret_in_logs_c11.py
 проверка "маска журналов канала" python3 scripts/test_tg_journal_mask.py
@@ -666,6 +672,7 @@ done
 проверка "витрина панели"  python3 harness/panel/test_state.py
 # Канбан: снимок доски, её страницы в панели и приём комментариев с карточки.
 проверка "снимок доски"   python3 scripts/test_build_board.py
+проверка "память доски"   python3 scripts/test_board_memory.py
 проверка "живая карта: сборщик" python3 scripts/test_live_map.py
 проверка "очередь по статусам" python3 scripts/test_work_queue.py
 проверка "очередь: ждёт внешнего" python3 scripts/test_work_queue_external_wait.py

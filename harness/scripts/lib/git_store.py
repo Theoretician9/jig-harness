@@ -5,7 +5,8 @@
 Почти все ответы между сборками те же. Хранится только то, чей ответ
 определён ключом целиком:
 
-- `show <полный sha>…` без пути — коммит неизменен, ответ вечный;
+- `show <полный sha>…` без пути и `blame <полный sha> -- <файл>` — коммит
+  неизменен, ответ вечный;
 - `log`/`blame`/`diff`/`show` с ОДНИМ файлом после `--` и ревизиями вида
   `<sha>`, `<sha>^`, `HEAD`, `<…>..HEAD` — ответ задают коммиты, менявшие
   файл (их список из одного прохода истории), запись файла в индексе и его
@@ -60,7 +61,7 @@ class AnswerStore:
             return None
         # Ввод входит в ключ со всеми доводами запуска; ждём его только у
         # `blame --contents -`: он и есть судимое содержимое файла.
-        if "input" in kwargs and (command != "blame" or "--contents" not in tokens):
+        if kwargs.get("input") is not None and (command != "blame" or "--contents" not in tokens):
             return None
         before, paths = split_paths(tokens)
         revs = [t for t in before if not t.startswith("-")]
@@ -69,6 +70,8 @@ class AnswerStore:
         if paths is None:
             if command != "show" or not revs or not all(SHOW_REV.fullmatch(r) for r in revs):
                 return None
+        elif command == "blame" and len(revs) == 1 and len(paths) == 1 and SHA_REV.fullmatch(revs[0]):
+            pass                     # судится файл того коммита: дерево и новые коммиты ответа не меняют
         elif len(paths) == 1 and all(FILE_REV.fullmatch(r) for r in revs):
             file_part = self.file_facts(root, paths[0], fresh)
             if file_part is None:
@@ -127,10 +130,11 @@ class AnswerStore:
             return None
         by_name: dict[str, list[str]] = {}
         dirs: set[str] = set()
-        merges = []
+        merges, commits = [], []
         for record in history.stdout.split(b"\x1e")[1:]:
             head, _, names = record.partition(b"\0")
             sha, _, parents = os.fsdecode(head).partition("\x1f")
+            commits.append(sha)
             if len(parents.split()) > 1:
                 merges.append(sha)
             for raw in names.lstrip(b"\n").split(b"\0"):
@@ -144,7 +148,7 @@ class AnswerStore:
                 meta, _, name = os.fsdecode(raw).partition("\t")
                 entries[name] = entries.get(name, "") + meta + ";"
                 dirs.update(_parents(name))
-        return {"by_name": by_name, "dirs": dirs, "merges": merges, "index": entries}
+        return {"by_name": by_name, "dirs": dirs, "merges": merges, "index": entries, "commits": set(commits)}
 
     def path(self, key: str) -> Path:
         return self.directory / key[:2] / key

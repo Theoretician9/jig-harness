@@ -29,7 +29,7 @@ BASELINE = "harness/config/docker-calls.yaml"
 ROAD = "scripts/lib/docker_road.sh"
 # Пробы подменяют docker заглушкой, сторожа и этот гейт держат его команды как образцы.
 NOT_CALLERS = re.compile(r"(^|/)test_[^/]*$|^scripts/(hooks|lib)/guard_[^/]*$|(^|/)(fixtures|node_modules)/"
-                         rf"|^{re.escape(ROAD)}$|^scripts/check-docker-calls\.py$")
+                         r"|^scripts/lib/docker_road\.(sh|py)$|^scripts/check-docker-calls\.py$")
 SUBCOMMANDS = frozenset(
     "attach build builder buildx commit compose container context cp create diff events exec export "
     "history image images import info inspect kill load login logs manifest network pause plugin port ps "
@@ -153,7 +153,7 @@ def judge(found, allowed, laid):
         places, mark = found.get(path, []), allowed.get(path, 0)
         if len(places) > mark and (laid is None or path in laid):
             red.append(f"{path}: прямых вызовов docker {len(places)}, отметка {mark} — строки "
-                       f"{', '.join(map(str, places))}; новый зови через {ROAD}")
+                       f"{', '.join(map(str, places))}; новый зови через {ROAD} (python — docker_road.py)")
         elif len(places) < mark and laid is None:
             red.append(f"{path}: прямых вызовов docker {len(places)}, отметка {mark} — опусти её в {BASELINE}")
     return red

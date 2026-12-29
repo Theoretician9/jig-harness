@@ -31,6 +31,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402 — один читатель паспорта установки на весь харнес
+import docker_road  # noqa: E402
 
 KINDS = ("юнит", "tmux", "docker", "http", "команда", "ядро", "ответ_сессии")
 BUSY_KINDS = ("замок", "процесс", "процесс_по_строке")
@@ -41,7 +42,6 @@ ANSWER_WAIT_DEFAULT_SEC = 300
 LATE_MIN_DEFAULT = 15
 SAFETY_MARGIN_SEC = 30
 POLICIES_UP = ("always", "unless-stopped")
-DOCKER = ("/bin/sh", str(HERE / "lib" / "docker_road.sh"))
 
 
 class BrokenList(Exception):
@@ -144,15 +144,23 @@ def check_tmux(entry, mark):
     return ("ok", f"сессия {session} есть") if code == 0 else ("red", f"сессии {session} нет")
 
 
+def run_docker(*args) -> tuple[int, str]:
+    try:
+        done = docker_road.run(args, STEP_SEC)
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
 def check_docker(entry, mark):
-    code, out = run([*DOCKER, "ps", "-aq"], STEP_SEC)
+    code, out = run_docker("ps", "-aq")
     if code != 0:
         return "red", f"docker ps вернул {code}"
     ids = out.split()
     rows = []
     if ids:
-        code, out = run([*DOCKER, "inspect", "--format",
-                         "{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.State.Running}}", *ids], STEP_SEC)
+        code, out = run_docker("inspect", "--format",
+                               "{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.State.Running}}", *ids)
         if code != 0:
             return "red", f"docker inspect вернул {code}"
         rows = [line.split() for line in out.splitlines() if len(line.split()) == 3]

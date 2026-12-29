@@ -163,6 +163,20 @@ check "самотест расшифровывает пробный звук п�
     "$(has "^transcribe .* soft=$((5000000 * 1024))" "$T/calls")"
 check "пробный звук идёт без VAD (тон не вырезается, кодировщик работает)" "да" "$(has '^transcribe .* vad=0' "$T/calls")"
 
+echo "— модель из harness.conf"
+conf_model() {  # $1 = VOICE_MODEL в файле, $2 = в окружении → имя модели, с которой идёт вызов
+    printf 'VOICE_MODEL="%s"\n' "$1" > "$T/harness.conf"
+    env VOICE_MODEL="$2" HARNESS_CONF="$T/harness.conf" VOICE_VENV="$T/venv" python3 -c '
+import sys; sys.path.insert(0, sys.argv[1])
+import transcribe_voice as v
+v.os.path.exists = lambda path: True
+v.subprocess.run = lambda command, **_: print(command[4]) or sys.exit()
+v.прогнать("voice.oga", vad=True)' "$KOREN/scripts" 2>&1 | tail -1
+}
+check "БОЛЬНОЙ: VOICE_MODEL из harness.conf доходит до вызова" "medium" "$(conf_model medium "")"
+check "окружение старше файла" "base" "$(conf_model medium base)"
+check "ключ пуст — small" "small" "$(conf_model "" "")"
+
 echo "— обычная расшифровка"
 check "голосовое расшифровано (код 0)" "0" "$(run 5000000 "$T/voice.oga")"
 check "голосовое идёт с VAD" "да" "$(has '^transcribe voice.oga vad=1' "$T/calls")"

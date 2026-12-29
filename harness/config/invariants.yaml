@@ -81,7 +81,7 @@
       - "s#^    \\[ \"${1:-0}\" = 1 \\]$#    true#"
       - "s#tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24#date +%s%N | head -c 24#"
       - "s#^    printf '%s' \"${1:-}\" | grep -q \"ready for start up\"$#    return 0#"
-      - "s#^        docker volume rm -f \"$staryj\" >/dev/null 2>&1 && ubrano_tom=$((ubrano_tom + 1))#        :#"
+      - "s#^        \"\\${DOCKER\\[@\\]}\" volume rm -f \"$staryj\" >/dev/null 2>&1 && ubrano_tom=$((ubrano_tom + 1))#        :#"
     мутация_случай:
       - "признак чужой базы в дампе обезврежен"
       - "свой контейнер поднимается ВСЕГДА, в том числе рядом с работающей базой продукта"

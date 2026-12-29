@@ -353,10 +353,11 @@ def snapshot() -> tuple[list[dict], list[dict]]:
     """Контейнеры (docker stats) и процессы (вторая выборка top) сейчас."""
     # docker может быть выключен: тогда остаются процессы.
     try:
-        containers = parse_docker_stats(run(
-            ["docker", "stats", "--no-stream", "--format",
-             "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}"]))
-    except (OSError, subprocess.SubprocessError):
+        add_lib_path()
+        import docker_road                                   # noqa: PLC0415
+        containers = parse_docker_stats(docker_road.run(
+            ["stats", "--no-stream", "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}"], 60).stdout)
+    except (ImportError, OSError, subprocess.SubprocessError):
         containers = []
     procs = parse_top(run(["top", "-b", "-n", "2", "-d", "1", "-w", "512"], timeout=30),
                       skip_pid=os.getpid())

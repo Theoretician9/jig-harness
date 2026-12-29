@@ -164,6 +164,18 @@ check "чистая машина (юнита агента нет) — агент
       "$(grep -qE '^(stop|start) harness-agent' "$T/state/systemctl-calls" && echo да || echo нет)"
 rm -rf "$T"
 
+# ── 1-д. Дверь к docker: группу агенту установка не возвращает ───────────
+# Паспорту стенда дорога верит, только если сама лежит вне дерева проекта, — поэтому копия lib.
+T=$(mktemp -d); stand "$T"; mkdir "$T/passport"; cp -r "$INSTALL_DOCKER_LIB_DIR" "$T/lib"
+echo 'HARNESS_DOCKER_ROAD="door"' > "$T/passport/harness.conf"
+OUT=$(INSTALL_DOCKER_LIB_DIR="$T/lib" HARNESS_DOOR_STAND_HOME="$T/passport" run_step "$T"); RC=$?
+check "БОЛЬНОЙ: дверь — docker поставлен и поднят, usermod не звали" "0 да нет" \
+      "$RC $(exists "$T/state/active") $(exists "$T/state/usermod-calls")"
+echo 'HARNESS_DOCKER_ROAD="direct"' > "$T/passport/harness.conf"
+OUT=$(INSTALL_DOCKER_LIB_DIR="$T/lib" HARNESS_DOOR_STAND_HOME="$T/passport" run_step "$T"); RC=$?
+check "прямая дорога — группа выдана" "0 да" "$RC $(has_line "$T/state/usermod-calls" "-aG docker $AGENT")"
+rm -rf "$T"
+
 # ── 1а. БОЛЬНОЙ: предела журналов контейнеров не ставил никто ────────────
 # Журнал без предела рос, и уборка диска резала его, монтируя каталог docker (письмо копии).
 T=$(mktemp -d); stand "$T"

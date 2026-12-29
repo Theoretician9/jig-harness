@@ -57,12 +57,17 @@ def mark_pack(ctx: Context, pack: list | None) -> None:
     скажет — он бьётся и во время долгих ворот). None — пачка кончилась. Раунд ворот растёт
     в run_prefix."""
     if pack is None:
+        leave_turn(ctx)
         ctx.cut_until = 0.0
         pack_mark_file(ctx).unlink(missing_ok=True)
         return
     # Прерванную однажды второй раз не прерываем: срочные подряд гоняли бы её по кругу.
     cut_before = any(entry.request.get(RETURN_COUNTERS["срочная"]) for entry in pack)
     ctx.cut_until, ctx.cut_for = 0.0 if cut_before else time.monotonic() + ctx.urgent_cut_seconds, ""
+    # Уступившая поезду второй раз не уступает: иначе долгая пачка ждала бы каждый ход подряд.
+    ctx.turn_urgent = any(entry.request.get("первой") for entry in pack)
+    ctx.turn_yields = not ctx.turn_urgent and not any(entry.request.get(RETURN_COUNTERS["поезд"]) for entry in pack)
+    ctx.cut_by_train = False
     write_json_atomic(pack_mark_file(ctx), {
         "пачка": pack_id(pack[0].name), "ветки": [e.branch for e in pack],
         "с": time.time(), "раунд": 0, "причина_раунда": "первый круг", "слиятель": os.getpid()})
@@ -201,8 +206,8 @@ def call_alert(ctx: Context, argv: list) -> int | None:
 def watch_pack_stall(ctx: Context) -> None:
     """Дежурный: пачка без движения дольше MERGE_QUEUE_STALL_MIN минут — карточка через
     alert-task.py и весть владельцу (02.12 пачка стояла 4 ч без слияния, и никто не заметил);
-    иначе тревога гасится. Движение — от метки или рождения потомка слиятеля, что позже: живые
-    ворота четвёртым раундом идут дольше порога (06.12, 07.12 ложная тревога).
+    иначе тревога гасится. Движение — от начала пачки, записи её метки (новый круг ворот) или рождения
+    потомка слиятеля, что позже: живые ворота четвёртым раундом идут дольше порога.
     Живость слиятеля — по pid метки: мёртвая метка — дело resolve_orphans, не тревоги."""
     alert = ctx.project / "scripts" / "alert-task.py"
     if not ctx.stall_minutes or not alert.is_file():
@@ -210,7 +215,8 @@ def watch_pack_stall(ctx: Context) -> None:
     try:
         mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
         os.kill(mark["слиятель"], 0)
-        minutes = (time.time() - max(mark["с"], last_motion(mark["слиятель"]))) / 60
+        written = pack_mark_file(ctx).stat().st_mtime
+        minutes = (time.time() - max(mark["с"], written, last_motion(mark["слиятель"]))) / 60
     except (FileNotFoundError, ValueError, KeyError, ProcessLookupError):
         minutes = 0
     if minutes <= ctx.stall_minutes:

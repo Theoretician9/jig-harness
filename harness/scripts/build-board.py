@@ -26,8 +26,12 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import board_memory  # noqa: E402
 import config  # noqa: E402
+import events  # noqa: E402
 import git_store  # noqa: E402
+import paper_versions  # noqa: E402
+import shared_passes  # noqa: E402
 import task_history  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -267,18 +271,26 @@ def commits(task_id: str, repo: Path) -> list:
             for commit in (task_history.commits(repo, task_id) or [])[:COMMITS_LIMIT]]
 
 
-def archived(map_path: Path) -> int | None:
-    """Сколько карточек в архиве; None — архив не прочитан (0 соврал бы)."""
+def archived(map_path: Path, shared: Path | None = None) -> int | None:
+    """Сколько карточек в архиве; None — архив не прочитан (0 соврал бы). Разбор архива
+    стоит секунды ради одного числа: в `shared` оно помнится по содержимому файла."""
     import yaml
+    archive = map_path.parent / "docs" / "dev-map-archive.yaml"
+    sha = board_memory.content(archive)
+    kept = paper_versions.read_json(shared / "archive.json") if shared else {}
+    if kept.get("sha") == sha:
+        return kept.get("count")
     try:
-        data = yaml.safe_load((map_path.parent / "docs" / "dev-map-archive.yaml")
-                              .read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(archive.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return None
     if not isinstance(data, dict):
         return None
-    return sum(len(line.get("tasks") or []) for line in data.get("lines") or []
-               if isinstance(line, dict))
+    count = sum(len(line.get("tasks") or []) for line in data.get("lines") or []
+                if isinstance(line, dict))
+    if shared:
+        paper_versions.write_json(shared / "archive.json", {"sha": sha, "count": count})
+    return count
 
 
 def snapshot_of(card: dict, judge, repo: Path, log_dir: Path, called: dict) -> dict:
@@ -302,7 +314,7 @@ def snapshot_of(card: dict, judge, repo: Path, log_dir: Path, called: dict) -> d
 
 
 @contextlib.contextmanager
-def run_caches(judge=None, store=None):
+def run_caches(judge=None, store=None, run=None):
     """Общее считается один раз на сборку, а не на карточку.
 
     За сборку дерево не меняется, а судьи на каждой карточке заново звали одни и
@@ -311,9 +323,11 @@ def run_caches(judge=None, store=None):
     видит дерево заново. Кэшируются только чтения: git и check-secrets.sh.
     `store` — хранилище на диске (git_store.AnswerStore): ответы git, не
     менявшиеся между сборками, отдаются из него, а не живым git.
+    `run` — чем запускать вместо subprocess.run (shared_passes.SharedPasses.run).
     """
     import yaml
-    real_run, real_load = subprocess.run, yaml.safe_load
+    system_run, real_load = subprocess.run, yaml.safe_load
+    real_run = run or system_run
     runs, texts = {}, {}
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
@@ -355,25 +369,57 @@ def run_caches(judge=None, store=None):
         with scope:
             yield
     finally:
-        subprocess.run, yaml.safe_load = real_run, real_load
+        subprocess.run, yaml.safe_load = system_run, real_load
 
 
-def build(map_path, judge, now: datetime, store=None) -> dict:
-    """`store` — каталог хранилища ответов git или None (всё живым git)."""
-    answers = git_store.AnswerStore(store, subprocess.run) if store is not None else None
-    with run_caches(judge, answers):
-        board = build_uncached(map_path, judge, now)
-    # Чистим только после целой сборки: оборванная не знает, что ещё спросят.
-    if answers is not None and not board.get("беда"):
+def build(map_path, judge, now: datetime, store=None, memory=None) -> dict:
+    """`store` — каталог хранилища ответов git или None (всё живым git).
+    `memory` — board_memory.Memory: карточка с прежними входами берётся готовой."""
+    if store is None:
+        with run_caches(judge):
+            return build_uncached(map_path, judge, now)
+    store, repo = Path(store), Path(map_path).parent
+    # Рядом, а не внутри: `prune` убирает из хранилища всё, чего сборка не спросила.
+    shared = store.with_name(store.name + "-shared")
+    fresh = memory is not None and memory.full
+
+    @contextlib.contextmanager
+    def opened(reread: bool):
+        run = shared_passes.SharedPasses(shared, subprocess.run, reread).run
+        paper_versions.use_store(shared, reread)
+        answers = git_store.AnswerStore(store, run)
+        try:
+            with run_caches(judge, answers, run):
+                yield answers
+        finally:
+            paper_versions.use_store(None)
+
+    def card_inputs(answers):
+        log_dir = Path(config.log_dir())
+        return board_memory.CardInputs(judge, answers, repo, log_dir, skills(log_dir))
+
+    before = inputs_fingerprint(repo)
+    with opened(fresh) as answers:
+        board = build_uncached(map_path, judge, now, shared, memory, memory and card_inputs(answers))
+    if board.get("беда"):
+        return board
+    # Чистим только после целой сборки: остальные не знают, что спросит полная.
+    if memory is None or fresh:
         answers.prune()
+    if memory is not None and memory.judged:
+        if inputs_fingerprint(repo) == before:
+            memory.settle(None)
+        else:
+            with opened(False) as answers:
+                memory.settle(card_inputs(answers).fingerprint)
     return board
 
 
-def build_uncached(map_path, judge, now: datetime) -> dict:
+def build_uncached(map_path, judge, now: datetime, shared=None, memory=None, inputs=None) -> dict:
     map_path = Path(map_path)
     columns = [column_name(s) for s in stages()]
     board = {"снято": now.isoformat(timespec="seconds"), "направление": config.активная_линия(),
-             "архив": archived(map_path), "колонки": columns, "задачи": [], "беда": None}
+             "архив": archived(map_path, shared), "колонки": columns, "задачи": [], "беда": None}
     import yaml
     try:
         data = yaml.safe_load(map_path.read_text(encoding="utf-8")) or {}
@@ -391,7 +437,18 @@ def build_uncached(map_path, judge, now: datetime) -> dict:
            for t in l.get("tasks") or []}
     cards = [c for c in judge._все_карточки() if not line or c.get("id") in own]
     called = skills(log_dir)
-    board["задачи"] = [snapshot_of(c, judge, map_path.parent, log_dir, called) for c in cards]
+
+    def snapshot(card: dict) -> dict:
+        if memory is None:
+            return snapshot_of(card, judge, map_path.parent, log_dir, called)
+        mark = inputs.fingerprint(card)
+        known = memory.get(mark)
+        if known is None:
+            known = snapshot_of(card, judge, map_path.parent, log_dir, called)
+            memory.put(mark, card, known)
+        return known
+
+    board["задачи"] = [snapshot(card) for card in cards]
     return board
 
 
@@ -409,13 +466,13 @@ def write_atomic(target: Path, board: dict) -> None:
         raise
 
 
-def inputs_fingerprint(repo: Path, now: datetime) -> str:
+def inputs_fingerprint(repo: Path) -> str:
     """Отпечаток всего, из чего собирается снимок.
 
-    Закоммиченное — HEAD (код, карта, бумаги), незакоммиченное — статус дерева
-    и размер со временем каждого грязного файла, вне дерева — журналы и доска
-    состояния, которые читают гейт и доска. Час входит нарочно: что отпечаток
-    не видит, застынет не дольше чем на час, а не навсегда.
+    Закоммиченное — HEAD (код, карта, бумаги) и ветки (бумагу безопасности печатают
+    в ветке помощника), незакоммиченное — статус дерева и размер со временем каждого
+    грязного файла, вне дерева — журналы и доска состояния, которые читают гейт и
+    доска. Что отпечаток не видит, застынет не дольше суток: их кончает полная сборка.
     """
     def git(*args: str) -> bytes:
         try:
@@ -432,12 +489,12 @@ def inputs_fingerprint(repo: Path, now: datetime) -> str:
             if token[:1] in (b"R", b"C"):
                 next(tokens, None)   # у переименования следом идёт прежнее имя
     log = Path(config.log_dir())
-    outside = [log / "skills.jsonl", log / "пайплайн-обходы.jsonl",
+    outside = [log / "skills.jsonl", log / "artifact-seals.jsonl", log / "спеки-владельцу.jsonl", log / "пайплайн-обходы.jsonl",
                Path(os.environ.get("HARNESS_DOSKA") or log / "доска.json"),
                log / "inbox", log / "inbox" / "обработано",
                Path(config.путь_harness_conf()), BOARD_DATA]
     digest = hashlib.sha256(git("rev-parse", "HEAD") + status
-                            + now.strftime("%Y-%m-%d %H").encode())
+                            + git("for-each-ref", "--format=%(objectname)"))
     for path in dirty + outside:
         try:
             info = path.stat()
@@ -473,11 +530,30 @@ def take_lock():
     return handle
 
 
+def config_files() -> list:
+    """Конфиги, от которых зависит каждая карточка. Таблицы мутаций сюда не входят: их
+    строки — вход только тех карточек, чьих файлов они касаются."""
+    return [BOARD_DATA, HERE.parent / "harness" / "config" / "pipeline.yaml",
+            load_script("check_security_paths", "check-security.py").checklist_path(),
+            config.путь_install_conf()]
+
+
+def report_divergence(memory) -> None:
+    """Полная сборка разошлась с памятью: доска уже новая, а событие говорит, что отпечаток
+    карточки не видит какого-то входа судей."""
+    wrong = memory.diverged()
+    if wrong:
+        events.emit("scripts/build-board.py", "board.diverged", "error", journal="build-board",
+                    data={"задач": len(wrong), "первые": wrong[:20]})
+        print(f"доска: память разошлась с полной сборкой, задач {len(wrong)}: {', '.join(wrong[:5])}")
+
+
 def main() -> int:
     lock = take_lock()
     if lock is None:
         print("прошлая сборка идёт — пропуск")
         return 0
+    board_memory.watch_code()
     judge = load_gate()
     now = datetime.now()
     target = Path(config.panel_state_dir()) / "board.json"
@@ -487,20 +563,26 @@ def main() -> int:
     marks.mkdir(parents=True, exist_ok=True)
     # Точка в начале — служебный файл, не метка: сверка сроков его не судит.
     stamp = marks / ".build-board.fingerprint"
-    fingerprint = inputs_fingerprint(judge.КОРЕНЬ, now)
-    previous = unchanged_board(target, stamp, fingerprint)
+    cache = Path(config.log_dir()) / "cache"
+    remembered = cache / "build-board-cards.json"
+    fingerprint = inputs_fingerprint(judge.КОРЕНЬ)
+    previous = None if board_memory.full_due(remembered, now) else unchanged_board(target, stamp, fingerprint)
     if previous is not None:
         # «Снято» — когда снимок сверен с входами: по нему панель судит, жив ли демон.
         write_atomic(target, dict(previous, снято=now.isoformat(timespec="seconds")))
         (marks / "build-board").touch()
         print(f"доска: входы без изменений, задач {len(previous.get('задачи') or [])}, снято {now:%H:%M}")
         return 0
-    board = build(judge.КОРЕНЬ / "dev-map.yaml", judge, now,
-                  store=Path(config.log_dir()) / "cache" / "build-board-git")
+    memory = board_memory.Memory(remembered, config_files(), now)
+    board = build(judge.КОРЕНЬ / "dev-map.yaml", judge, now, store=cache / "build-board-git", memory=memory)
+    report_divergence(memory)
     write_atomic(target, board)
+    if not board.get("беда"):
+        memory.save()
     stamp.write_text(fingerprint, encoding="utf-8")
     (marks / "build-board").touch()
-    print(f"доска: задач {len(board.get('задачи') or [])}, снято {now:%H:%M}"
+    print(f"доска: задач {len(board.get('задачи') or [])}, судили {len(memory.judged)}"
+          f"{' (полная)' if memory.full else ''}, снято {now:%H:%M}"
           + (f" — беда: {board['беда']}" if board.get("беда") else ""))
     return 0
 

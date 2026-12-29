@@ -87,6 +87,7 @@ class Latest(NamedTuple):
     security: int
     since: Optional[dt.datetime]      # выход самого раннего из новых: с какого дня мы в отставании
     phased: bool = False
+    installed: Optional[str] = None   # полный номер стоящего пакета, когда команда части его не печатает
 
 
 class Unknown(NamedTuple):
@@ -399,15 +400,18 @@ def source_apt(part, current, ctx):
     # исправления безопасности сменой одной ревизии: кандидат судится по полному номеру
     # стоящего пакета. Пакета нет (runc внутри containerd.io) — полного номера тоже нет,
     # и кандидат урезается до формы команды, иначе равная версия всегда «новее».
-    base = current
+    base, full = current, None
     if re.fullmatch(r"[0-9][0-9.]*", current):
         if installed:
             base = installed
+            # Записи журнала изменений сравниваются с этим номером. Пакет из стоит_как — другой:
+            # его номер с журналом пакета Ubuntu не сравним.
+            full = installed if package == part["свежая"]["пакет"] else None
         else:
             candidate = re.sub(r"-[^-]*$", "", re.sub(r"^[0-9]+:", "", candidate))
     newer = [candidate] if compare("debian", candidate, base, ctx) > 0 else []
-    return Latest(candidate if newer else current, newer, int(bool(newer) and pocket.endswith("-security")),
-                  None, phased and bool(newer))
+    return Latest(candidate if newer else full or current, newer, int(bool(newer) and pocket.endswith("-security")),
+                  None, phased and bool(newer), full)
 
 
 def source_apt_pending(part, current, ctx):
@@ -594,14 +598,14 @@ def measure_part(part, ctx, deferred, prev_row):
            "выпусков_новее": 0, "безопасности": 0, "суток_отставания": None, "состояние": state,
            "когда": ctx.now.isoformat()}
     if isinstance(latest, Latest):
-        row.update({"свежая": latest.version, "выпусков_новее": len(latest.newer),
+        row.update({"текущая": latest.installed or row["текущая"], "свежая": latest.version, "выпусков_новее": len(latest.newer),
                     "безопасности": latest.security, "суток_отставания": days_between(ctx.now, latest.since)})
     reason = next((x.reason for x in (current, latest) if isinstance(x, (Unknown, Unreadable, NotInstalled))), "")
     if reason:
         row["причина"] = reason
     if state == "не_узнать_свежую":
         row["не_узнать_с"] = (prev_row or {}).get("не_узнать_с") or row["когда"]
-    moved = (prev_row and prev_row.get("текущая") and row["текущая"] and prev_row["текущая"] != row["текущая"]
+    moved = (prev_row and prev_row.get("текущая") and row["текущая"] and prev_row["текущая"] not in (row["текущая"], getattr(current, "version", None))
              and part["свежая"]["источник"] not in DOOR_NOT_WATCHED)
     if moved:
         verdict, note = door_verdict(part, prev_row["текущая"], row["текущая"], ctx)

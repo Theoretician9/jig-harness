@@ -158,6 +158,22 @@ verdict "$(order_runs "$kick")" \
     "работы нет — команда «Порядок работ» из пинка запускается, код 0" \
     "команда: $(printf '%s' "$kick" | sed -n 's/.*Порядок работ: //p'); вывод: $(head -2 "$T/order.out" 2>/dev/null)"
 
+# ── дверь отказала: журнал называет её причину, а не «в панели: claude» ────
+refusal_said() {  # $1 — файл вырезки, $2 — начало строки журнала; печатает 1/0
+    : > "$T/say.txt"
+    { sed 's/^source .*//; s/^pane_kick_service() .*/pane_kick_service() { PANE_REFUSAL="вопрос на экране"; return 1; }/' "$T/run.sh"
+      printf 'PANE_REFUSAL="прошлая причина"\nsource "%s"\nKICK_TEXT_LIMIT=текст PULSE_TEXT=текст STALL_KICK_FIRST=0\nsource "%s"\n' \
+          "$T/kick_functions.sh" "$1"; } > "$T/run_refusal.sh"
+    "${stand_env[@]}" bash "$T/run_refusal.sh" >> "$T/run.out" 2>&1
+    grep -qF "$2 (вопрос на экране)" "$T/say.txt" && echo 1 || echo 0
+}
+sed -n '/^ *agent_prompt "\$PULSE_TEXT"/,/пинок про пульс не ушёл/p' "$DAEMON" > "$T/pulse_kick.sh"
+sed -n '/^ *if ! idle_kick "\$KICK_TEXT_LIMIT"; then/,/^            fi$/p' "$DAEMON" > "$T/stall_kick.sh"
+verdict "$(refusal_said "$T/pulse_kick.sh" "пинок про пульс не ушёл")" \
+    "пульс: в журнале причина отказа двери" "журнал: $(cat "$T/say.txt")"
+verdict "$(refusal_said "$T/stall_kick.sh" "пинок не ушёл")" \
+    "немота: в журнале причина отказа двери" "журнал: $(cat "$T/say.txt")"
+
 # ── изоляция: под strace ни одного пути вне стенда и системы ──────────────
 if [ "${STAND_STRACE:-0}" = 1 ]; then
     leaks=$(cat "$T/strace.txt" "$T/strace2.txt" 2>/dev/null | python3 -c '

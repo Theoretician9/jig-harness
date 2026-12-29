@@ -251,6 +251,45 @@ if [ "${1:-}" = "--selftest" ]; then
     проба нет "$tmp/my-обрезанный.sql"    "БОЛЬНОЙ СЛУЧАЙ: дамп MySQL оборван — не бэкап"
     проба нет "$tmp/my-чужой-маркер.sql"  "БОЛЬНОЙ СЛУЧАЙ: у MySQL маркер PostgreSQL не засчитывается"
     проба нет "$tmp/pg-чужой-маркер.sql"  "БОЛЬНОЙ СЛУЧАЙ: у PostgreSQL маркер MySQL не засчитывается"
+    # pg_dumpall: внутри вывода лежат дампы баз, каждый со своей шапкой и своим маркером конца.
+    {
+        printf -- '--\n-- PostgreSQL database cluster dump\n--\nCREATE ROLE app;\n\\connect app\n'
+        printf -- '--\n-- PostgreSQL database dump\n--\nCREATE TABLE x();\n--\n-- PostgreSQL database dump complete\n--\n'
+    } > "$tmp/all-обрезанный.sql"
+    { cat "$tmp/all-обрезанный.sql"; printf -- '--\n-- PostgreSQL database cluster dump complete\n--\n'; } > "$tmp/all-полный.sql"
+    проба нет "$tmp/all-обрезанный.sql"   "БОЛЬНОЙ СЛУЧАЙ: pg_dumpall оборван после первой базы — не бэкап"
+    проба да  "$tmp/all-полный.sql"       "pg_dumpall с маркером конца кластера — бэкап"
+    # Роли и следом дамп одной базы в одном файле: конец даёт дамп базы, а не кластер.
+    # У целого маркер кластера дальше хвоста, который читает судья, у обрезанного — внутри него.
+    {
+        printf -- '--\n-- PostgreSQL database cluster dump\n--\nCREATE ROLE app;\n--\n-- PostgreSQL database cluster dump complete\n--\n'
+        printf -- '--\n-- PostgreSQL database dump\n--\nCREATE TABLE x();\n'
+    } > "$tmp/roles-обрезанный.sql"
+    { cat "$tmp/roles-обрезанный.sql"; printf '%5000s\n' ""; printf -- '--\n-- PostgreSQL database dump complete\n--\n'; } > "$tmp/roles-полный.sql"
+    проба да  "$tmp/roles-полный.sql"     "БОЛЬНОЙ СЛУЧАЙ: роли и следом дамп базы — бэкап, а не обрыв"
+    проба нет "$tmp/roles-обрезанный.sql" "БОЛЬНОЙ СЛУЧАЙ: роли целы, дамп базы за ними оборван — не бэкап"
+    # Маркер конца — последняя строка файла, а не слова где-то в хвосте: те же слова бывают в данных
+    # и в конце предыдущего куска того же файла.
+    printf -- '--\n-- PostgreSQL database dump\n--\nCOPY x FROM stdin;\n1\tPostgreSQL database dump complete\n2\t' > "$tmp/маркер-в-данных.sql"
+    printf -- "-- MySQL dump 10.13\nINSERT INTO t VALUES ('-- Dump completed'),(2" > "$tmp/my-маркер-в-данных.sql"
+    { cat "$tmp/полный.sql"; printf -- '--\n-- PostgreSQL database dump\n--\nCOPY y FROM stdin;\n1'; } > "$tmp/вторая-оборвана.sql"
+    sed -n '1,/cluster dump complete/p' "$tmp/roles-обрезанный.sql" > "$tmp/roles.sql"
+    { cat "$tmp/roles.sql"; printf -- '--\n\n--\n'; } > "$tmp/roles-шапка-оборвана.sql"
+    { cat "$tmp/roles.sql"; printf -- '--\n'; cat "$tmp/all-обрезанный.sql"; } > "$tmp/roles-all-обрезанный.sql"
+    { sed -n '/connect app/,$p' "$tmp/all-обрезанный.sql" | sed 1d; printf '%5000s\n' ""; cat "$tmp/roles.sql"; } > "$tmp/база-роли.sql"
+    { cat "$tmp/roles-полный.sql"; printf '\n\\unrestrict abc\n\n'; } > "$tmp/unrestrict.sql"
+    sed 's/$/\r/' "$tmp/all-обрезанный.sql" > "$tmp/all-crlf-обрезанный.sql"
+    sed 's/$/\r/' "$tmp/полный.sql" > "$tmp/crlf-полный.sql"
+    проба нет "$tmp/маркер-в-данных.sql"      "БОЛЬНОЙ СЛУЧАЙ: слова маркера в строке данных, дамп оборван — не бэкап"
+    проба нет "$tmp/my-маркер-в-данных.sql"   "БОЛЬНОЙ СЛУЧАЙ: слова маркера MySQL в данных, дамп оборван — не бэкап"
+    проба нет "$tmp/вторая-оборвана.sql"      "БОЛЬНОЙ СЛУЧАЙ: в файле два дампа, второй оборван — не бэкап"
+    проба нет "$tmp/roles-шапка-оборвана.sql" "БОЛЬНОЙ СЛУЧАЙ: роли целы, шапка базы за ними оборвана — не бэкап"
+    проба нет "$tmp/roles-all-обрезанный.sql" "БОЛЬНОЙ СЛУЧАЙ: роли и следом pg_dumpall, оборванный на границе баз — не бэкап"
+    проба нет "$tmp/all-crlf-обрезанный.sql"  "БОЛЬНОЙ СЛУЧАЙ: pg_dumpall с концами строк CRLF оборван на границе баз — не бэкап"
+    проба да  "$tmp/roles.sql"                "одни роли со своим маркером — целы"
+    проба да  "$tmp/база-роли.sql"            "дамп базы и следом роли — бэкап"
+    проба да  "$tmp/unrestrict.sql"           "за маркером стоит \\unrestrict (pg_dump 17.6) — бэкап"
+    проба да  "$tmp/crlf-полный.sql"          "дамп с концами строк CRLF — бэкап"
     # БОЛЬНОЙ СЛУЧАЙ: читатель трубы нашёл своё и вышел, писатель дописывает в закрытую
     # трубу. Под нагрузкой это совпадает изредка, медленный писатель — всегда.
     judge_with_slow_writer() ( # $1 = файл дампа
@@ -502,9 +541,9 @@ CONF
 
     rm -rf "$tmp"
     if (( ROOT_PROBY )); then
-        itog="27 путей: 11 на проверку дампа, 4 на выключенный продукт, 5 на ротацию, 2 на ручные копии файлами, 3 на прогон демона с неудалённой копией, 2 на каталог раскладки"
+        itog="41 путь: 25 на проверку дампа, 4 на выключенный продукт, 5 на ротацию, 2 на ручные копии файлами, 3 на прогон демона с неудалённой копией, 2 на каталог раскладки"
     else
-        itog="17 путей: 11 на проверку дампа, 4 на выключенный продукт, 2 на каталог раскладки; 10 путей ротации ПРОПУЩЕНЫ (прогон от root)"
+        itog="31 путь: 25 на проверку дампа, 4 на выключенный продукт, 2 на каталог раскладки; 10 путей ротации ПРОПУЩЕНЫ (прогон от root)"
     fi
     (( ok )) && { echo "SELFTEST: зелёный ($itog)"; exit 0; }
     echo "SELFTEST: КРАСНЫЙ"; exit 1

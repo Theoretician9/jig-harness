@@ -171,12 +171,15 @@
   - scripts/heavy-slot.sh
   - scripts/hooks/model_guard.py
   - scripts/lib/architecture.py
+  - scripts/lib/backup_age.py
   - scripts/lib/batch_queue.py
   - scripts/lib/cards.py
   - scripts/lib/code_debt.py
   - scripts/lib/config.py
   - scripts/lib/config.sh
   - scripts/lib/copy_layer.py
+  - scripts/lib/copy_seal.py
+  - scripts/lib/delete_list.py
   - scripts/lib/demon_parts.py
   - scripts/lib/door_subjects.py
   - scripts/lib/events.py
@@ -189,6 +192,7 @@
   - scripts/lib/layout_manifest.py
   - scripts/lib/neighbor.py
   - scripts/lib/owner_word.py
+  - scripts/lib/paper_versions.py
   - scripts/lib/panel_writer.py
   - scripts/lib/patterns.py
   - scripts/lib/probe_coverage.py
@@ -310,6 +314,8 @@
   scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/test_update_self_seal.py: [scripts/update.py]
+  # Случай К-8 считает отправителей по частям дерева: правка их судьи прошла очередь, красную нашёл поезд 29.12.
+  scripts/test_alert_task.py: [scripts/lib/demon_parts.py, scripts/check-owner-senders.py]
   # Стенды берут живые файлы: разрез сторожа и новый импорт судьи 24.12 слились зелёными, красные нашёл поезд.
   scripts/test_release_train.py: ["scripts/lib/warden_*.sh"]
   scripts/test_merge_queue_presubmit.py: [scripts/check-failure-under-set-e.py, scripts/check-quotepath-flag.py]
@@ -333,6 +339,19 @@
   scripts/test_tg_send_route.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_status_text.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_commit_trees.sh: [scripts/tg_send.sh]
+  # Стенды и списки отстают от соседа, которого грузит судимый файл: хакатон (`--прямые`) без этих строк
+  # пробу не берёт, и красную находит поезд. Первые две судят весь код, идут секунды.
+  scripts/test_judge_files.py: [scripts/pre-commit-gate.sh, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py"]
+  scripts/test_map_writers_library.py: ["scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py", "scripts/hooks/*.sh", "harness/demons/*.py", "harness/demons/*.sh"]
+  scripts/test_write_key.py: [harness/config/harness.conf, harness/config/switches.yaml]
+  scripts/test_train_admission_once.py: [scripts/release-train.py, "scripts/lib/train_*.py", "scripts/lib/release_*.py", scripts/lib/queue_lock.py]
+  scripts/test_events_gates.py: [scripts/check-event-writers.py, scripts/lib/events.py, scripts/lib/layout_journal.py]
+  scripts/test_harness_clean_aliases.py: [scripts/check-harness-clean.py, scripts/compare-with-package.py, scripts/lib/demon_parts.py]
+  scripts/test_registry.py: [scripts/check-registry.py, scripts/compare-with-package.py, scripts/language-level.py, scripts/build-registry-doc.py, scripts/lib/demon_parts.py, scripts/lib/process_library.py]
+  scripts/test_install_new.py: [scripts/install-new.py, "scripts/lib/layout_*.sh", scripts/lib/schedule_guard.py]
+  scripts/test_prerequisites_one_list.py: [scripts/install-user.sh, "scripts/lib/layout_*.sh", scripts/lib/schedule_guard.py]
+  # Идёт около четырёх минут: названы только судья и часть, на которых она вставала.
+  scripts/test_merge_fast.py: [scripts/check-pipeline.py, scripts/lib/task_history.py]
 
 # Проверки, которые судят файлы, названные в ДАННЫХ реестра (select-checks.py, правило 5): цель
 # записи не видна ни графом вызовов, ни литералом. Ветка ab7aa3b правила scripts/update.py, выбор
@@ -356,6 +375,8 @@
   - функция до определения
   - отправители
   - кириллица
+  - реестр /tmp
+  - файлы суда ветки
 
 # Сверки реестра, которые предпроверка зовёт, только когда их берут дешёвые правила выбора по ветке:
 # файл проверки, самотест, входы механизма, `входы_проб:`, новый файл (`новые_файлы_судят:`). Ветка с

@@ -1864,6 +1864,39 @@ def merged_wip_not_started():
 
 
 @case
+def commits_remembered_between_passes():
+    """Судья помнит, что тронул каждый коммит, и спрашивает git только о новых. Каждая перемена
+    истории между проходами обязана дойти до ответа, испорченная память — не помеха."""
+    with Stand("ultra", cards("m", 3, "wip"), live_wip=False) as s:
+        memory = s.log / "parallel-tasks" / "commits.json"
+
+        def started_now() -> list:
+            return sorted(set(offered(s)[1]) & {"m1", "m2", "m3"})
+        commit_at(s, 300, "m1", "src/m1.py")
+        check("слит только m1", started_now() == ["m2", "m3"], started_now())
+        first = json.loads(memory.read_text(encoding="utf-8"))["commits"]
+        check("прочитанные коммиты запомнены", len(first) >= 2, len(first))
+        commit_at(s, 290, "m2", "src/m2.py")
+        check("новый коммит в master виден следующим проходом", started_now() == ["m3"], started_now())
+        commit_at(s, 280, "m1", "src/m1.py", branch="wt-m1")
+        check("новая неслитая ветка вернула m1 в начатые", started_now() == ["m1", "m3"], started_now())
+        git_in(s.project, "merge", "-q", "--ff-only", "wt-m1")
+        check("ветка слита — m1 снова не начата", started_now() == ["m3"], started_now())
+        git_in(s.project, "branch", "-D", "wt-m1")
+        commit_at(s, 270, "m2", "src/m2.py", branch="wt-m2")
+        before = started_now()
+        git_in(s.project, "branch", "-D", "wt-m2")
+        check("ветка удалена — её работы больше нет", (before, started_now()) == (["m2", "m3"], ["m3"]), before)
+        git_in(s.project, "reset", "-q", "--hard", "HEAD~2")
+        check("master откатили — m2 снова начата", started_now() == ["m2", "m3"], started_now())
+        memory.write_text('{"commits": ', encoding="utf-8")
+        check("память испорчена — ответ прежний", started_now() == ["m2", "m3"], started_now())
+        stale = {"data_paths": ["src"], "commits": dict.fromkeys(json.loads(memory.read_text(encoding="utf-8"))["commits"], [])}
+        memory.write_text(json.dumps(stale), encoding="utf-8")
+        check("память по другому списку путей-данных не в счёт", started_now() == ["m2", "m3"], started_now())
+
+
+@case
 def test_card_not_offered():
     """С8 B4 (дефект STATE.md «сторож предлагает test»): test без провала ждёт владельца и не
     предлагается; test с провалом проверки — починка за сменой, предлагается."""

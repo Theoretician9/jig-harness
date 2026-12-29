@@ -14,10 +14,12 @@ if __name__ == "__main__":
 
 import json
 import os
+import subprocess
 
 HOOKS = os.path.dirname(os.path.realpath(__file__))
 GUARD_DIRS = (HOOKS, os.path.join(os.path.dirname(HOOKS), "lib"))
 TIMED_OUT = 124         # код утилиты timeout
+GIT_TIMEOUT_SEC = 5
 
 
 def reads_guard(call: str) -> bool:
@@ -30,12 +32,27 @@ def reads_guard(call: str) -> bool:
     return os.path.dirname(os.path.realpath(path)) in GUARD_DIRS
 
 
+def local_edits() -> str:
+    """Предупреждение о незакоммиченной правке файлов сторожа; пусто — её нет. Возврат к коммиту её снимает."""
+    keep = ("Возврат к коммиту её сотрёт. Сперва сохрани: Read файл и Write его целиком копией в каталог своей\n"
+            "задачи (.tasks/<задача>/), назови правку в отчёте; после починки верни её обычным порядком.\n")
+    try:
+        done = subprocess.run(["git", "-C", HOOKS, "-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=d", "HEAD",
+                               "--", *GUARD_DIRS], capture_output=True, text=True, timeout=GIT_TIMEOUT_SEC)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    if done is None or done.returncode:
+        return f"\nЕсть ли в файлах сторожа незакоммиченная правка, узнать не вышло: git не ответил. {keep}"
+    names = ", ".join(done.stdout.split("\n")[:-1])
+    return f"\nНезакоммиченная правка в файлах сторожа: {names}. {keep}" if names else ""
+
+
 def refuse(call: str, trouble: str, place: str) -> int:
     if reads_guard(call):
         return 0
     print(f"""Сторож команд не дал ответа: {trouble}
 Место: {place}
-
+{local_edits()}
 Вызов НЕ выполнен. Пока сторож сломан, Bash закрыт целиком, а Read открыт только для его файлов:
 {GUARD_DIRS[0]} и {GUARD_DIRS[1]}.
 Почини сторожа сейчас сам, не спрашивая: так решил владелец харнеса 26.12.2026.

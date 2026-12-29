@@ -1054,6 +1054,7 @@ reload_proxy() {
     fi
     door_step proxy "$STACK_PROXY_RELOAD_CMD" && say "прокси перечитал конфиг" \
         || { door_show_out; say "reload прокси упал ($DOOR_WHY) — сайт может отдавать старое"
+             PUBLIC_SIDE_OK=0
              DEPLOY_CAVEATS="${DEPLOY_CAVEATS:+$DEPLOY_CAVEATS, }reload прокси упал"; }
     # Прежний ответ живости дан до смены прокси и о стеке за новым прокси не говорит.
     health_ok optional || { say "после reload прокси стек не отвечает — иду в откат"; rollback_flow; }
@@ -1070,6 +1071,7 @@ declare -A DOOR_LIMIT=()
 DOOR_OUT=""        # хвост вывода последнего шага
 DOOR_WHY=""        # причина провала последнего шага словами
 DEPLOY_CAVEATS=""  # необязательные шаги, упавшие при живом стеке — слова итога
+PUBLIC_SIDE_OK=1   # 0 — упал прокси, фронт или смоук: люди могут не увидеть нового, объявлять рано
 TESTS_NOTE=""      # что случилось с тестовым этапом — слова итога
 SCAN_NOTE=""       # скан пропущен — слова итога (выкат без скана не выглядит сканированным)
 ROLLED_TO=""       # к какой версии вернул откат (ставит restore_images)
@@ -1639,6 +1641,7 @@ optional_step() {  # $1 имя шага, $2 команда (пусто — ша�
         rollback_flow
     fi
     say "шаг $1 упал ($DOOR_WHY) — стек жив, выкат не блокируется; в итоге: выкачено с оговоркой: $3"
+    PUBLIC_SIDE_OK=0
     DEPLOY_CAVEATS="${DEPLOY_CAVEATS:+$DEPLOY_CAVEATS, }$3"
 }
 
@@ -1656,6 +1659,20 @@ final_words() {
     local words="выкачено: health 200"
     [ -z "$DEPLOY_CAVEATS" ] || words="выкачено с оговоркой: $DEPLOY_CAVEATS"
     printf '%s%s%s' "$words" "${TESTS_NOTE:+; $TESTS_NOTE}" "${SCAN_NOTE:+; $SCAN_NOTE}"
+}
+
+# Весть группе тестеров о зелёном выкате. Выкат уже записан живым: отказ этого шага кода не меняет.
+# Диапазон — от прошлого живого выката; без него (первый выкат, возврат на старый коммит) уходит только
+# отложенное: вся история продукта — не новость.
+announce_release() {
+    [ -n "${DEPLOY_ANNOUNCE_CHAT:-}" ] || return 0
+    [ "$PUBLIC_SIDE_OK" = 1 ] || { say "объявления группе нет: выкачено с оговоркой ($DEPLOY_CAVEATS)"; return 0; }
+    local words
+    words=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPT_DIR/deploy-announce.py" --чат="$DEPLOY_ANNOUNCE_CHAT" \
+        --продукт "$PRODUCT_TREE" --проект "$HARNESS_ROOT" --от "${RANGE_BASE:-}" --до "$DEPLOY_SHA" --тег "$TAG" \
+        --пауза "${DEPLOY_ANNOUNCE_RETRY_SEC:-30}" 2>&1) || true
+    printf '%s\n' "$words" >> "$DEPLOY_LOG"
+    say "$(tail -n 1 <<<"$words")"
 }
 
 # ── Занятость продукта и нагрузка хоста (С10-D) ──

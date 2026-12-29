@@ -23,7 +23,8 @@ class IndexBusy(Stop):
 
 
 class PackYields(Exception):
-    """Пачка прекращена посреди ворот: выпуск ждёт замок или встала срочная заявка (ctx.cut_for)."""
+    """Пачка прекращена посреди ворот: выпуск ждёт замок, встала срочная заявка (ctx.cut_for) или
+    поезд ждёт второй сервер (ctx.cut_by_train)."""
 
 
 class MapLockBusy(Exception):
@@ -52,8 +53,15 @@ def urgent_waits(ctx: Context) -> bool:
     return bool(ctx.cut_for)
 
 
+def train_waits(ctx: Context) -> bool:
+    """Поезд ждёт сервер дольше предела: идущей пачке осталось не «немного», пора уступить (enter_turn)."""
+    if ctx.turn and ctx.turn_yields and server_turn.held_seconds(ctx.log_dir, server_turn.TRAIN) >= ctx.turn_limit:
+        ctx.cut_by_train = True
+    return ctx.cut_by_train
+
+
 def must_yield(ctx: Context) -> bool:
-    return release_waits(ctx) or urgent_waits(ctx)
+    return release_waits(ctx) or urgent_waits(ctx) or train_waits(ctx)
 
 
 def yield_to_release(ctx: Context) -> None:
@@ -158,6 +166,9 @@ class Context:
         self.unindexed: set[str] = set()
         # До какого мига идущую пачку можно прервать ради срочной (ставит mark_pack) и ради какой прервана.
         self.cut_until, self.cut_for = 0.0, ""
+        # Ход второго сервера: взятый замок, когда взят и сколько ждали; уступает ли пачка поезду и уступила ли;
+        # пачка со срочной поезда не ждёт (ставит mark_pack).
+        self.turn, self.turn_waited, self.turn_yields, self.cut_by_train, self.turn_urgent = None, 0.0, False, False, False
 
     @property
     def speculative(self) -> bool:
@@ -168,6 +179,7 @@ class Context:
         self.runner_kinds = values.get("RUNNER_KINDS", "").split()
         self.runner_shadow = values.get("RUNNER_SHADOW", "").split()
         # Ключа нет в паспорте машины — доля по умолчанию; пустое значение — доли нет.
+        self.turn_limit = server_turn.limit_seconds(values)
         self.runner_jobs_in_release = values.get("RUNNER_QUEUE_GATES_JOBS_IN_RELEASE", "2")
 
     def refresh_runner_keys(self) -> None:

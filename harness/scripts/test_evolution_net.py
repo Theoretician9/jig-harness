@@ -3555,6 +3555,23 @@ def mail_unanswered(base: Path, keys: Keys) -> None:
     st.add({mail_path(MAIL_A, MAIL_B, "three"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
     # MU4 — краснеет, если прежний ответ гасит и новое письмо
     check("MU4 новое письмо после ответа снова ждёт", (0, 1), count())
+    third = "HarnessQ"
+    notice = {mail_path(MAIL_B, box, "notice"): entry(MAIL_B, "справка", to=box, body="Новое правило для всех.")
+              for box in (MAIL_A, third)}
+    st.add(notice, keys.w)
+    # MU5 — краснеет, если моя рассылка (одно тело в нескольких ящиках) сочтена ответом на письмо копии
+    check("MU5 моя рассылка письма не гасит", (0, 1), count())
+    st.add({mail_path(MAIL_B, box, "answers"): entry(MAIL_B, "ответ", to=box, body=f"Ответ для {box}.")
+            for box in (MAIL_A, third)}, keys.w)
+    # MU6 — краснеет, если рассылкой сочтены письма одной сути со своим ответом каждой копии
+    check("MU6 письма одной сути с разным телом — ответ", (0, 0), count())
+    past = time.strftime("%Y-%m-%d", time.localtime(time.time() - 10 * 86400))
+    GIT_ENV["GIT_COMMITTER_DATE"] = f"{past}T12:00:00"
+    st.add({f"почта/{MAIL_A}/{past}-{MAIL_B}-morning.md": entry(MAIL_B, "справка", to=MAIL_A, body="Утро.")}, keys.w)
+    st.add({f"почта/{MAIL_B}/{past}-{MAIL_A}-evening.md": entry(MAIL_A, "вопрос", to=MAIL_B, body="Вечер?")}, keys.x)
+    del GIT_ENV["GIT_COMMITTER_DATE"]
+    # MU7 — краснеет, если письмо старше недели гасит моё, отправленное в тот же день раньше него
+    check("MU7 письмо десятидневной давности моим прежним того же дня не снято", (0, 1), count())
 
 
 def mail_host_answers(base: Path, keys: Keys) -> None:

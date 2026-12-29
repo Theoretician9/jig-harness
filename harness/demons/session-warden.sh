@@ -1028,7 +1028,7 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
                 PULSE_TEXT="[сторож сессий] Владельцу нет отчёта ${REPORT_AGE_MIN} минут, а работа идёт. Дай статус словами: bash scripts/tg_send.sh --статус \"Сделано: … Делается: … Дальше: …\" (кнопка «Живая карта» приложится сама). Без разбора своих действий — он идёт в журнал."
             fi
             agent_prompt "$PULSE_TEXT" \
-                || say "пинок про пульс не ушёл (в панели: $(pane_cmd))"
+                || say "пинок про пульс не ушёл (${PANE_REFUSAL:-в панели: $(pane_cmd)})"
             # Пинки не помогли — сказать ВЛАДЕЛЬЦУ. Улика 12.09.2026: агент
             # работал и не отчитывался 180 минут, сторож честно пинал его
             # восемнадцать раз подряд — и ни разу не сказал владельцу. Тот
@@ -1283,7 +1283,7 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
             [ "$STALL_KICK_FIRST" != 1 ] || date +%s > "$STALL_KICK"
             if ! idle_kick "$KICK_TEXT_LIMIT"; then
                 [ "$STALL_KICK_FIRST" != 1 ] || rm -f "$STALL_KICK"
-                say "пинок не ушёл (в панели: $(pane_cmd))"
+                say "пинок не ушёл (${PANE_REFUSAL:-в панели: $(pane_cmd)})"
             fi
         fi
     elif [ "$VERDICT" = "возобновление" ]; then

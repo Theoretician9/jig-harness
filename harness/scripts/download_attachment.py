@@ -7,12 +7,16 @@
 JSON сообщения с file_id, а скачивать было нечем — владелец присылал снимок
 экрана, агент видел координату и не видел картинки.
 
-    download_attachment.py <файл-очереди.txt>   → печатает локальный путь
+    download_attachment.py <файл-очереди.txt> [--принять-ключ]   → печатает локальный путь
     download_attachment.py --selftest           → пути разбора + больной случай
 
 Что делает: берёт из JSON сообщения file_id, через getFile получает file_path,
 качает файл в $LOG_DIR/inbox/файлы/ и печатает путь в stdout. Всё остальное —
 в stderr, чтобы вызывающий брал путь как есть.
+
+Файл с ключом аккаунта подписки во входящие не ложится: его прочла бы модель. Код 4, в
+stdout — итог JSON (lib/account_key_intake.py). С --принять-ключ (диспетчер, право отправителя
+проверено) ключ отложен в каталог секретов, без него — отброшен.
 
 Токен НЕ передаётся в argv и не уходит в командную строку: читается из
 $TG_TOKEN_FILE внутри процесса (в argv его видел бы любой в ps — К-7).
@@ -37,6 +41,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import account_key_intake as account_key                   # noqa: E402
 import config as конф                                     # noqa: E402
 
 # Столько секунд тишины соединения терпим, прежде чем считать его мёртвым.
@@ -57,6 +62,14 @@ TOTAL_LIMIT_S = 60
 
 class NetworkFailure(RuntimeError):
     """Ответа не было или он оборвался: та же просьба через секунды может пройти."""
+
+
+class AccountKeyFound(Exception):
+    """В файле ключ аккаунта: на диск не пишем. verdict — итог для диспетчера."""
+
+    def __init__(self, verdict: dict) -> None:
+        super().__init__("ключ аккаунта")
+        self.verdict = verdict
 
 
 class DeadlineExceeded(RuntimeError):
@@ -98,6 +111,8 @@ def запрос(url: str) -> dict:
         except urllib.error.HTTPError as e:
             # Telegram кладёт причину отказа в тело даже при 4xx — без него отказ
             # был бы «HTTP 400» без единого слова о том, что не так.
+            if e.code >= 500:
+                raise NetworkFailure(f"сеть: Bot API ответил HTTP {e.code}") from None
             ответ = e
         with ответ:
             тело = ответ.read()
@@ -112,7 +127,7 @@ def запрос(url: str) -> dict:
         raise RuntimeError(f"Bot API ответил не JSON: {тело[:200]!r}") from None
 
 
-def скачать(сообщение: dict, токен: str, каталог: Path) -> Path:
+def скачать(сообщение: dict, токен: str, каталог: Path, accept_key: bool = False) -> Path:
     """Скачать с повтором при сбое сети. Отказ Telegram не повторяется: ответ будет тем же.
 
     О повторе не печатаем: звонящие берут путь из stdout вместе со stderr.
@@ -125,16 +140,16 @@ def скачать(сообщение: dict, токен: str, каталог: Pa
     try:
         for pause in RETRY_PAUSES_S:
             try:
-                return download_once(сообщение, токен, каталог)
+                return download_once(сообщение, токен, каталог, accept_key)
             except NetworkFailure:
                 time.sleep(pause)
-        return download_once(сообщение, токен, каталог)
+        return download_once(сообщение, токен, каталог, accept_key)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
 
 
-def download_once(сообщение: dict, токен: str, каталог: Path) -> Path:
+def download_once(сообщение: dict, токен: str, каталог: Path, accept_key: bool = False) -> Path:
     file_id, вид = найти_вложение(сообщение)
     if not file_id:
         raise RuntimeError(
@@ -162,11 +177,22 @@ def download_once(сообщение: dict, токен: str, каталог: Pat
     часть = куда.with_name(куда.name + ".part")
     ссылка = f"{АДРЕС_API}/file/bot{токен}/{urllib.parse.quote(file_path)}"
     try:
-        with urllib.request.urlopen(ссылка, timeout=СЕКУНД_НА_ЗАПРОС) as поток, часть.open("wb") as ф:
-            shutil.copyfileobj(поток, ф)
+        with urllib.request.urlopen(ссылка, timeout=СЕКУНД_НА_ЗАПРОС) as поток:
             обещано = поток.headers.get("Content-Length")
+            # Начало судится в памяти: ключ аккаунта не должен побывать во входящих и недокачанным.
+            head = поток.read(account_key.JUDGED_BYTES)
+            if обещано and len(head) < min(int(обещано), account_key.JUDGED_BYTES):
+                raise NetworkFailure(f"файл не скачался ({file_path}): пришло {len(head)} байт из {обещано}")
+            verdict = account_key.judge_file(head, сообщение, accept_key)
+            if verdict is not None:
+                raise AccountKeyFound(verdict)
+            with часть.open("wb") as ф:
+                ф.write(head)
+                shutil.copyfileobj(поток, ф)
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"файл не скачался ({file_path}): {e}") from None
+        # 5xx — сбой по дороге, как обрыв; 4xx — отказ, повтор даст тот же ответ.
+        failure = NetworkFailure if e.code >= 500 else RuntimeError
+        raise failure(f"файл не скачался ({file_path}): {e}") from None
     except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         raise NetworkFailure(f"файл не скачался ({file_path}): {e}") from None
     получено = часть.stat().st_size
@@ -325,6 +351,12 @@ def селфтест() -> int:
     проба("файл не отдан (HTTP 404) — не сеть, повтора нет", "файл не скачался; запросов 2; пауз 0; чужой вывод нет",
           _download_with_failures([None, urllib.error.HTTPError("http://проба.invalid/", 404, "Not Found", {}, None)]))
 
+    bad_gateway = urllib.error.HTTPError("http://проба.invalid/", 502, "Bad Gateway", {}, None)
+    проба("БОЛЬНОЙ: HTTP 502 на файле — повтор, а не отказ", "OggS; запросов 4; пауз 1; чужой вывод нет",
+          _download_with_failures([None, bad_gateway]))
+    проба("БОЛЬНОЙ: HTTP 502 на getFile — повтор, а не «не JSON»", "OggS; запросов 3; пауз 1; чужой вывод нет",
+          _download_with_failures([bad_gateway]))
+
     # БОЛЬНОЙ СЛУЧАЙ на живом API: битый file_id обязан дать внятный отказ с
     # причиной от Telegram, а не пустой путь и тишину.
     try:
@@ -343,7 +375,7 @@ def селфтест() -> int:
             print(f"  ПЛОХО больной случай: отказ невнятный: {e}")
             ok = False
 
-    print("SELFTEST: зелёный (18 путей: разбор, имя файла, сбой сети при чтении, повторы, больной случай на живом API)"
+    print("SELFTEST: зелёный (20 путей: разбор, имя файла, сбой сети при чтении, повторы, больной случай на живом API)"
           if ok else "SELFTEST: КРАСНЫЙ")
     return 0 if ok else 1
 
@@ -368,7 +400,10 @@ def main() -> int:
     сообщение = сообщение.get("message", сообщение)
     try:
         токен, каталог = настройки()
-        print(скачать(сообщение, токен, каталог))
+        print(скачать(сообщение, токен, каталог, "--принять-ключ" in sys.argv[2:]))
+    except AccountKeyFound as found:
+        print(json.dumps(found.verdict, ensure_ascii=False))
+        return 4
     except RuntimeError as e:
         print(str(e), file=sys.stderr)
         return 1

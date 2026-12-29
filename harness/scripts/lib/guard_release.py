@@ -646,7 +646,10 @@ def имена_продукта() -> list[str]:
     return [имя for имя in имена if имя]
 
 
-_STOP_VERB = r"docker\s+(?:container\s+)?(?:stop|rm|kill)\b"
+# Сигнал, по которому служба перечитывает настройки и продолжает работать.
+_REREAD_SIGNAL = r"(?i:(?:SIG)?(?:HUP|USR1|USR2)|1|10|12)"
+_REREAD_KILL = r"kill\s+(?:-s[\s=]*|--signal[\s=]\s*)[\"']?" + _REREAD_SIGNAL + r"(?![\w-])(?![^;|&\n]*\s(?:-s|--signal))"
+_STOP_VERB = rf"docker\s+(?:container\s+)?(?!{_REREAD_KILL})(?:stop|rm|kill)\b"
 _CONTAINER_LIST = r"\bdocker\s+(?:container\s+)?(?:ps|ls|list)\b"
 _STATEMENT_END = re.compile(r"\|\||&&|[;\n]|(?<![>|&])&(?![>&])")
 _LOOP_HEAD = re.compile(r"(?:^|[|({]|\b(?:do|then|else))\s*(?:for|while|until)\s")
@@ -655,7 +658,7 @@ _NAMES_SET = re.compile(r"(?:^|[|({]|\b(?:do|then|else|export|local|readonly|dec
                         r"|\b(?:read|mapfile|readarray)\s+(?:-\S+\s+)*(\w[\w \t]*)")
 
 
-def _stopped_selection(text: str, target: str) -> re.Match | None:
+def _stopped_selection(text: str, target: str, listing: str = _CONTAINER_LIST) -> re.Match | None:
     """Выборка контейнеров с `target`, которую гасит docker stop|rm|kill; None — такой нет.
 
     Команда читается по фразам. Имя, получившее значение во фразе с выборкой или с уже помеченным именем,
@@ -663,7 +666,7 @@ def _stopped_selection(text: str, target: str) -> re.Match | None:
     из выборки либо из помеченного имени. Вход цикла (`done < <(…)`) читает его голова."""
     if not re.search(_STOP_VERB, text):
         return None
-    selection = re.compile(_CONTAINER_LIST + r".*?" + target)
+    selection = re.compile(listing + r".*?" + target)
     statements, loops, fed_by = _STATEMENT_END.split(text), [], {}
     for i, statement in enumerate(statements):
         if _LOOP_HEAD.search(statement):
@@ -759,6 +762,12 @@ def _проект_compose_боевой(опции: dict[str, list[str]], зве�
             or bool(путь) and _внутри(место, os.path.realpath(путь)))
 
 
+def _protected_projects() -> set[str]:
+    """Проекты compose из PROTECTED_PROJECTS: ключ рядом с именами продукта, но гейт чистоты его не читает."""
+    listed = read_conf(os.environ.get("HARNESS_CONF") or HARNESS_CONF_PATH).get("PROTECTED_PROJECTS") or ""
+    return {name for raw in re.split(r"[\s,]+", listed) if (name := _имя_compose(raw))}
+
+
 def подъём_продукта_мимо_двери(cmd: str) -> str | None:
     """Ручной `docker compose up|pull` боевого проекта — причина отказа или None.
 
@@ -766,7 +775,7 @@ def подъём_продукта_мимо_двери(cmd: str) -> str | None:
     и автооткатом. Ручной up поднимает непроверенное, pull подменяет образ под живой
     службой, и откатить это некому. Продукт не объявлен — правило молчит.
     """
-    имена = {_имя_compose(и) for и in имена_продукта()}
+    имена = {_имя_compose(и) for и in имена_продукта()} | _protected_projects()
     путь = путь_продукта()
     if not имена and not путь:
         return None

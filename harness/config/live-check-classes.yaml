@@ -1275,6 +1275,8 @@
     класс: C2
   "scripts/lib/dispatcher_group.sh":
     класс: C2
+  "scripts/lib/dispatcher_account_key.sh":
+    класс: C2
   "scripts/lib/dispatcher_commands.sh":
     класс: C2
   "scripts/lib/demon_parts.py":
@@ -1428,6 +1430,8 @@
     класс: C2
   "scripts/process-dispatcher.py":
     класс: A1
+  "scripts/lib/append_reader.py":
+    класс: C2
   "scripts/lib/process_load.py":
     класс: C2
   "harness/panel/test_processes_page.py":
@@ -1528,6 +1532,11 @@
   "scripts/gates_cache.py":
     класс: C2
     почему: "считает отпечатки входов, читает список одиночных проверок, ужимает кэш — помощник ворот, отказывать ему нечем"
+  "scripts/lib/account_key_intake.py":
+    класс: C2
+    почему: "библиотека диспетчера, как соседняя scripts/lib/account_buttons.py (C2): приём ключа доказывает проба test_account_key_intake.py"
+  "scripts/test_account_key_intake.py":
+    класс: D
   "scripts/lib/account_buttons.py":
     класс: C2
     почему: "библиотека диспетчера, как соседняя scripts/lib/consent_buttons.py (C2): суд нажатия — край меню, а поимённо его доказывает проба test_switch_account_bot.sh"

@@ -26,6 +26,9 @@
 Запуск: layout-door.py --plan <файл> --project <PROJECT_DIR> [--package-commit <sha|->]
                        [--package-root <каталог|->]
                        [--lift-threshold <причина> | --rollback-of <архив>]
+        layout-door.py --plan <файл> --project <PROJECT_DIR> --release-held <архив прямого прогона>
+            снять удержание правок копии: файлы плана ложатся поверх, правка — в files/ того же архива и
+            строкой «перекрыт» в его журнал, поэтому откат прогона вернёт её как любой перекрытый файл
 План: записи «<группа>\\t<источник абс.>\\t<назначение от PROJECT_DIR>» через \\0.
 Источник «-» значит «группа без источника в этом пакете»: не беда, а пометка для описи.
 """
@@ -64,6 +67,7 @@ LIMIT_KEY = "LAYOUT_REMOVE_MAX_PERCENT"
 LIFT_ARG = "--lift-threshold"
 ROLLBACK_ARG = "--rollback-of"
 PACKAGE_ROOT_ARG = "--package-root"
+RELEASE_ARG = "--release-held"
 # Пометка перед «снят»: слово действия новое не вводится (откат Ф-г прочёл бы его как беду),
 # а незнакомая строка «#» старые разборщики пропускают.
 SEED_MARK = "# по истории пакета: "
@@ -933,6 +937,17 @@ def make_copy(entry: Entry, archive: Archive) -> None:
     os.replace(temp, final)
 
 
+def replace_file(entry: Entry) -> None:
+    """Файл пакета на место назначения: временный рядом, сверка, замена одной записью."""
+    os.makedirs(os.path.dirname(entry.dst), exist_ok=True)
+    temp = os.path.join(os.path.dirname(entry.dst), f".{os.path.basename(entry.dst)}.layout-tmp")
+    write_temp(entry.src, temp, entry.mode)
+    if blob(temp) != entry.blob_new:
+        os.unlink(temp)
+        raise Stop(f"источник изменился во время раскладки: {entry.rel}")
+    os.replace(temp, entry.dst)
+
+
 def lay_file(entry: Entry, archive: Archive | None, kill_after: int, written: list) -> None:
     journaled = archive is not None and entry.group != REBUILT_GROUP
     if journaled and entry.state == "differs":
@@ -941,13 +956,7 @@ def lay_file(entry: Entry, archive: Archive | None, kill_after: int, written: li
         archive.log("положен-новый", "-", entry.blob_new, entry.rel)
     if entry.needs_copy:
         make_copy(entry, archive)
-    os.makedirs(os.path.dirname(entry.dst), exist_ok=True)
-    temp = os.path.join(os.path.dirname(entry.dst), f".{os.path.basename(entry.dst)}.layout-tmp")
-    write_temp(entry.src, temp, entry.mode)
-    if blob(temp) != entry.blob_new:
-        os.unlink(temp)
-        raise Stop(f"источник изменился во время раскладки: {entry.rel}")
-    os.replace(temp, entry.dst)
+    replace_file(entry)
     written.append(entry.rel)
     if kill_after and len(written) == kill_after:
         os.kill(os.getpid(), signal.SIGKILL)
@@ -1399,6 +1408,60 @@ def finish_rollback(ready: Prepared, package: str, project: str, selftest: bool)
     return 0
 
 
+def release_troubles(entries: list, parsed, archive: str, troubles: list) -> None:
+    """Снимается удержанное этой описью в законченный архив прогона; сторож — нет: он бережёт живую базу копии."""
+    troubles += [Trouble(f"сторож команд копии не снимается: {e.rel}") for e in entries if e.rel.startswith(GUARD_PARTS)]
+    root = os.path.realpath(config.backup_dir() / "раскладка")
+    if not is_inside(archive, root) or archive == root:
+        troubles.append(Trouble(f"архив прямого прогона вне каталога копий: {archive}"))
+        return
+    journal, exists = read_forward_journal(archive, troubles)
+    if journal is not None and not (exists and journal.has_total):
+        troubles.append(Trouble(f"прямой прогон не закончен: {archive}"))
+    for entry in entries:
+        row = parsed.kept.get(entry.rel) if parsed is not None else None
+        if entry.state != "differs" or row is None or row[1] != layout_manifest.REASON_COPY_EDIT:
+            troubles.append(Trouble(f"не удержан как правка копии: {entry.rel}"))
+        elif os.path.lexists(os.path.join(archive, "files", entry.rel)):
+            troubles.append(Trouble(f"копия уже есть в архиве: {entry.rel}"))
+
+
+def release_held(plan_raw: bytes, project: str, given: str) -> int:
+    """Файлы выпуска поверх удержанных правок копии. Опись — последней: обрыв откатят журнал и прежняя опись.
+
+    Копии всех правок — до первой строки журнала: путь из журнала откат перекрывает прежней версией,
+    и правка, чья копия не легла (нет места), ушла бы с диска."""
+    troubles: list = []
+    real, archive_dir = os.path.realpath(project), os.path.realpath(given)
+    entries = [e for e in (classify(r, project, real, troubles, [], []) for r in parse_plan(plan_raw)) if e]
+    parsed = read_prior(project).parsed
+    release_troubles(entries, parsed, archive_dir, troubles)
+    if troubles or not entries:
+        return refuse(troubles or [Trouble("снимать нечего")])
+    archive = Archive(archive_dir, os.open(os.path.join(archive_dir, "journal.tsv"), os.O_WRONLY | os.O_APPEND))
+    try:
+        for entry in entries:
+            make_copy(entry, archive)
+        for entry in entries:
+            if blob(entry.dst) != entry.blob_old:
+                raise Stop(f"правлен во время снятия: {entry.rel}")
+            write_journal_line(archive.fd, layout_journal.RELEASED_PREFIX + entry.rel)
+            archive.log("перекрыт", entry.blob_old, entry.blob_new, entry.rel)
+            replace_file(entry)
+            archive.log("готово", "-", "-", entry.rel)
+    except (Stop, OSError) as failure:
+        print(f"дверь укладки: удержание не снято, дальше не пишу: {failure}", file=sys.stderr)
+        return EXIT_FAILED
+    finally:
+        os.close(archive.fd)
+    for entry in entries:
+        del parsed.kept[entry.rel]
+        parsed.body[entry.rel] = (entry.blob_new, entry.group)
+        print(f"опись: удержание снято: {entry.rel}; прежний файл — {os.path.join(archive_dir, 'files', entry.rel)}")
+    write_manifest(project, layout_manifest.render(parsed).encode("utf-8"))
+    return 0
+
+
 def usage_wanted(argv: list) -> bool:
     given = dict(zip(argv[0::2], argv[1::2]))
     return bool(HELP_ARGS & set(argv)) or any(name not in given for name in REQUIRED_ARGS)
@@ -1411,6 +1474,9 @@ def main(argv: list) -> int:
     plan_file, project, package, lift, rollback_of, bad_args, package_root = parse_args(argv)
     if bad_args:
         return refuse(bad_args)
+    releasing = dict(zip(argv[0::2], argv[1::2])).get(RELEASE_ARG)
+    if releasing is not None:
+        return release_held(Path(plan_file).read_bytes(), project, releasing)
     selftest = os.environ.get("HARNESS_SELFTEST") == "1"
     kill_after = 0
     for name in SELFTEST_DOORS:
