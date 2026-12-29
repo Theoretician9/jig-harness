@@ -181,9 +181,13 @@
     мутация:
     - 's/^if _нет:$/if False:/'
     - 's/^    sys.excepthook = lambda .*$/    pass/'
+    - 's/^if _guard_lib(_own_source()) != _LIB:$/if False:/'
+    - 's/^    sys.dont_write_bytecode = True$/    pass/'
     мутация_случай:
     - 'часть обрезана по границе функции: отказ'
     - 'прямой запуск мимо входа — код 2'
+    - 'укладка началась, пока сторож загружался: отказ'
+    - 'в запас укладки сторож не пишет'
   scripts/hooks/test_guard_entry.py#place:
     механизм: scripts/hooks/guard_entry.py
     доказательство: python3 scripts/hooks/test_guard_entry.py
@@ -197,11 +201,21 @@
     доказательство: python3 scripts/test_layout_door.py D69
     подмена: из-копии
     мутация:
-    - 's/entry.rel in SPLIT_ENTRIES))$/entry.rel == UPDATER))/'
     - 's/^    split_guard = any(.*$/    split_guard = False/'
     мутация_случай:
-    - 'обрыв после записи 1 из 10: сторож судит'
     - 'scripts/lib/guard_data.py правлен копией'
+  scripts/test_layout_door.py#guard-set:
+    механизм: scripts/lib/layout_shelter.py
+    доказательство: python3 scripts/test_layout_door.py D71
+    подмена: из-копии
+    мутация:
+    - 's/^    _keep(project, guard.blob_new, .*$/    return None/'
+    - 's/^    return guard if guard.writes else None$/    return None/'
+    - 's/{\*\*_present(project), \*\*laid}/_present(project)/'
+    мутация_случай:
+    - 'меняются только части, обрыв после записи 1 из 3: сторож одной сборки'
+    - 'прежний без запаса, обрыв после записи 1 из 4: сторож одной сборки'
+    - 'прежний без запаса, обрыв после записи 1 из 4: сторож одной сборки'
   scripts/test_layout_door.py#split:
     механизм: scripts/layout-door.py
     доказательство: python3 scripts/test_layout_door.py D70
@@ -4655,8 +4669,8 @@
     - 's/^        if not stat.S_ISREG(info.st_mode) or info.st_size > layout_journal.JOURNAL_LIMIT:$/        if not stat.S_ISREG(info.st_mode):/'
     - 's/^        for entry in laying_order(entries):$/        for entry in entries:/'
     - 's/^        if entry.rel.startswith(UPDATER_PARTS) or /        if /'
-    - 's/^        shelter_updater(project, entries)$/        pass/'
-    - 's/^        drop_shelters(project)$/        pass/'
+    - 's/^        layout_shelter.keep_updater(project, entries, copy_to_archive)$/        pass/'
+    - 's/^        layout_shelter.drop_all(project)$/        pass/'
     мутация_случай:
     - 'копия перед перезаписью не снимается — чужой файл затёрт без следа (D1, И-1)'
     - 'blob копии не сверяется с blob-было — испорченная копия читается годной (D6)'
@@ -22902,6 +22916,7 @@
     - 's@payload\["tool_input"\], before) == whole:$@payload["tool_input"], before):@'
     - 's@^GIT_TIMEOUT_SEC = 5$@GIT_TIMEOUT_SEC = 90@'
     - 's@^        return False$@        return True@'
+    - 's@ if rel in laid or rel.startswith(SHELTERS)), None)$@ if rel in laid), None)@'
     мутация_случай:
     - 'хозяин пишет как раньше: Write scripts/x.py — проходит'
     - 'копия, проходит: Write harness/self/instance.yaml (в описи, но в слое)'
@@ -22910,6 +22925,7 @@
     - 'копия, отказ: правка вместо восстановления: scripts/hooks/h.py'
     - 'git молчит — отказ не ждёт его 100 с'
     - 'копия, отказ: след не записан — дверь закрыта'
+    - 'копия, отказ: Write части сторожа в запас укладки'
   scripts/hooks/test_demon_read_guard.py:
     механизм: scripts/hooks/demon_read_guard.py
     доказательство: python3 scripts/hooks/test_demon_read_guard.py

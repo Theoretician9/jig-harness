@@ -52,7 +52,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Пока дверь укладки кладёт выпуск пофайлово, модули прежней сборки лежат запасом под хэшем своей
-# точки входа (layout-door.py, shelter_updater): из lib прежний обновлятор взял бы часть новых.
+# точки входа (layout_shelter.keep_updater): из lib прежний обновлятор взял бы часть новых.
 _SCRIPTS = Path(__file__).resolve().parent
 _OWN = Path(__file__).read_bytes()
 _KEY = hashlib.sha1(b"blob %d\0" % len(_OWN) + _OWN).hexdigest()

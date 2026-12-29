@@ -61,6 +61,11 @@ MANIFEST_DENY = (f"{layout_manifest.MANIFEST_NAME} — опись расклад
                  "следующее обновление и вторую дверь сторожа секретов (файл раскладки без "
                  "коммита). Расхождение описи — находка строителю харнеса в HarnessEvolution.")
 
+# Из запаса сторож команд и обновлятор берут свои части вместо scripts/lib: положенное туда подменило бы запреты.
+SHELTERS = "scripts/.updater-"
+SHELTER_DENY = (f"{SHELTERS}* — запас частей на время обновления: его кладёт и снимает только дверь укладки "
+                "scripts/layout-door.py своим процессом.")
+
 
 def is_host() -> bool:
     return config.конфиг(config.путь_harness_conf()).get("EVOLUTION_ROLE") == "host"
@@ -155,13 +160,17 @@ def main() -> int:
         root_real = os.path.realpath(ROOT)
         laid = harness_files([p["маска"] for p in places if p.get("маска")])
         laid.add(layout_manifest.MANIFEST_NAME)
-        hit = next((rel for rel in (relative(t, root_real) for t in targets) if rel in laid), None)
+        written = [rel for rel in (relative(t, root_real) for t in targets) if rel]
+        hit = next((rel for rel in written if rel in laid or rel.startswith(SHELTERS)), None)
     except Exception as error:  # noqa: BLE001 — сбой хука не запрещает работу
         print(f"harness_files_guard: пропуск, хук не разобрал вход: {type(error).__name__}: {error}",
               file=sys.stderr)
         return 0
     if hit == layout_manifest.MANIFEST_NAME:
         print(MANIFEST_DENY, file=sys.stderr)
+        return 2
+    if hit and hit.startswith(SHELTERS):
+        print(SHELTER_DENY, file=sys.stderr)
         return 2
     if hit:
         restored, note = restore_door(payload, hit)

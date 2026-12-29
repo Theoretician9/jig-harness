@@ -15,6 +15,7 @@
 Итог: «итог: N случаев, плохо M», код 0/1.
 """
 import atexit
+import hashlib
 import importlib.util
 import json
 import os
@@ -62,6 +63,7 @@ def call(tool: str, **tool_input) -> str:
 def run(command: list, payload: str) -> tuple[int, str]:
     env = {**os.environ, "HARNESS_GUARD_NOLOG": "1", "HARNESS_INSTALL_CONF": str(YARD / "install.conf"),
            "CLAUDE_PROJECT_DIR": str(YARD)}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)    # с ней проверки «не пишет .pyc» зелены всегда
     done = subprocess.run(command, input=payload, capture_output=True, text=True, env=env, timeout=PATIENCE, cwd="/tmp")
     return done.returncode, done.stderr
 
@@ -231,6 +233,23 @@ def main() -> int:
     part.write_text(whole, encoding="utf-8")
     got, said = run(hook, payload)
     check("после записи целой части команда идёт", got == 0, f"код {got}: {said}")
+    part.write_text(whole + "\nos.mkdir(os.path.join(_SCRIPTS, '.updater-' + hashlib.sha1("
+                    "b'blob %d\\0' % len(_OWN) + _OWN).hexdigest()))\n", encoding="utf-8")
+    got, said = run(hook, payload)
+    check("укладка началась, пока сторож загружался: отказ", got == 2 and "обновление сменило части" in said, f"код {got}: {said}")
+    part.write_text(whole, encoding="utf-8")
+    for shelter in HOOKS.parent.glob(".updater-*"):
+        shelter.rmdir()
+    own = guard.read_bytes()
+    shelter = HOOKS.parent / f".updater-{hashlib.sha1(b'blob %d' % len(own) + bytes(1) + own).hexdigest()}"
+    shutil.copytree(LIB, shelter, ignore=shutil.ignore_patterns("__pycache__"))
+    part.write_text("x = (\n", encoding="utf-8")
+    got, said = run(hook, payload)
+    check("части взяты из запаса укладки", got == 0, f"код {got}: {said}")
+    # Запись .pyc создаёт недостающие каталоги: снятый в этот миг запас вернулся бы без частей.
+    check("в запас укладки сторож не пишет", not (shelter / "__pycache__").exists())
+    part.write_text(whole, encoding="utf-8")
+    shutil.rmtree(shelter)
     planted = Path(importlib.util.cache_from_source(str(part)))
     planted.parent.mkdir(exist_ok=True)
     py_compile.compile(str(fake), cfile=str(planted), doraise=True)

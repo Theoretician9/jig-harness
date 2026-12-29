@@ -53,6 +53,7 @@ import demon_parts  # noqa: E402
 import layout_history  # noqa: E402
 import layout_journal  # noqa: E402
 import layout_manifest  # noqa: E402
+import layout_shelter  # noqa: E402
 
 EXIT_REFUSED = 3
 # Без обязательных аргументов дверь раньше шла дальше и падала не по делу: справка и код 2.
@@ -75,18 +76,15 @@ HISTORY_RULES = ("harness", "config", "layout-history-paths.yaml")
 # Слова суда отката и слова описи (KEPT_REASONS) — разные: перевод в одном месте.
 KEPT_WORDS = {"правлен здесь": "правлен после обновления"}
 OCCUPIED = "занято"
-UPDATER = "scripts/update.py"
+UPDATER = layout_shelter.UPDATER
 UPDATER_PARTS = (UPDATER, "scripts/lib/updater_")
-# Сторож команд отказывает на смеси сборок, поэтому его части ложатся раньше точки входа, а разрезанный
-# сторож — целиком: одна удержанная правка копии заперла бы Bash.
-GUARD = "scripts/hooks/guard_bash.py"
+# Сторож команд судит одной сборкой: на время укладки её полный набор лежит запасом (layout_shelter.stage_guard), а разрезанный
+# сторож ложится целиком: одна удержанная правка копии заперла бы Bash.
+GUARD = layout_shelter.GUARD
 GUARD_PARTS = (GUARD, "scripts/lib/guard_")
 # Точки входа, разрезанные на части. Карта — из пакета, откуда зовётся дверь: в проекте до укладки лежит
 # прежняя, и о новом разрезе она не знает.
 SPLIT_ENTRIES = frozenset({**demon_parts.PARTS, **demon_parts.PY_PARTS})
-# Договор с точкой входа обновлятора: запас прежнего scripts/lib лежит рядом с ним (та же глубина
-# пути) под хэшем той точки входа, для которой он годится; она и берёт модули оттуда.
-SHELTER_PREFIX = ".updater-"
 SELFTEST_DOORS = ("HARNESS_LAYOUT_KILL_AFTER_WRITE", "HARNESS_LAYOUT_PLAN_OUT")
 
 
@@ -1051,40 +1049,11 @@ def record_kept(rollback: Rollback, removals: Removals, archive: Archive) -> Non
         write_journal_line(archive.fd, f"{layout_journal.KEPT_PREFIX}{reason}\t{rel}")
 
 
-def shelter_updater(project: str, entries: list) -> None:
-    """Запас scripts/lib для точки входа, что стоит в проекте: пока выпуск ложится пофайлово, она
-    читает модули одной с ней сборки, и оборванную раскладку есть чем откатить. Запас от
-    оборванного прогона не переснимается: файлы вокруг него уже смешаны."""
-    scripts = Path(project, "scripts")
-    entry, lib = Path(project, UPDATER), scripts / "lib"
-    touched = any(e.writes and (e.rel == UPDATER or e.rel.startswith("scripts/lib/")) for e in entries)
-    # Обновлятор одним файлом о запасе не знает.
-    if not (touched and entry.is_file() and any(lib.glob("updater_*.py"))):
-        return
-    shelter = scripts / f"{SHELTER_PREFIX}{blob(str(entry))}"
-    if shelter.is_dir():
-        return
-    draft = scripts / f"{SHELTER_PREFIX}draft"
-    shutil.rmtree(draft, ignore_errors=True)
-    for module in lib.glob("*.py"):
-        copy_to_archive(str(module), str(draft / module.name))
-    os.rename(draft, shelter)
-
-
-def drop_shelters(project: str) -> None:
-    """Выпуск лёг целиком. Имя снимается раньше содержимого: полупустой запас хуже никакого."""
-    draft = Path(project, "scripts", f"{SHELTER_PREFIX}draft")
-    shutil.rmtree(draft, ignore_errors=True)
-    for shelter in Path(project, "scripts").glob(f"{SHELTER_PREFIX}*"):
-        os.rename(shelter, draft)
-        shutil.rmtree(draft)
-
-
 def laying_order(entries: list) -> list:
     """Порядок плана, но обновлятор последним, и точка входа — за своими частями: её замена
     одной записью переводит проект с запаса прежней сборки на новую, уже лежащую целиком.
     Всякая разрезанная точка входа — тоже за частями: канал, очередь и сторож работают, пока выпуск ложится,
-    и при обрыве остаются прежними цельными."""
+    и при обрыве остаются прежними цельными. Сторож с запасом частей ложится раньше всех (layout_shelter.stage_guard)."""
     return sorted(entries, key=lambda entry: (entry.rel.startswith(UPDATER_PARTS), entry.rel in SPLIT_ENTRIES))
 
 
@@ -1092,16 +1061,19 @@ def pass_two(ready: Prepared, project: str, kill_after: int) -> int:
     entries, archive = ready.entries, ready.archive
     written: list = []
     try:
-        shelter_updater(project, entries)
+        layout_shelter.keep_updater(project, entries, copy_to_archive)
+        guard = layout_shelter.stage_guard(project, entries, copy_to_archive)
+        if guard is not None:
+            lay_file(guard, archive, kill_after, written)
         for entry in laying_order(entries):
-            if entry.writes:
+            if entry.writes and entry is not guard:
                 lay_file(entry, archive, kill_after, written)
         remove_extra(ready.removals, archive, project, kill_after, written)
         if ready.rollback is not None:
             for rel, want in sorted(ready.rollback.decisions.restore.items()):
                 restore_file(ready.rollback, rel, want, archive, project, kill_after, written)
             record_kept(ready.rollback, ready.removals, archive)
-        drop_shelters(project)
+        layout_shelter.drop_all(project)
         if archive is not None:
             write_journal_line(archive.fd, f"итог\t-\t-\t{archive.actions}")
     except (Stop, OSError) as failure:

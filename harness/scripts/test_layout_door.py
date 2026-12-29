@@ -17,6 +17,7 @@ import datetime
 import fnmatch
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -3612,6 +3613,63 @@ def case_d69() -> None:
                         len(said) == 1 and any(f.read_text(encoding="utf-8") == edit for f in saved), r.brief())
 
 
+def shelterless(release: dict) -> dict:
+    """Разрезанный сторож прежних выпусков: запаса частей он не ищет."""
+    text = release[GUARD]
+    if text.count("_LIB = _guard_lib(_OWN)") != 1:
+        raise RuntimeError("в стороже нет выбора запаса — проба судит пустое")
+    return {**release, GUARD: text.replace("_LIB = _guard_lib(_OWN)", '_LIB = os.path.join(_SCRIPTS, "lib")')
+            .replace("if _guard_lib(_own_source()) != _LIB:", "if False:").replace(".updater-", ".unknown-")}
+
+
+def guard_build(s: Stand) -> str:
+    """Какие сборки исполнил сторож проекта: точка входа, первая часть, последняя и сосед config."""
+    code = ("import runpy, sys; g = runpy.run_path(sys.argv[1]); "
+            "print(*[g.get(n) for n in ('BUILD_ENTRY', 'BUILD_SYNTAX', 'BUILD_SIGHT')], g['конф'].BUILD)")
+    # -B: метки сборок одной длины, и готовый .pyc той же секунды выдал бы прежнюю.
+    done = execute([sys.executable, "-I", "-B", "-c", code, str(s.proj / GUARD)], s.env())
+    return done.out.strip() if done.rc == 0 else done.brief()
+
+
+def case_d71() -> None:
+    """Выпуск поверх разрезанного сторожа, обрыв на любой записи: сторож весь прежний либо весь новый —
+    точка входа, части и соседи из lib; повтор кладёт новый целиком, откат — прежний, запаса не остаётся.
+    Ловит: прежняя точка входа исполняет часть новых частей, и имена при этом сходятся."""
+    config, first, last = "scripts/lib/config.py", "scripts/lib/guard_syntax.py", "scripts/lib/guard_sight.py"
+    source = {**guard_release(True), config: (HERE.parent / config).read_text(encoding="utf-8")}
+
+    def build(release: dict, mark: str, entry_mark: str) -> dict:
+        names = {config: "BUILD", first: "BUILD_SYNTAX", last: "BUILD_SIGHT"}
+        marked = {**release, **{rel: f"{release[rel]}\n{name} = '{mark}'\n" for rel, name in names.items()}}
+        return {**marked, GUARD: release[GUARD].replace("\nPARTS = (", f"\nBUILD_ENTRY = '{entry_mark}'\nPARTS = (", 1)}
+
+    neighbours = [p for p in (HERE / "lib").glob("*.py") if f"scripts/lib/{p.name}" not in source]
+    old = "a a a a"
+    for label, a, b, new in (
+            ("прежний без запаса", build(shelterless(source), "a", "a"), build(source, "b", "b"), "b b b b"),
+            ("меняются только части", build(source, "a", "a"), build(source, "b", "a"), "a b b b")):
+        writes = sum(a[rel] != b[rel] for rel in b)
+        for kill, back in itertools.product(range(1, writes + 1), (False, True)):
+            with Stand() as s:
+                for path in neighbours:
+                    put_file(s, f"scripts/lib/{path.name}", path.read_text(encoding="utf-8"))
+                plan_a, archive = guard_plan(s, "а", a), fwd_path(s)
+                laid = s.run(plan_a)
+                before = guard_build(s)
+                r = s.run(guard_plan(s, "б", b), HARNESS_LAYOUT_ARCHIVE=archive, HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
+                torn = guard_build(s)
+                PROBE.check("D71", f"{label}, обрыв после записи {kill} из {writes}: сторож одной сборки",
+                            laid.rc == 0 and before == old and r.rc == -9 and torn in (old, new),
+                            f"{r.rc}; было {before}; стало {torn}")
+                if back:
+                    r = s.run(plan_a, ["--rollback-of", str(archive)], HARNESS_LAYOUT_ARCHIVE=rb_path(s))
+                else:
+                    r = s.run(guard_plan(s, "б", b))
+                after, release, want = guard_build(s), a if back else b, old if back else new
+                PROBE.check("D71", f"{label}, {'откат' if back else 'повтор'} после обрыва {kill}: набор целиком, запаса нет",
+                            r.rc == 0 and after == want and laid_release(s, release) and not shelters(s), f"{after}; {r.brief()}")
+
+
 def split_release(entry: str) -> tuple:
     """Точка входа двумя выпусками: цельная, какой была до разреза, и с частями."""
     parts = {str(p.relative_to(HERE.parent)): p.read_text(encoding="utf-8") for p in demon_parts.parts_of(HERE.parent, entry)}
@@ -3704,7 +3762,7 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_d70, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_d70, case_d71, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 

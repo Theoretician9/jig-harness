@@ -155,6 +155,9 @@ denied("Bash python write_text", bash(f"python3 -c \"import pathlib; pathlib.Pat
 # скрипт к секретам, поэтому копия её не правит; пишет её только дверь укладки.
 MANIFEST_WORDS = (".layout-manifest", "scripts/layout-door.py")
 denied("Write .layout-manifest, текст называет дверь укладки", write(".layout-manifest"), MANIFEST_WORDS)
+SHELTER = "scripts/.updater-" + "0" * 40
+denied("Write части сторожа в запас укладки", write(f"{SHELTER}/guard_data.py"), ("scripts/layout-door.py",))
+denied("Bash cp -r каталога в запас укладки", bash(f"cp -r /tmp/lib {SHELTER}"), ("scripts/layout-door.py",))
 denied("Bash echo >> .layout-manifest", bash("echo x >> .layout-manifest"), MANIFEST_WORDS)
 
 print("копия: файл сторожа восстанавливается к последнему коммиту, и только к нему")

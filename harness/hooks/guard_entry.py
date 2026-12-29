@@ -33,7 +33,8 @@ def load(path: str):
     module.__file__ = path
     sys.modules[module.__name__] = module
     with open(path, "rb") as source:
-        exec(compile(source.read(), path, "exec"), module.__dict__)
+        module.__source__ = source.read()
+    exec(compile(module.__source__, path, "exec"), module.__dict__)
     return module
 
 

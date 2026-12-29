@@ -34,7 +34,30 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+_SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _own_source() -> bytes:
+    with open(__file__, "rb") as source:
+        return source.read()
+
+
+def _guard_lib(own: bytes) -> str:
+    """Каталог частей и соседей. Пока дверь укладки кладёт выпуск пофайлово, полный набор лежит запасом под
+    хэшем своей точки входа (layout_shelter.stage_guard): из lib сторож взял бы часть чужой сборки."""
+    key = hashlib.sha1(b"blob %d\0" % len(own) + own).hexdigest()
+    shelter = os.path.join(_SCRIPTS, f".updater-{key}")
+    return shelter if os.path.isdir(shelter) else os.path.join(_SCRIPTS, "lib")
+
+
+# Вход отдаёт прочитанный им текст: файл на диске за время сборки мог смениться.
+_OWN = globals().get("__source__") or _own_source()
+_LIB = _guard_lib(_OWN)
+if _LIB != os.path.join(_SCRIPTS, "lib"):
+    # Запись .pyc создаёт недостающие каталоги: запас, снятый посреди импорта, вернулся бы без частей,
+    # и сторож отказывал бы на любой команде до следующей укладки.
+    sys.dont_write_bytecode = True
+sys.path[:0] = [_LIB, os.path.join(_SCRIPTS, "lib")]
 
 
 def _аварийный_сторож(беда: Exception) -> int:
@@ -155,7 +178,6 @@ def log_fail_open(reason: str, detail: str) -> None:
 # кортежа: общие имена (ПРОВЕРЯЕМАЯ, ПОМОЩНИК, срок) одни на всех, и подмена имени в пробе видна каждой части.
 # Собирается исходник, готовый .pyc не читается: подложенный запрета не снимет. Нет части или она битая —
 # исключение с её путём: вход guard_entry.py отвечает на него отказом и порядком починки.
-_LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
 if __name__ == "__main__":
     # Прямой запуск, мимо входа: код 1 от падения оболочка читает как «хук упал, команду пускаем».
     sys.excepthook = lambda *беда: (sys.__excepthook__(*беда), sys.stderr.flush(), os._exit(2))
@@ -955,6 +977,9 @@ _нет = _имена_без_хозяина()
 if _нет:
     raise ImportError("части сторожа разных версий, нет имён: " + ", ".join(f"{и} (зовёт {ф})" for и, ф in sorted(_нет.items())),
                       path=os.path.normpath(os.path.join(_LIB, "guard_*.py")))   # какая из частей чужая, по именам не узнать
+
+if _guard_lib(_own_source()) != _LIB:
+    raise ImportError("обновление сменило части сторожа, пока он загружался; повтори вызов", path=os.path.abspath(__file__))
 
 if __name__ == "__main__":
     sys.excepthook = sys.__excepthook__
