@@ -228,6 +228,8 @@ def release_cases(cases: Cases, tmp: Path) -> None:
                 [], [c for c in calls if {"backend", "worker"} <= set(up_services(c))])
     cases.check("Х3 выкат пересоздаёт ровно службы со сборкой: backend и worker",
                 ["backend", "worker"], sorted(release_services(release)))
+    cases.check("Х3 выкат пересоздаёт службы (--force-recreate), откат — нет", (True, False),
+                (all("--force-recreate" in c for c in compose_calls(release) if up_services(c)), "--force-recreate" in up))
     cases.check("Х3 база db в выкате не упомянута", False, "db" in release.split())
     cases.check("Х3 служба с портом наружу — последним вызовом, в выкате и в откате",
                 (["backend"], ["backend"]),

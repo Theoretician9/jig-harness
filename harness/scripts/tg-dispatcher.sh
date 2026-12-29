@@ -753,7 +753,7 @@ while true; do
         # chat.id и есть человек: судья там не зовётся — лишний python на каждое
         # слово владельца.
         if [ "${TG_CHAT_ID:0:1}" = "-" ]; then
-            OTKAZ=$(printf '%s' "$MSG" | python3 "$HERE/lib/consent_buttons.py" sender "$TG_CHAT_ID" "${TG_OWNER_ID:-}" "${TG_GROUP_SPEAKERS:-}" 2>>"$DISPATCH_LOG") \
+            OTKAZ=$(printf '%s' "$MSG" | python3 "$HERE/lib/consent_buttons.py" sender "$TG_CHAT_ID" "${TG_OWNER_ID:-}" "${TG_GROUP_SPEAKERS:-}" "$LOG_DIR" 2>>"$DISPATCH_LOG") \
                 || OTKAZ='{"answer":"Сбой проверки отправителя — сообщение не принято, пришли ещё раз","log":"судья отправителя упал","tell":true}'
             if [ "$OTKAZ" != "{}" ] && printf '%s' "$OTKAZ" | jq -e '.unverified' >/dev/null 2>&1; then
                 neproverennoe_v_ochered "$CHAT" "$(printf '%s' "$OTKAZ" | jq -r '.from_id')"
@@ -761,7 +761,7 @@ while true; do
                 continue
             fi
             if printf '%s' "$OTKAZ" | jq -e '.speaker' >/dev/null 2>&1; then
-                sobesednik_v_ochered "$CHAT" "$(printf '%s' "$OTKAZ" | jq -r '.speaker')" "$(printf '%s' "$OTKAZ" | jq -r '.name')"
+                sobesednik_v_ochered "$CHAT" "$(printf '%s' "$OTKAZ" | jq -r '.speaker')" "$(printf '%s' "$OTKAZ" | jq -r '.name')" "$(printf '%s' "$OTKAZ" | jq -r '.full')"
                 persist_offset
                 continue
             fi

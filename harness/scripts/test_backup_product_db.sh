@@ -35,7 +35,7 @@ trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
-cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$T/h/scripts/lib/"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$KOREN/scripts/lib/db_dumps.sh" "$T/h/scripts/lib/"
 cp "$KOREN/scripts/stack-template.py" "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
 # Маски дампов выката backup.sh берёт из реестра: без него прогон неудачен.
 cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"

@@ -47,9 +47,9 @@ WITHDRAW_WORD = re.compile(r"останови\s+поезд", re.IGNORECASE)
 GRANT_PHRASE = re.compile(r"согласен на поезд(?: выпусков)?[.!]?", re.IGNORECASE)
 RESTART_PHRASE = re.compile(r"перезапусти\s+поезд[.!]?", re.IGNORECASE)
 STOP_REASON = "стоп владельца"
-# Виды отказа admit: NO_CONSENT — поезд выключен или ручка негодна, решает кнопка на срез; «правило
-# дня» — слово владельца («Стоп»), кнопка его не отменяет. Имя NO_CONSENT держат вызывающие.
-NO_CONSENT = "нет согласия"
+# Виды отказа admit: TRAIN_OFF — поезд выключен, ручка негодна или журнал не прочитан: срез судится
+# как обычная публикация; DAY_RULE — слово владельца («Стоп»), кнопка его не отменяет.
+TRAIN_OFF = "поезд выключен"
 DAY_RULE = "правило дня"
 
 
@@ -137,12 +137,12 @@ def _judge_record(at: float, holder) -> tuple[bool, str, dict]:
     return True, f"согласие: есть, дано {when}, цитата «{quote}»", {**record, "дано": given}
 
 
-def judge(at: float, carrier=None, project: Path | str | None = None) -> tuple[bool, str, dict]:
+def judge(at: float, carrier=None) -> tuple[bool, str, dict]:
     """(годно, причина или «согласие: есть…», запись + «дано»). at — секунды эпохи.
 
+    Поезда вердикт не открывает и не держит: ни ход, ни замок 2 его не спрашивают.
     Запись судится по журналу входящих и Telegram. Кнопка «Да» согласием не служит: нажатие
-    задним числом в Telegram не сверить, а журнал кнопок дописывается, как входящие. project
-    оставлен для вызывающих (release-train.py, deploy_guard.py): суд от проекта не зависит."""
+    задним числом в Telegram не сверить, а журнал кнопок дописывается, как входящие."""
     try:
         return _judge_record(at, owner_word._взять(carrier))
     except owner_word.НетНосителя as err:
@@ -208,7 +208,7 @@ def _verdict(holder, since: float, at: float) -> tuple[bool, str, str]:
     Поезд ходит по заполнению, не по расписанию. Отказ «Стопом» — сам ход поезда: его запись
     сдвигает прибытие, «Стоп» отменяет один выход."""
     if (why := _switch_refusal(holder)) is not None:
-        return False, why, NO_CONSENT
+        return False, why, TRAIN_OFF
     if stopped(since, at, holder):
         return False, STOP_REASON, DAY_RULE
     return True, "поезд едет сам: «Стопа» нет", ""
@@ -216,7 +216,7 @@ def _verdict(holder, since: float, at: float) -> tuple[bool, str, str]:
 
 def _unreadable(holder, err: Exception) -> tuple[bool, str, str]:
     switch = _switch_refusal(holder) if holder is not None else None
-    return False, switch or f"нет в журнале входящих: журнал не прочитан ({err})", NO_CONSENT
+    return False, switch or f"нет в журнале входящих: журнал не прочитан ({err})", TRAIN_OFF
 
 
 def admission(at: float, carrier=None) -> Admission:
@@ -247,10 +247,8 @@ def recount(since: float, at: float, carrier=None) -> tuple[bool, str, str]:
         return _unreadable(holder, err)
 
 
-def admit(at: float, carrier=None, project: Path | str | None = None) -> tuple[bool, str, str]:
-    """(пускать ли публикацию поезда сейчас, причина, вид отказа NO_CONSENT | DAY_RULE | «»).
-
-    project оставлен вызывающим: допуск от проекта не зависит."""
+def admit(at: float, carrier=None) -> tuple[bool, str, str]:
+    """(пускать ли публикацию поезда сейчас, причина, вид отказа TRAIN_OFF | DAY_RULE | «»)."""
     done = admission(at, carrier)
     return done.ok, done.why, done.kind
 
@@ -312,7 +310,7 @@ def _acknowledge_restart(folder: Path, message_id: str, project: Path | str | No
                                  окно_мин=60, срок_кнопки_мин=None, bot_api=owner_word.LIVE_BOT_API)
     if not _from_owner_chat(holder, message_id):
         return ""
-    _tell_owner("принято, поезд пойдёт в ближайший ход", project)
+    _tell_owner("принято, поезд пойдёт в ближайший ход, если есть что везти", project)
     return "перезапуск принят"
 
 
@@ -334,7 +332,7 @@ def on_inbox(folder: Path, message_id: str, project: Path | str | None = None) -
     if not is_grant(text):
         return ""
     write(folder, {"id_входящего": message_id, "цитата": text.strip()})
-    _tell_owner("согласие записано, поезд едет сам; остановить — «останови поезд»", project)
+    _tell_owner("поезд едет сам и согласия не ждёт; остановить — «останови поезд»", project)
     return "записано"
 
 

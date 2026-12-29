@@ -378,6 +378,14 @@ if [ -n "${HARNESS_LAYOUT_COMMIT:-}" ]; then
     echo "[pre-commit] $layout_word"
     [ "$layout_word" = "коммит укладки $HARNESS_LAYOUT_COMMIT" ] && LAYOUT_COMMIT=1
 fi
+# Коммит отката, вернувший ровно прежнее содержимое, упирался в тот же предел: файлы возвращались,
+# а коммита не было. Правленный после отката путь судят полные гейты.
+if [ -n "${HARNESS_LAYOUT_ROLLBACK:-}" ]; then
+    layout_word=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/layout_journal.py" \
+        --возврат-отката "$HARNESS_LAYOUT_ROLLBACK" 2>&1) || true
+    echo "[pre-commit] $layout_word"
+    [ "$layout_word" = "возврат отката укладки $HARNESS_LAYOUT_ROLLBACK" ] && LAYOUT_COMMIT=1
+fi
 
 # Машина занята выше PRE_COMMIT_RUNNER_LOAD (нагрузка на ядро, harness.conf) — тяжёлая часть коммита
 # идёт на runner тем же клиентом, что ворота очереди, вместо ожидания места здесь. Зелёный — здесь идут
@@ -1094,7 +1102,7 @@ if [ "$COMMIT_PATH" = карта ] || [ "$COMMIT_PATH" = черновик ]; the
     exit 0
 fi
 if [ "$LAYOUT_COMMIT" = 1 ]; then
-    echo "[pre-commit] коммит укладки: пути — из описи и журнала, судит только дверь секретов"
+    echo "[pre-commit] коммит укладки или отката: пути — из описи и журнала, судит только дверь секретов"
     "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
     подвести
     journal pass ""

@@ -19,7 +19,7 @@ must-create-model-task/spec.md (ред. 2), состояния зова — §3.
 2 кривой вызов · 3 не легло (замок очереди занят: намерения нет нигде) ·
 4 отложено (лок занят, намерение в очереди) · 5 потолок сторожа · 6 зов из сессии.
 
-Потолок сторожа: ALERT_TASKS_PER_WATCHER_<СТОРОЖ> (дефис — подчёркивание, заглавные),
+Потолок сторожа: ALERT_TASKS_PER_WATCHER_<СТОРОЖ> (дефис и точка — подчёркивание, заглавные),
 нет ключа — общий ALERT_TASKS_PER_WATCHER.
 
 Состояние тревоги живёт в журнале $LOG_DIR/тревоги-сторожей.jsonl, а не в
@@ -380,7 +380,7 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
             return False
         rows = cards.parse_journal(lines)
         opened = open_keys_of(rows, data, watcher, key)
-        ceiling = setting(f"ALERT_TASKS_PER_WATCHER_{watcher.upper().replace('-', '_')}",
+        ceiling = setting(f"ALERT_TASKS_PER_WATCHER_{watcher.upper().replace('-', '_').replace('.', '_')}",
                           setting("ALERT_TASKS_PER_WATCHER", "3"))
         if len(opened) >= int(ceiling):
             result.kind = "потолок"

@@ -128,7 +128,8 @@ train() {  # $1=двор → OUT: вывод train_gates и строка «rc=�
            echo "rc=$? состояние=${TRAIN_STATE:-} ворота=${TRAIN_GATES:-} выбрано=${TRAIN_SELECTED:-} красных=${TRAIN_RED:-}"
            train_guard_args; echo "дверь=$(printf '%s|' "${TRAIN_GUARD_ARGS[@]}")" )
 }
-has() { printf '%s\n' "$OUT" | grep -qF -- "$1" && echo есть || echo нет; }
+# Без трубы: grep -q уходит на первом совпадении, printf ловит SIGPIPE, и pipefail делает найденное «нет».
+has() { [[ $OUT == *"$1"* ]] && echo есть || echo нет; }
 called() { local n; n=$(grep -c "^gates " "$1/звали" 2>/dev/null); echo "${n:-0}"; }
 calls_of() { local n; n=$(grep -cxF -- "gates $2" "$1/звали" 2>/dev/null); echo "${n:-0}"; }  # $1=двор $2=доводы
 # Корень ворот вызова с данными доводами: строка «ворота-где» сразу за строкой вызова.

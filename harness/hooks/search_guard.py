@@ -185,6 +185,8 @@ def is_reading(tool: str, inp: dict, data: dict) -> bool:
         return False
     if tool == "Bash":
         return bash_reads(str(inp.get("command") or ""), set(data.get("читающие_команды") or []))
+    if tool == "Read" and str(inp.get("file_path") or "").lower().endswith(tuple(data.get("картинки") or [])):
+        return False
     return tool in (data.get("читающие_инструменты") or [])
 
 
@@ -221,7 +223,8 @@ def decide(payload: dict) -> tuple:
         return 0, ""
     return 2, (f"Смена читает сама {count}-й шаг подряд (порог {limit}): поиск данных — работа помощника.\n"
                "Отдай поиск помощнику harness-explorer: Agent с subagent_type harness-explorer и явной model;\n"
-               "запуск обнулит счёт. Законная дверь, если читать надо самой, — на 15 минут с причиной:\n"
+               "запуск обнулит счёт. Законная дверь, если читать надо самой, — на 15 минут с причиной,\n"
+               "своей командой или первой в склейке, до чтения:\n"
                "  python3 scripts/hooks/search_guard.py --door 'почему читаю сама'")
 
 

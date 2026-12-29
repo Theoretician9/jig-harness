@@ -80,6 +80,16 @@ QUEUE_LABEL = re.compile(r"^Очередь слияния: \S+ ([0-9a-f]{12})$",
 MASTER_GATES_JOURNAL = "постоянный-прогон.jsonl"
 
 
+def split_names(text: str | None) -> list[str]:
+    """Имена проверок из строкового поля журнала. Разделитель — «, »; запятая внутри имени стоит с двумя
+    пробелами: так пишут publish.sh и judge-slice.sh (paste -sd, и sed 's/,/, /g'), так же — join_names."""
+    return [name.replace(",  ", ", ") for name in re.split(r", (?! )", text or "") if name]
+
+
+def join_names(names: list[str]) -> str:
+    return ", ".join(name.replace(", ", ",  ") for name in names)
+
+
 def rows(journal: Path) -> list[dict]:
     """Строки с конвертом и словарём data; строка без data (фаза 1, 17.11) читателем пропускается."""
     try:
@@ -315,7 +325,7 @@ def red_fixed(journal: Path, project: Path | str, package: Path | str, pinned: s
     gated = [r["data"] for r in rows(journal) if r.get("src") == TRAIN_SRC and r.get("event") == "train.day"
              and r["data"].get("состояние") is not None]
     last = gated[-1] if gated else {}
-    reds = {name for name in str(last.get("красные") or "").split(", ") if name}
+    reds = set(split_names(last.get("красные")))
     if not (reds and pinned and master and master != pinned and last.get("решение") == "не поехал"
             and last.get("состояние") in RED_STATES
             and (last.get("срез_проекта"), last.get("срез_пакета")) == (pinned, package_sha)):
@@ -522,7 +532,7 @@ def known_reds(journal: Path, past: str, hours: float, names: list[str]) -> list
     open_names, red_names = set(names), set()
     for row in reversed(rows(journal)):
         data = row["data"]
-        open_names -= set((data.get("позеленели") or "").split(", "))
+        open_names -= set(split_names(data.get("позеленели")))
         gates = Path(str(data.get("журнал_ворот") or ""))
         if (row.get("src") != PUBLISHER or data.get("ворота") not in SELECTION_JUDGED
                 or data.get("прошлый_sha_проекта") != past or not open_names

@@ -1533,9 +1533,14 @@ def main() -> int:
         # Ключи коробки уезжают и тогда, когда паспорта стенда у них нет (SECRETS_DIR, EVOLUTION_DIR).
         check("(ф) паспорт задания = паспорт стенда минус паспорт.вычеркнуть плюс коробка, REMOTE_RUNNER=\"\"",
               (sorted(kept | set(runner_yaml["коробка"]) | {"REMOTE_RUNNER", "PRE_COMMIT_HERE_ONLY"}), "", "как есть"),
-              (sorted(set(got) - {"AGENT_USER"}), got.get("REMOTE_RUNNER"), got.get("PLAIN_PROBE")))
+              (sorted(got), got.get("REMOTE_RUNNER"), got.get("PLAIN_PROBE")))
+        # Имена вшиты, а не взяты из runner.yaml: сократи там список вычеркнутого — сверка выше
+        # сократилась бы вместе с ним, и путь к ключу бота уехал бы на runner зелёным.
+        withheld = {"TG_TOKEN_FILE", "EVOLUTION_REMOTE_URL", "PUBLIC_REMOTE"}
+        check("(ф) ключ бота, адрес сети и адрес сборки есть в паспорте стенда, но не уехали на runner",
+              (withheld, set()), (withheld & set(ours), withheld & set(got)))
         boxed = {"PROJECT_DIR": "/w/project", "STARTER_DIR": "/w/package", "LOG_DIR": "/var/log/harness",
-                 "STATE_DIR": "/var/lib/harness"}
+                 "STATE_DIR": "/var/lib/harness", "SECRETS_DIR": "/var/lib/harness/secrets-empty", "EVOLUTION_DIR": ""}
         check("(ф) пути паспорта — пути коробки; паспорт.sha — sha256",
               (boxed, True), ({key: got.get(key) for key in boxed},
                               bool(re.fullmatch(r"[0-9a-f]{64}", str(sent.get("sha", ""))))))

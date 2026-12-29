@@ -498,7 +498,7 @@ def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None
         try:
             cards.parse_map((ctx.project / path).read_text(encoding="utf-8"))
         except yaml.YAMLError as error:
-            return f"{path} невалидна (yaml.safe_load), не коммичу: {error}"
+            return StuckMap(f"{path} невалидна (yaml.safe_load), не коммичу: {error}")
     return commit_main_files(ctx, branch, files, "карта", (
         f"Карта: записи писателей карты — коммит очереди слияния перед {branch}\n\n"
         f"Писатели карты записали её под локом и не закоммитили; грязная карта\n"
@@ -631,6 +631,10 @@ class MapDisputed(Exception):
     """Разница писателя поверх HEAD не ложится; текст — отказ для человека."""
 
 
+class StuckMap(str):
+    """Отказ коммита карты, который повторится, пока её не поправит писатель: спор или нечитаемый yaml."""
+
+
 def onto_head(project: Path, path: str) -> str | None:
     """Файл карты на диске — разница писателя от ревизии, которую он читал, а не вся карта:
     старый снимок целиком откатил бы коммиты карты, легшие в master после чтения (2e72b0bac
@@ -640,7 +644,7 @@ def onto_head(project: Path, path: str) -> str | None:
     try:
         cards.update_map(project / path, lambda text: rebased_map(project, path, text))
     except MapDisputed as dispute:
-        return str(dispute)
+        return StuckMap(dispute)
     except cards.MapChanged as changed:
         return f"карта не закоммичена: {changed}"
     return None

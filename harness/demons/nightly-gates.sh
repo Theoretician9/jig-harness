@@ -270,6 +270,10 @@ say "полный прогон ворот: $GATES_CMD"
 START_TS=$(date +%s)
 # Раз в сутки полный прогон без запомненного: гасит ложный зелёный кэша дневных прогонов.
 export GATES_NO_CACHE=1
+# Место пула прогон держит не дольше предела пула: без этого ночь гасла бы по дневному сроку проб.
+# Пул считает целые минуты, а предел ночи бывает дробным: округление вверх.
+HEAVY_SLOT_MAX_MIN="$(LC_ALL=C awk -v m="$NIGHTLY_GATES_MAX_MIN" 'BEGIN { print int(m) + (m > int(m)) }')"
+export HEAVY_SLOT_MAX_MIN
 trap 'report_no_summary $?' EXIT
 timeout -k 60 "${NIGHTLY_GATES_MAX_MIN}m" bash -c "cd '$PROJECT_DIR' && $GATES_CMD" > "$ZHURNAL" 2>&1
 RC=$?
@@ -281,8 +285,12 @@ date -Is > "$HEARTBEAT_DIR/nightly-gates"
 if [ -z "$ITOG" ] && { [ "$RC" = 124 ] || [ "$RC" = 137 ]; }; then
     LAST_GATE="$(grep -E '^  (ок|ПЛОХО|жёлтый) · ' "$ZHURNAL" | tail -1 | sed -E 's/^  (ок|ПЛОХО|жёлтый) · //; s/ (—|\(код).*//')"
     VERDICT=limit
-    say "ОТКАЗ: прогон упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин, последний гейт: ${LAST_GATE:-нет}"
-    kanal "Ночной прогон ворот упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин и остановлен. Последний гейт: ${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-gates:broken
+    # Код 124 даёт и предел внутри прогона — места пула или самих ворот: назван тот, что сработал.
+    INNER_S="$(sed -nE 's/^=== ворота превысили общий предел ([0-9]+) с .*/\1/p; s/^heavy-slot: прогон держал место .* дольше ([0-9]+) с .*/\1/p' "$ZHURNAL" | tail -1)"
+    LIMIT_WORDS="${NIGHTLY_GATES_MAX_MIN} мин"
+    [ -z "$INNER_S" ] || LIMIT_WORDS="$((INNER_S / 60)) мин"
+    say "ОТКАЗ: прогон упёрся в предел $LIMIT_WORDS, последний гейт: ${LAST_GATE:-нет}"
+    kanal "Ночной прогон ворот упёрся в предел $LIMIT_WORDS и остановлен. Последний гейт: ${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-gates:broken
     exit 1
 fi
 

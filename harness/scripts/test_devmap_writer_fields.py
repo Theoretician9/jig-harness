@@ -40,6 +40,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import demon_parts  # noqa: E402
+
 SCHEMA = Path(os.environ.get("DEVMAP_FIELDS_SCHEMA")
               or ROOT / "harness" / "config" / "devmap-schema.yaml")
 
@@ -51,8 +54,8 @@ SCHEMA = Path(os.environ.get("DEVMAP_FIELDS_SCHEMA")
 
 
 def names_of(path: Path, table: str) -> list[str]:
-    """Имена полей из модульной таблицы файла; пусто — если таблицы нет."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    """Имена полей из модульной таблицы файла и его частей; пусто — если таблицы нет."""
+    tree = ast.parse(demon_parts.text_at(path))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
                 isinstance(t, ast.Name) and t.id == table for t in node.targets):

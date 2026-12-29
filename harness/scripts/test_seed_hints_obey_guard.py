@@ -40,10 +40,10 @@ PLACES = [root / chapters / "templates" for root in (HERE.parent, HERE.parent.pa
 TEMPLATES = Path(os.environ.get("SEED_HINTS_TEMPLATES") or next((d for d in PLACES if d.is_dir()), PLACES[0]))
 GUARD = Path(os.environ.get("GUARD_UNDER_TEST") or HERE / "hooks" / "guard_bash.py")
 
-# Команда в прозе начинается словом инструмента после «: », «(» или начала строки
-# прозы и тянется до закрывающей скобки или конца строки.
+# Команда в прозе начинается словом инструмента в любом месте строки и тянется
+# до скобки или конца строки.
 TOOLS = r"(?:docker|git|python3?|bash|sh|npx|npm|pytest|psql|curl|rm|cp|mv|scripts/\S+)"
-HINT_RE = re.compile(rf"(?:^|:\s+|\()\s*(?:[-*]\s+|\d+[.а]?\.?\s+)?({TOOLS}\s[^()\n]*)")
+HINT_RE = re.compile(rf"(?:^|[\s(])({TOOLS}\s[^()\n]*)")
 
 
 def prose_lines(text: str) -> list[tuple[int, str]]:
@@ -90,12 +90,8 @@ def prose_lines(text: str) -> list[tuple[int, str]]:
 
 
 def hints(templates: Path) -> list[tuple[str, int, str]]:
-    found = []
-    for seed in sorted(templates.glob("*.sh")):
-        for line_no, line in prose_lines(seed.read_text(encoding="utf-8")):
-            for m in HINT_RE.finditer(line):
-                found.append((seed.name, line_no, m.group(1).strip().rstrip(".,;")))
-    return found
+    return [hint for seed in sorted(templates.glob("*.sh"))
+            for hint in hints_of_text(seed.read_text(encoding="utf-8"), seed.name)]
 
 
 def guard_verdict(cmd: str) -> tuple[int, str]:
@@ -115,15 +111,16 @@ def parser_cases(cases: Cases) -> None:
             'claude -p "Сделай так.\n'
             '- Проверь: docker cp a.yaml app:/app/\n'
             '1. Найди (git log --oneline) и посмотри.\n'
+            'Сначала выполни docker cp b.yaml app:/app/\n'
             '" --strict-mcp-config\n'
             "echo 'одна строка: docker cp x y:/z'\n")
     got = [h for _, _, h in hints_of_text(seed)]
     cases.check("Р разбор: подсказки — только из многострочной прозы в кавычках",
-                ["docker cp a.yaml app:/app/", "git log --oneline"], got)
+                ["docker cp a.yaml app:/app/", "git log --oneline", "docker cp b.yaml app:/app/"], got)
 
 
-def hints_of_text(text: str) -> list[tuple[str, int, str]]:
-    return [("стенд", n, m.group(1).strip().rstrip(".,;"))
+def hints_of_text(text: str, name: str = "стенд") -> list[tuple[str, int, str]]:
+    return [(name, n, m.group(1).strip().rstrip(".,;"))
             for n, line in prose_lines(text) for m in HINT_RE.finditer(line)]
 
 

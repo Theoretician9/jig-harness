@@ -331,6 +331,16 @@ def verdict(good_down: bool, now, past, threshold: float):
     return "хуже" if moved > threshold * past else "лучше" if moved < -threshold * past else "в пороге"
 
 
+def judged(rule: dict, raw: dict, values: dict, threshold: float) -> str | None:
+    """Вердикт датчика. При «хуже_при_росте_счёта» доля, выросшая от одного знаменателя, — не хуже:
+    напоминаний стало меньше, а идей ещё меньше — это тихая неделя владельца."""
+    word = verdict(rule["хорошо"] == "вниз", values["сейчас"], values["прошлое"], threshold)
+    if word == "хуже" and rule.get("хуже_при_росте_счёта"):
+        now, past = (ratio(rule["ключ"], raw[w])[0] for w in ("сейчас", "прошлое"))
+        return word if now > past else "в пороге"
+    return word
+
+
 def window_counts(world: World) -> tuple[dict, int]:
     """Сырые счёты обоих окон по всем источникам; вторым — задач закрыто без даты."""
     closed, product, undated = closed_counts(world)
@@ -352,8 +362,7 @@ def measure(world: World) -> dict:
             values[w] = round(top / bottom, 3) if bottom >= minimum else None
         sensors[rule["ключ"]] = {
             "имя": name, "сейчас": values["сейчас"], "прошлое": values["прошлое"],
-            "вердикт": verdict(rule["хорошо"] == "вниз", values["сейчас"], values["прошлое"],
-                               world.settings["порог_ухудшения"]),
+            "вердикт": judged(rule, raw, values, world.settings["порог_ухудшения"]),
             "счёты": {w: {f: raw[w][f] for f in shown_fields(rule["ключ"])} for w in world.windows}}
     return {"дата": world.day(),
             "окно": {w: [lo, hi] for w, (lo, hi) in world.windows.items()},

@@ -219,6 +219,7 @@ print("── дверь номера бота: каждый прогон обн
 # после выкаченного выпуска — свежая копия и копия без нового выпуска стояли без него.
 import subprocess                                          # noqa: E402
 import types                                               # noqa: E402
+from unittest import mock                                  # noqa: E402
 with tempfile.TemporaryDirectory() as двор:
     двор = Path(двор)
     (двор / "token").write_text("123456:ABC\n", encoding="utf-8")
@@ -255,6 +256,16 @@ with tempfile.TemporaryDirectory() as двор:
         путь_ок("БОЛЬНОЙ СЛУЧАЙ: дверь не перетирает стоящий номер")
     else:
         путь_плохо(f"дверь перетёрла номер: {конф.read_text(encoding='utf-8')!r}")
+
+# Установка подменена счётчиком: живое расписание случай не трогает и на прежнем коде.
+full_runs = []
+with (mock.patch.object(доустановка, "_доустановить", lambda argv: full_runs.append(argv) or 0),
+      mock.patch.object(доустановка.harness_modes, "live_config_lock", contextlib.nullcontext)):
+    codes = [доустановка.main(argv) for argv in (["--ключ-будущего"], ["--показать"], [])]
+if codes == [2, 0, 0] and full_runs == [["--показать"], []]:
+    путь_ок("БОЛЬНОЙ sample-11: незнакомый ключ — отказ, а не полная доустановка")
+else:
+    путь_плохо(f"незнакомый ключ: коды {codes}, доустановка звана с {full_runs}")
 
 спец_обн = importlib.util.spec_from_file_location("обновление_проба", КОРЕНЬ / "scripts" / "update.py")
 обновление = importlib.util.module_from_spec(спец_обн)

@@ -187,12 +187,16 @@ if [ -f "$devmap" ]; then
   # правка .tasks/<id>/журнал.md. Без этого хук требовал «доведи» от задачи,
   # по которой смена только что закоммитила, и сигнал горел на каждом ходе.
   # Порог — данные (DEVMAP_TRACE_FRESH_MIN), не число в коде.
-  wip_report=$(python3 -I - "$devmap" "${DEVMAP_TRACE_FRESH_MIN:-120}" <<'PY' 2>/dev/null
+  # Карту читает общий загрузчик с памятью карточек: полный разбор под нагрузкой съедал срок хука.
+  wip_report=$(python3 -I - "$devmap" "${DEVMAP_TRACE_FRESH_MIN:-120}" "${LOG_DIR:-}" \
+      "$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/lib" <<'PY' 2>/dev/null
 import os, re, subprocess, sys, time
-path, fresh_min = sys.argv[1], int(sys.argv[2])
+from pathlib import Path
+path, fresh_min, log_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, sys.argv[4])
 try:
-    import yaml
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    import yaml_fast
+    memory = Path(log_dir) / "parallel-tasks" / "cards.json" if log_dir else None
     def walk(x, out):
         if isinstance(x, dict):
             if str(x.get("status")) == "wip":
@@ -203,7 +207,7 @@ try:
             for v in x:
                 walk(v, out)
         return out
-    cards = walk(yaml.load(open(path, encoding="utf-8"), Loader=loader), [])
+    cards = walk(yaml_fast.load_map(Path(path).read_text(encoding="utf-8"), memory), [])
 except Exception:
     # Нет PyYAML или битая карта: считаем все wip брошенными — лишнее
     # напоминание честнее молчания.

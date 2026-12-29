@@ -331,7 +331,7 @@ def _открытие_ssh_без_команды(открытие: str) -> bool:
 # В-2: нагрузка bash -c '...' / sh -c "..." — команда, разбирается рекурсивно.
 SHELL_C = LazyPattern(
     ("sh", "su"),
-    _CMD_POS + _PRE + _BIN + r"(?:bash|sh|dash|zsh|su)\s+(?:-\S+\s+)*-\w*c\s+('[^']*'|\"[^\"]*\"|\S+)",
+    _CMD_POS + _PRE + _BIN + r"(?:bash|sh|dash|zsh|su)\s+(?:-\S+\s+)*-\w*c\s+('[^']*'|\"(?:[^\"\\]|\\[\s\S])*\"|\S+)",
     re.MULTILINE,
 )
 
@@ -611,7 +611,7 @@ _ОБЁРТКА_МЕСТА = "heavy-slot.sh"
 # обходился одним словом. Дыра касалась ВСЕХ правил разом, не только этого.
 EVAL_C = LazyPattern(
     ("eval",),
-    _CMD_POS + _PRE + _BIN + r"eval\s+('[^']*'|\"[^\"]*\"|\S+)",
+    _CMD_POS + _PRE + _BIN + r"eval\s+('[^']*'|\"(?:[^\"\\]|\\[\s\S])*\"|\S+)",
     re.MULTILINE,
 )
 
@@ -760,6 +760,8 @@ def нагрузки_исполнителей(cmd: str, место: str | None =
     """
     итог = [(тело, False, _место_после(cmd.partition(тело)[0], место)) for тело in тела_для_оболочки(cmd) if тело]
     for звено, *_, каталог in _звенья_на_местах(cmd, место):
+        if звено["повтор"]:         # то же звено с другим значением переменной: нагрузка та же
+            continue
         итог += [(команда, False, каталог) for команда in звено["нагрузки"]]
         if not звено["argv"]:
             continue
@@ -793,7 +795,9 @@ def вложенные_нагрузки(cmd: str, место: str | None = "") -
     for правило in (SHELL_C, EVAL_C):
         for m in правило.finditer(cmd):
             raw = m.group(1)
-            оболочки.append((raw[1:-1] if raw[:1] in "'\"" else raw, False, _место_после(cmd[:m.start(1)], место),
+            # В двойных кавычках внешняя оболочка снимает экран: \"$B\" внутренняя читает как "$B".
+            текст = re.sub(r'\\(["\\$`])', r"\1", raw[1:-1]) if raw[:1] == '"' else raw.strip("'")
+            оболочки.append((текст, False, _место_после(cmd[:m.start(1)], место),
                              raw in тела and raw not in код))
     # Пустая нагрузка («bash -s <<X» без тела) нечего судить, а check() режет по ней строку.
     исполнители = [(*нагрузка, False) for нагрузка in нагрузки_исполнителей(cmd, место)]
@@ -964,6 +968,13 @@ def _внутри_exec(argv: list[str]) -> list[str]:
         return argv
     return _опции(доводы[1:], _EXEC_С_ДОВОДОМ)[1][1:]     # первое слово — контейнер или служба
 _ПЕРЕМЕННАЯ = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+# ${имя}, ${имя:-слово}, ${имя:?…}, ${имя:+слово}, ${имя%образец}, ${имя#образец}; прочие формы недоказуемы.
+_EXPANSION = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_]\w*)(?:(?P<op>:?[-?=+]|%%?|##?)(?P<word>[^{}]*))?\}"
+                        r"|(?P<plain>[A-Za-z_]\w*))")
+_UNSET = object()           # имя заведомо не задано: ${имя:-слово} даёт слово
+_MAX_READINGS = 200         # прочтений одного звена: цикл по сотням имён судится первыми
+# Значения переменных команды, внутри которой идёт вложенная (bash -c "…$B…"): ведёт nested_values.
+OUTER_VALUES: dict[str, list] = {}
 _ОБЪЯВЛЕНИЯ = frozenset({"export", "readonly", "declare", "local", "typeset"})
 # `D=$(mktemp -d)` кладёт каталог во временный. С шаблоном — только при -t/--tmpdir:
 # иначе шаблон ляжет в текущий каталог.
@@ -972,36 +983,91 @@ _MKTEMP = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=([\"']?)\$\(\s*mktemp"
                      r"(\s+[^\s)/$`]+)?\s*\)\2")
 
 
-def _значения_в_команде(cmd: str, звенья: list[dict]) -> dict[str, str]:
-    """Переменные, которым сама команда дала значение: присваивание звеном, export, mktemp.
+def _значения_в_команде(cmd: str, звенья: list[dict]) -> dict[str, list]:
+    """Все значения, которые команда даёт переменным: присваивание, export, mktemp, слова цикла for.
 
-    Имя с двумя разными значениями спорно и в итог не входит: цель с ним недоказуема.
+    None среди значений — неизвестное: имя читают read, mapfile, printf -v или цикл без списка. Порядок
+    не судится: цикл возвращает исполнение назад, и верить можно только худшему из значений.
     """
     из_mktemp = {m.group(1): os.path.join(tempfile.gettempdir(), "mktemp")
                  for m in _MKTEMP.finditer(heredoc_вырезан(cmd))
                  if not m.group(4) or re.search(r"\s-[dqu]*t|--tmpdir", m.group(3))}
-    пары = list(из_mktemp.items())
+    пары = [*из_mktemp.items(), *((имя, з) for имя, все in OUTER_VALUES.items() for з in все)]
     for звено in звенья:
         argv = звено["argv"]
         if not argv:
             пары += звено["env"].items()
         elif argv[0] in _ОБЪЯВЛЕНИЯ:
             пары += [tuple(а.split("=", 1)) for а in argv[1:] if _ПРИСВАИВАНИЕ.match(а)]
-    значения, спорные = {}, set()
+        elif argv[0] in ("for", "select") and len(argv) > 1:
+            пары += [(argv[1], слово) for слово in argv[3:]] if argv[2:3] == ["in"] else [(argv[1], None)]
+        elif argv[0] in ("read", "mapfile", "readarray", "unset") or argv[:2] == ["printf", "-v"]:
+            пары += [(а, None) for а in argv[1:] if а.isidentifier()]
+    значения: dict[str, list] = {}
     for имя, значение in пары:
         if имя in из_mktemp and значение == "$":     # тот же mktemp, разобранный звеном
             continue
-        if значения.get(имя, значение) != значение:
-            спорные.add(имя)
-        значения[имя] = значение
-    return {и: з for и, з in значения.items() if и not in спорные}
+        if значение not in значения.setdefault(имя, []):
+            значения[имя].append(значение)
+    return значения
 
 
-def _подставить(токен: str, значения: dict[str, str]) -> str:
+class nested_values:
+    """Пока судится вложенная команда, переменные внешней видны ей: "$B" раскроет ещё внешняя оболочка."""
+
+    def __init__(self, cmd: str):
+        self.values = _значения_в_команде(cmd, _звенья(cmd))
+
+    def __enter__(self):
+        self.swap()
+
+    def __exit__(self, *_):
+        self.swap()
+
+    def swap(self):
+        global OUTER_VALUES
+        OUTER_VALUES, self.values = self.values, OUTER_VALUES
+
+
+def _readings(words: list[str], values: dict[str, list]) -> list[dict]:
+    """Прочтения звена: каждое даёт каждому названному в нём имени одно из его значений."""
+    choices, queue = {}, list(words)
+    while queue:
+        for m in _EXPANSION.finditer(queue.pop() or ""):
+            name, known = m["braced"] or m["plain"], values.get(m["braced"] or m["plain"])
+            if known is None and name not in os.environ and re.fullmatch(":?[-=+]", m["op"] or ""):
+                choices[name] = [None, _UNSET]
+            elif known and name not in choices:
+                choices[name] = known
+                queue += known
+    return [dict(zip(choices, picked)) for picked in itertools.islice(itertools.product(*choices.values()), _MAX_READINGS)]
+
+
+def _trimmed(value: str, op: str, pattern: str) -> str:
+    """${имя%образец} и ${имя#образец}: удвоенный знак снимает самое длинное совпадение."""
+    cuts = range(len(value) + 1)
+    if op[0] == "%":
+        found = [value[:i] for i in cuts if fnmatch.fnmatchcase(value[i:], pattern)]
+        return min(found, key=len, default=value) if len(op) == 2 else max(found, key=len, default=value)
+    found = [value[i:] for i in cuts if fnmatch.fnmatchcase(value[:i], pattern)]
+    return min(found, key=len, default=value) if len(op) == 2 else max(found, key=len, default=value)
+
+
+def _подставить(токен: str, значения: dict) -> str:
     """Значения переменных (команды, затем окружения); неизвестная остаётся `$имя`."""
+    def value(m: re.Match) -> str:
+        name, op = m["braced"] or m["plain"], m["op"] or ""
+        known = значения[name] if name in значения else os.environ.get(name)
+        if op.endswith("+"):
+            return "" if known is _UNSET or known == "" and op == ":+" else m["word"]
+        if op.endswith(("-", "=")) and (known is _UNSET or known == "" and op[0] == ":"):
+            return m["word"]
+        if known is None or known is _UNSET:
+            return m[0]
+        return _trimmed(known, op, m["word"]) if op[:1] in ("%", "#") and op and "$" not in known else known
+
     for _ in range(5):
-        новый = _ПЕРЕМЕННАЯ.sub(lambda m: значения.get(
-            m.group(1) or m.group(2), os.environ.get(m.group(1) or m.group(2), m.group(0))), токен)
+        новый = _EXPANSION.sub(value, токен)
         if новый == токен:
             break
         токен = новый
@@ -1014,6 +1080,8 @@ _МЕНЯЕТ_КАТАЛОГ = re.compile(r"\b(?:cd|pushd|popd)\b")
 def _звенья_на_местах(cmd: str, место: str | None = "") -> list[tuple[dict, list[str], dict, str | None, bool, str | None]]:
     """Звенья с подставленными значениями: (звено, argv, env, каталог, был ли cd, каталог вложенной команды).
 
+    У имени несколько значений — звено идёт столько же раз, с каждым из них («повтор» — не первый раз):
+    правило, которое судит звенья подряд, так судит и худшее.
     `место` — каталог, где начинается команда: "" — место сессии, None — не доказан.
     Вложенную команду судим от прежнего места, если cd мог и не сработать: каталога нет на диске либо cd
     стоял под условием, а цепочка && от него уже оборвалась.
@@ -1021,7 +1089,7 @@ def _звенья_на_местах(cmd: str, место: str | None = "") -> li
     звенья, итог = _звенья(cmd), []
     значения = _значения_в_команде(cmd, звенья)
     if "CLAUDE_PROJECT_DIR" not in os.environ and (проект := read_conf().get("PROJECT_DIR", "")):
-        значения.setdefault("CLAUDE_PROJECT_DIR", проект)
+        значения.setdefault("CLAUDE_PROJECT_DIR", [проект])
     место = (МЕСТО_СЕССИИ or os.getcwd()) if место == "" else место
     оболочки = _ПоОболочкам((место, False, место))
     условное = False
@@ -1030,14 +1098,19 @@ def _звенья_на_местах(cmd: str, место: str | None = "") -> li
         каталог, после_cd, вложенной = оболочки.место
         if условное and звено["переход"] != "&&":
             вложенной, условное = место, False
+        слова = [*звено["argv"], *звено["пишет"], *звено["env"].values()]
         # $PWD ведёт сама оболочка: у хука в окружении стоит его собственный.
-        здесь = {**значения, "PWD": каталог or "$PWD"}
-        argv = [_подставить(а, здесь) for а in звено["argv"]]
+        прочтения = [{**п, "PWD": каталог} for п in _readings(слова, значения)]
+        # Куда ведёт cd с несколькими значениями — не доказано: слово остаётся переменной.
+        argv = [_подставить(а, прочтения[0]) for а in звено["argv"]] if len(прочтения) == 1 else звено["argv"]
         if argv[:1] in (["cd"], ["pushd"], ["popd"]):
             каталог, после_cd, условное = _каталог_после_cd(argv, каталог), True, звено["условное"]
             вложенной = каталог if каталог is None or _каталог_будет(каталог) else место
         оболочки.место = каталог, после_cd, вложенной
-        итог.append((звено, argv, {и: _подставить(з, здесь) for и, з in звено["env"].items()}, *оболочки.место))
+        for номер, здесь in enumerate(прочтения):
+            итог.append(({**звено, "пишет": [_подставить(т, здесь) for т in звено["пишет"]], "повтор": номер > 0},
+                         [_подставить(а, здесь) for а in звено["argv"]],
+                         {и: _подставить(з, здесь) for и, з in звено["env"].items()}, *оболочки.место))
     return итог
 
 

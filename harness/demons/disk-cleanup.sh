@@ -121,7 +121,7 @@ konf_zagruzit
 : "${HEARTBEAT_DIR:?пуст HEARTBEAT_DIR}" "${LOG_DIR:?пуст LOG_DIR}"
 
 KEEP_ROLLBACK="${KEEP_ROLLBACK:-2}"          # сколько датированных тегов отката хранить на сервис
-LOG_TRUNCATE_MB="${LOG_TRUNCATE_MB:-20}"     # логи контейнеров крупнее — обнулять
+LOG_TRUNCATE_MB="${LOG_TRUNCATE_MB:-20}"     # логи контейнеров крупнее — оставлять последний 1 МБ
 # Возраст, с которого осиротевший помощник считается брошенным (шаг 6). Сутки:
 # живой сеанс столько не держит помощника без родителя.
 # 08.08 переменной здесь НЕ БЫЛО, хотя шаг 6 ею пользуется. При `set -u` первая
@@ -250,12 +250,16 @@ if command -v docker >/dev/null 2>&1; then
 
 # --- 1. Логи контейнеров ------------------------------------------------------
 # Предел журнала (log-opts max-size) docker берёт при СОЗДАНИИ контейнера: у созданных раньше
-# его нет, и журнал растёт без конца. Обнуляем только их журналы, по точному id, и только у
-# своих: docker общий на машину. Свои — имя контейнера или compose-проект подходит под
+# его нет, и журнал растёт без конца. Подрезаем до последнего мегабайта только их журналы, по
+# точному id, и только у своих: docker общий на машину. Свои — имя контейнера или compose-проект подходит под
 # DOCKER_SWEEP_OWN, как у docker-sweep.py; ключ пуст — STACK_IMAGES и ещё продукт со стендами. Файлы под
 # root, а демон без него, поэтому через вспомогательный контейнер; монтирование каталога docker
 # на части машин запрещено или поднимает тревогу наблюдателя, и без нужды его нет. Truncate
-# безопасен: docker пишет с O_APPEND.
+# безопасен: docker пишет с O_APPEND. Хвост ждёт в памяти, а не в файле: на полном диске файл не
+# записался бы. Первая строка хвоста обрезана и отброшена: на ней `docker logs` встал бы. Отброшена и
+# последняя без перевода строки: docker её ещё писал, остаток стирает truncate, и к обрывку приклеилась
+# бы следующая. echo закрывает недописанную строку либо добавляет пустую, sed снимает ровно её.
+# Возврат — одной записью (dd): docker пишет и в этот миг, а куски разорвали бы его строки.
 trim_container_logs() {
     local root out unlimited names ids count reason id name project unlimited_all own="$DOCKER_SWEEP_OWN"
     if [ -z "$own" ]; then
@@ -278,7 +282,7 @@ trim_container_logs() {
     names=$(cut -d' ' -f2 <<< "$unlimited" | paste -sd' ')
     say "1. логи контейнеров: без предела $names — пересоздай их с log-opts max-size, и подрезка не понадобится"
     if [ "$LOG_TRUNCATE_MB" = 0 ]; then say "1. логи контейнеров: подрезка выключена (LOG_TRUNCATE_MB=0)"; return; fi
-    if [ "$DRY_RUN" = 1 ]; then say "1. логи контейнеров: обнулил бы те из них, что крупнее ${LOG_TRUNCATE_MB} МБ"; return; fi
+    if [ "$DRY_RUN" = 1 ]; then say "1. логи контейнеров: подрезал бы те из них, что крупнее ${LOG_TRUNCATE_MB} МБ"; return; fi
     root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null) || root=""
     ids=$(cut -d' ' -f1 <<< "$unlimited")
     # Сценарий постоянный, меняются только доводы: такую команду можно внести в список разрешённых.
@@ -286,15 +290,18 @@ trim_container_logs() {
     out=$(docker run --rm --network none --mount "type=bind,source=${root:-/var/lib/docker}/containers,target=/c" alpine:3.20 \
         sh -c 'mb=$1; shift; n=0
                for id; do f="/c/$id/$id-json.log"
-                   [ -n "$(find "$f" -size "+${mb}M" 2>/dev/null)" ] && truncate -s 0 "$f" && n=$((n + 1))
+                   [ -n "$(find "$f" -size "+${mb}M" 2>/dev/null)" ] || continue
+                   t=$({ tail -c 1048576 "$f" | tail -n +2; echo; } | sed \$d)
+                   truncate -s 0 "$f" || continue
+                   n=$((n + 1)); [ -z "$t" ] || printf "%s\n" "$t" | dd of="$f" bs=2M iflag=fullblock oflag=append conv=notrunc 2>/dev/null
                done; echo "$n"' trim "$LOG_TRUNCATE_MB" $ids 2>&1) || true
     count=${out##*$'\n'}
     if [[ "$count" =~ ^[0-9]+$ ]]; then
-        say "1. логи контейнеров: обнулено $count файлов крупнее ${LOG_TRUNCATE_MB} МБ"
+        say "1. логи контейнеров: подрезано $count файлов крупнее ${LOG_TRUNCATE_MB} МБ, у каждого оставлен последний 1 МБ"
     else
         # Последняя строка отказа docker — подсказка про --help, причина — в строке «docker: …».
         reason=$(grep -m1 '^docker:' <<< "$out" || echo "$count")
-        say "1. логи контейнеров: НЕ обнулены, каталог docker не смонтирован: ${reason:0:200}"
+        say "1. логи контейнеров: НЕ подрезаны, каталог docker не смонтирован: ${reason:0:200}"
     fi
 }
 trim_container_logs

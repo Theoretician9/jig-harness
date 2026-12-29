@@ -41,6 +41,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 
 SUBJECT = Path(os.environ.get("HARNESS_MAP_WRITERS") or HERE / "check-map-writers.py")
@@ -281,22 +282,75 @@ def gate_probes(gate, root: Path) -> None:
             continue
         writers += 1
         rel = path.relative_to(HERE.parent).as_posix()
-        known = passed.get(path.name, frozenset())
+        known = passed.get(Path(gate.owner_of(rel)).name, frozenset())
         clean = len(direct(text, rel, known))
         check(f"{rel}: дверь → прямая запись, копий {len(copies)}: каждая красна",
               [True] * len(copies), [len(direct(c, rel, known)) > clean for c in copies])
     check("писатели найдены разбором дерева", True, writers >= 10)
 
-    tree = root / "tree"
-    (tree / "scripts").mkdir(parents=True)
-    shutil.copy(SUBJECT, tree / "scripts" / "check-map-writers.py")
+    tree = gate_tree(root / "tree")
     (tree / "scripts" / "sick.sh").write_text(
         'DEVMAP="$PROJECT_DIR/dev-map.yaml"\nexec 9>"$L/dev-map.lock"\ncat x > "$DEVMAP"\n',
         encoding="utf-8")
-    done = subprocess.run([sys.executable, str(tree / "scripts" / "check-map-writers.py")],
-                          capture_output=True, text=True, timeout=120)
+    done = run_gate(tree)
     check("БОЛЬНОЙ: прямая запись под локом — код 1, названы файл и дверь", (1, True, True),
           (done.returncode, "scripts/sick.sh" in done.stdout, "write_map" in done.stdout))
+
+
+def gate_tree(tree: Path) -> Path:
+    """Дерево-стенд: гейт под судом и список частей."""
+    (tree / "scripts" / "lib").mkdir(parents=True)
+    shutil.copy(SUBJECT, tree / "scripts" / "check-map-writers.py")
+    shutil.copy(HERE / "lib" / "demon_parts.py", tree / "scripts" / "lib")
+    return tree
+
+
+def run_gate(tree: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(tree / "scripts" / "check-map-writers.py")],
+                          capture_output=True, text=True, timeout=120)
+
+
+PY_ENTRY = """from pathlib import Path
+BOARD = Path("x") / "{target}"
+PARTS = ("one", "two")
+for _part in PARTS:
+    exec((Path(__file__).parent / "lib" / f"{prefix}{{_part}}.py").read_text(), globals())
+del _part
+"""
+PART_SAMPLES = (   # имя, файл в BOARD точки входа, первая часть, вторая часть, код, вывод о второй части
+    ("БОЛЬНОЙ: имя карты у точки входа, запись в части", "dev-map.yaml", "",
+     "\ndef put(t):\n    BOARD.write_text(t)\n", 1, ": строка 3 пишет карту мимо двери"),
+    ("БОЛЬНОЙ: имя карты в соседней части", "report.txt", 'PLACE = Path("x") / "dev-map.yaml"\n',
+     "def put(t):\n    PLACE.write_text(t)\n", 1, ": строка 2 пишет карту мимо двери"),
+    ("БОЛЬНОЙ: часть пишет дверью без лока", "dev-map.yaml", "",
+     "def put(t):\n    cards.write_map(BOARD, t)\n", 1, ": строка 2 пишет карту ("),
+    ("та же часть пишет отчёт — здорова", "report.txt", "",
+     "def put(t):\n    BOARD.write_text(t)\n", 0, ""),
+)
+
+
+def part_probes(root: Path) -> None:
+    """Имя карты живёт у точки входа или в соседней части, запись — в части."""
+    def verdict(entry: str, files: dict[str, str]) -> subprocess.CompletedProcess:
+        tree = gate_tree(Path(tempfile.mkdtemp(dir=root)) / "tree")
+        for name, text in files.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(text, encoding="utf-8")
+        return run_gate(tree)
+
+    for entry, mask in demon_parts.PY_PARTS.items():
+        first, second = mask.replace("*", "one"), mask.replace("*", "two")
+        prefix = Path(mask.split("*")[0]).name
+        for name, target, one, two, code, said in PART_SAMPLES:
+            done = verdict(entry, {entry: PY_ENTRY.format(target=target, prefix=prefix), first: one, second: two})
+            check(f"{entry}: {name}", (code, True), (done.returncode, (second + said if said else "чисто") in done.stdout))
+    for entry, mask in demon_parts.PARTS.items():
+        part = mask.replace("*", "two")
+        done = verdict(entry, {entry: 'BOARD="$PROJECT_DIR/dev-map.yaml"\n'
+                                      f'source "$HARNESS_SCRIPTS/lib/{Path(part).name}"\n',
+                               part: 'put() {\n    cat x > "$BOARD"\n}\n'})
+        check(f"{entry}: БОЛЬНОЙ: имя карты у точки входа, запись в части оболочки", (1, True),
+              (done.returncode, f"{part}: строка 2 пишет карту мимо двери" in done.stdout))
 
 
 def load(path: Path):
@@ -355,6 +409,8 @@ def main() -> int:
         door_probes(load(CARDS), Path(tmp))
         print("── гейт: запись мимо двери ──")
         gate_probes(gate, Path(tmp))
+        print("── гейт: файл, разрезанный на части ──")
+        part_probes(Path(tmp))
 
     print("── живое дерево и самотест гейта ──")
     done = subprocess.run([sys.executable, str(SUBJECT)], capture_output=True, text=True,

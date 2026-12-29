@@ -685,6 +685,30 @@ out=$(PAYLOAD='{"session_id":"../../x"}' run_hook)
 verdict "$([ -s "$T/log/$SEEN_NAME" ] && [ "$(ls "$T/log" | grep -c '^stop-reminder\.')" = 1 ] && echo 1 || echo 0)" \
     "сессия: негодный session_id — общая метка сказанного" "в log: $(ls "$T/log" | tr '\n' ' ')"
 
+# ── большая карта разбирается не целиком ─────────────────────────
+# Полный разбор карты дважды за ход под нагрузкой съедал срок хука, и напоминание снималось.
+# Слово, подменённое в памяти карточек, хук повторяет, только если карточку не разбирал заново.
+queue_stand ""
+{ printf 'queue: []\nlines:\n  - id: h\n    tasks:\n'
+  printf '      - id: pr.memory\n        status: wip\n        blocked: "слово-из-карты"\n'
+  for n in $(seq 200); do printf '      - id: pr.closed%s\n        status: done\n' "$n"; done
+} > "$T/repo/dev-map.yaml"
+git -C "$T/repo" commit -q -m 'большая карта' -- dev-map.yaml
+MEMORY="$T/log/parallel-tasks/cards.json"
+queue_says() {
+    HARNESS_ACTIVE_LINE=h HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" LOG_DIR="$T/log" \
+        python3 "$T/repo/scripts/work-queue.py" "$T/repo/dev-map.yaml" 2>&1
+}
+out=$(queue_says)
+verdict "$([ -s "$MEMORY" ] && grep -qF "слово-из-карты" <<< "$out" && echo 1 || echo 0)" \
+    "большая карта: прибор очереди запоминает карточки" "в log: $(ls "$T/log" | tr '\n' ' '); сказал: $out"
+[ ! -f "$MEMORY" ] || sed -i 's/слово-из-карты/слово-из-памяти/' "$MEMORY"
+verdict "$(grep -qF "слово-из-памяти" <<< "$(queue_says)" && echo 1 || echo 0)" \
+    "большая карта: прибор очереди берёт неизменную карточку из памяти"
+out=$(run_hook)
+verdict "$(grep -qF "ждёт: pr.memory — слово-из-памяти" <<< "$out" && echo 1 || echo 0)" \
+    "большая карта: хук берёт неизменную карточку из памяти" "хук сказал: ${out:-ничего}"
+
 echo
 echo "всего путей: $total, неудач: $bad"
 [ "$bad" = 0 ]

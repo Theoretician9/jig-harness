@@ -264,10 +264,12 @@ post_message() {  # текст, разметка → тело ответа в st
     local -a markup=() body=(--data-urlencode "text=$1")
     [ -n "${2:-}" ] && markup=(--data-urlencode "reply_markup=$2")
     [ "${TEXT_FROM_STDIN:-0}" = 0 ] || body=(--data-urlencode "text@/dev/fd/3")
+    # Жалоба писателя на закрытую трубу (curl ушёл, не дочитав fd 3) легла бы в ответ API и
+    # превратила доставленное в отказ: там, где SIGPIPE игнорируют (systemd), printf не умирает молча.
     printf 'url = "%s/sendMessage"\n' "$API" \
         | curl -sS --max-time 30 -K - -X POST \
         --data-urlencode "chat_id=$TG_CHAT_ID" \
-        "${body[@]}" "${markup[@]}" 2>&1 3< <(printf '%s' "$1")
+        "${body[@]}" "${markup[@]}" 2>&1 3< <(printf '%s' "$1" 2>/dev/null)
 }
 
 button_refused() {  # $1 = тело ответа Bot API → rc=0, если отказ именно из-за кнопки

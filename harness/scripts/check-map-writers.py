@@ -17,6 +17,9 @@
 Писателей называет разбор кода (ast у python, в том числе внутри bash), а не список.
 Правка карты инструментом агента (`Edit`) и самим git отсюда не видна.
 
+Файл, разрезанный на части (scripts/lib/demon_parts.py), судится целиком: имя карты
+присвоено у точки входа, а запись стоит в части. Находка называет файл самой части.
+
 Чего НЕ ловим: чтение карты (гейты, приборы, дашборд) — читателям лок не нужен,
 их десятки, и требовать лок от них значило бы красить здоровый код.
 
@@ -28,14 +31,18 @@ import io
 import os
 import re
 import sys
+from pathlib import Path
 
 КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(КОРЕНЬ, 'scripts', 'lib'))
+import demon_parts  # noqa: E402
+
 КАТАЛОГИ = ('scripts', 'harness')
 # Сам гейт, архиватор и прополка зовутся ЧЕЛОВЕКОМ или другим скриптом под
-# локом; демоны и службы — те, кто пишет карту сам по себе.
+# локом; демоны и службы — те, кто пишет карту сам по себе. Прощение поимённое:
+# на части точки входа оно не переходит, часть с записью берёт лок сама.
 ПИШУТ_ПО_КОМАНДЕ = ('scripts/archive-map.py', 'scripts/weed-the-map.py',
-                    'scripts/check-map-writers.py', 'scripts/acceptance.py',
-                    'scripts/revision-findings.py')
+                    'scripts/check-map-writers.py', 'scripts/revision-findings.py')
 
 # Лок берут сами или библиотекой: `cards.map_lock(cards.lock_path())`.
 ОБЩИЙ_ЛОК = ('dev-map.lock', '.map_lock(')
@@ -332,19 +339,61 @@ WRITES_NAMED_MAP = re.compile(r'(?:map|карт[аыуе]|КАРТА|DEVMAP)\w*\
                               r'|(?:open|replace|rename|move|copy\w*)\([^)\n]*(?:map|карт|КАРТ|DEVMAP)')
 
 
+PART_MASKS = {**demon_parts.PARTS, **demon_parts.PY_PARTS, **demon_parts.PACKAGE_PARTS}
+
+
+def owner_of(path):
+    """Точка входа, если файл — её часть; иначе он сам. Доводы запуска получает она."""
+    return next((entry for entry, mask in PART_MASKS.items() if Path(path).match(mask)), path)
+
+
+def family_of(path, text):
+    """((путь, текст), …) — точка входа и части с общим пространством имён; `text` стоит на месте своего файла."""
+    entry, root = owner_of(path), Path(КОРЕНЬ)
+    if entry not in PART_MASKS:
+        return ((path, text),)
+
+    def content(name):
+        return text if name == path else (root / name).read_text(encoding='utf-8', errors='replace')
+
+    # Точки входа раскладчика в проекте нет: она живёт в пакете.
+    entries = [entry] if entry == path or (root / entry).is_file() else []
+    if entry in demon_parts.PY_PARTS:
+        parts = [name for e in entries for name in demon_parts.loaded_parts(e, content(e))]
+    else:
+        parts = [part.relative_to(root).as_posix() for part in demon_parts.parts_of(root, entry)]
+    names = entries + parts
+    # Файл под маской, которого точка входа не грузит, живёт в своём пространстве имён.
+    return tuple((name, content(name)) for name in names) if path in names else ((path, text),)
+
+
+@functools.lru_cache(maxsize=16)
+def family_writes(family, passed):
+    """{путь: номера строк с прямой записью} — тексты судятся склеенными, номера у каждого файла свои."""
+    whole = '\n'.join(text for _, text in family)
+    if not passed and MAP_NAME not in whole and not WRITES_NAMED_MAP.search(whole):
+        return {}
+    first = family[0][0]
+    try:
+        numbers = shell_writes(whole) if first.endswith('.sh') else python_writes(
+            whole, passed, skip=DOOR_NAME if first == DOOR_FILE else '')
+    except SyntaxError:
+        numbers = shell_writes(whole)
+    found, start = {}, 0
+    for path, text in family:
+        length = text.count('\n') + 1
+        found[path] = [number - start for number in numbers if start < number <= start + length]
+        start += length
+    return found
+
+
 @functools.lru_cache(maxsize=4)
 def direct_writes(текст, путь='', passed=frozenset()):
     """[(номер, строка)] — записи боевой карты мимо двери."""
     # Пробы пишут карту СВОЕГО стенда: ни лок, ни дверь им не нужны.
     if os.path.basename(путь).startswith('test_'):
         return []
-    if not passed and MAP_NAME not in текст and not WRITES_NAMED_MAP.search(текст):
-        return []
-    try:
-        numbers = shell_writes(текст) if путь.endswith('.sh') else python_writes(
-            текст, passed, skip=DOOR_NAME if путь == DOOR_FILE else '')
-    except SyntaxError:
-        numbers = shell_writes(текст)
+    numbers = family_writes(family_of(путь, текст), passed).get(путь, [])
     строки = текст.split('\n')
     return [(номер, строки[номер - 1].strip()[:80]) for номер in numbers if not FIRST_MAP.match(строки[номер - 1])]
 
@@ -436,7 +485,7 @@ def main():
     passed_all = passed_maps(текст for путь, текст in тексты.items()
                              if путь.endswith('.sh') and not os.path.basename(путь).startswith('test_'))
     for относительный, текст in тексты.items():
-        passed = passed_all.get(os.path.basename(относительный), frozenset())
+        passed = passed_all.get(os.path.basename(owner_of(относительный)), frozenset())
         for номер, строка in direct_writes(текст, относительный, passed):
             мимо_двери += 1
             print('%s: строка %d пишет карту мимо двери (%s)' % (относительный, номер, строка))

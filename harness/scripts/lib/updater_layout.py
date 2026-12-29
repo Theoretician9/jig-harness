@@ -90,6 +90,23 @@ def _причина_отказа_раскладки(stderr: str) -> str:
 ЗНАК_АРХИВА_В_СТРОКЕ_ДВЕРИ = ", архив "
 
 
+HELD_SHOWN = 20
+
+
+def held_words() -> str:
+    """«Удержано: <файлы>» — правки копии, которые раскладка оставила прежними, или пусто: новая
+    проверка рядом с прежним файлом краснеет, и без этой строки причину ищут в выпуске."""
+    try:
+        manifest = layout_manifest.parse_bytes(Path(_layout_project()[1]).read_bytes())
+    except OSError:
+        return ""
+    if isinstance(manifest, layout_manifest.ManifestBroken):
+        return ""
+    held = sorted(p for p, (_, why) in manifest.kept.items() if why == layout_manifest.REASON_COPY_EDIT)
+    rest = f" и ещё {len(held) - HELD_SHOWN}" if len(held) > HELD_SHOWN else ""
+    return f"Удержано (правка копии, файл прежний): {', '.join(held[:HELD_SHOWN])}{rest}." if held else ""
+
+
 def _строка_описи(строка: str) -> bool:
     return строка.startswith(ПРЕФИКСЫ_СТРОК_ОПИСИ) or (
         строка.startswith("дверь укладки") and ЗНАК_АРХИВА_В_СТРОКЕ_ДВЕРИ in строка)

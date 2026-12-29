@@ -223,6 +223,15 @@ for name, command in {
     "cd внутри eval": f"eval 'cd {STAND}/etc; cat secrets/{NAME}'",
     "cat через $PROJECT_DIR": "cat $PROJECT_DIR/.env",
     "cat через $LOG_DIR": "cat ${LOG_DIR}/inbox/секреты/k",
+    "переназначенный LOG_DIR": "LOG_DIR=$HOME; cat $LOG_DIR/.netrc",
+    "переназначенный через export PROJECT_DIR": f"export PROJECT_DIR={STAND}/etc && cat $PROJECT_DIR/secrets/{NAME}",
+    "переназначенный внутри bash -c LOG_DIR": f"bash -c 'LOG_DIR={HOME}; cat $LOG_DIR/.netrc'",
+    "пустой LOG_DIR": f"LOG_DIR=; cat $LOG_DIR{SECRET}",
+    "LOG_DIR из самого себя": "LOG_DIR=$LOG_DIR/inbox; cat $LOG_DIR/секреты/k",
+    "LOG_DIR через свою переменную": "LOG_DIR=$HOME; D=$LOG_DIR; cat $D/.netrc",
+    "прежнее значение после несработавшего присваивания": "D=$HOME; false && D=/tmp; cat $D/.netrc",
+    "присвоенное на прошлом круге цикла": "for i in 1 2; do cat $LOG_DIR/.netrc; LOG_DIR=$HOME; done",
+    "значений больше предела": "; ".join(f"A=a{i}; B=b{i}" for i in range(20)) + "; echo $A$B",
 }.items():
     denied(f"Bash {name}", call("Bash", command=command))
 
@@ -258,6 +267,12 @@ for name, command in {
     "код python со скобками": "python3 -c 'd={\"a\": 1, \"b\": 2}; print(d)'",
     "cd в проект внутри bash -c": f"bash -c 'cd {PROJECT}; cat scripts/a.sh'",
     "cd без довода": "cd && ls .cache",
+    "журнал через $LOG_DIR": "tail -n 5 $LOG_DIR/x.log",
+    "журнал через LOG_DIR, названный заново": f"LOG_DIR={LOGS}; tail -n 5 $LOG_DIR/x.log; grep -r стр $LOG_DIR/",
+    "журнал через LOG_DIR с временным каталогом": "LOG_DIR=$(mktemp -d); cat $LOG_DIR/x.log",
+    "журнал через LOG_DIR с другим каталогом": f"LOG_DIR={EMPTY}; ls $LOG_DIR; cat $LOG_DIR/x.log",
+    "поиск присваивания в журнале": "grep -n \"LOG_DIR=\" $LOG_DIR/x.log",
+    "журнал через переменную с двумя значениями": "F=x.log; F=$LOG_DIR/$F; tail $F; N=1; N=2; echo $N",
 }.items():
     passed(f"Bash {name}", call("Bash", command=command))
 passed("Bash прибора с доводом", call("Bash", command=f"python3 {PROJECT}/scripts/alert-task.py --is-green a:b"))

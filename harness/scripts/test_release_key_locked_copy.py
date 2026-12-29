@@ -7,12 +7,16 @@
 client.py стенда: он зовёт root-часть над каталогом стенда. Живой панели проба не касается.
 У каждой беды есть контроль: без выхода копия выпуск не берёт. Для неверного ключа здесь только контроль:
 выход привезёт выпуск-спаситель, его код и случаи — заплата void-keys-rescue.patch в каталоге задачи.
+Заплата обязана ложиться на нынешний код: понадобится она в день, когда копии уже заперты.
 
-    python3 scripts/test_release_key_locked_copy.py      # 0 — неудач 0, 1 — красная
+    python3 scripts/test_release_key_locked_copy.py                          # 0 — неудач 0, 1 — красная
+    python3 scripts/test_release_key_locked_copy.py --случай rescue_patch    # один случай
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import stat
 import subprocess
 import sys
@@ -27,6 +31,7 @@ import test_update_relaunch as relaunch  # noqa: E402
 
 KEY = "RELEASE_SIGNERS_FILE"
 CONFIG = "harness/config"
+SPEC = HERE.parent / "docs/specs/2026-12-24-release-key-delivery.md"
 UNLOCK = "if release_key_delivery.is_unusable():"
 TERM = "RELEASE_TRANSITION_FLOOR = datetime(2027, 4, 1, tzinfo=timezone.utc).timestamp()"
 # Root прочёл бы и файл без прав; хозяин стенда — нет, поэтому право на чтение он сперва даёт себе.
@@ -162,11 +167,31 @@ def case_lost_line(stand) -> None:
     check("после неё выпуск взят с проверкой подписи", copy.on(copy.second), said[-600:])
 
 
-CASES = (case_unreadable, case_wrong_key, case_lost_line)
+def case_rescue_patch(stand) -> None:
+    if not SPEC.is_file():   # спеки и каталоги задач копиям не едут, спасителя выпускает хозяин харнеса
+        print("пропуск: спеки здесь нет — копия харнеса")
+        return
+    named = re.search(r"\.tasks/[^`\s]+/void-keys-rescue\.patch", SPEC.read_text(encoding="utf-8"))
+    if named is None:
+        check("спека называет заплату-спаситель", False, SPEC)
+        return
+    # GIT_* хука коммита увели бы git от этого дерева.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    done = subprocess.run(["git", "apply", "--check", named.group()], cwd=HERE.parent, env=env,
+                          capture_output=True, text=True)
+    check("заплата-спаситель ложится на нынешний код", done.returncode == 0, done.stderr.strip()[-600:])
+
+
+CASES = (case_rescue_patch, case_unreadable, case_wrong_key, case_lost_line)
 
 
 def main() -> int:
-    for case in CASES:
+    chosen = sys.argv[sys.argv.index("--случай") + 1] if "--случай" in sys.argv else ""
+    cases = [case for case in CASES if chosen in case.__name__]
+    if not cases:
+        print(f"случая «{chosen}» нет")
+        return 1
+    for case in cases:
         stands: list[Locked] = []
 
         def stand(updater: dict | None = None) -> Locked:
@@ -179,7 +204,7 @@ def main() -> int:
         finally:
             for made in stands:
                 made.убрать()
-    print(f"ИТОГ: случаев {len(CASES)}, проверок {passed + len(failures)}, неудач {len(failures)}")
+    print(f"ИТОГ: случаев {len(cases)}, проверок {passed + len(failures)}, неудач {len(failures)}")
     return 1 if failures else 0
 
 

@@ -43,6 +43,21 @@ PY
 )
 itog "python: без неудач ok истинно" "счёт 1 0 True" "$(grep '^счёт' <<< "$vyvod")"
 
+vyvod=$(python3 - "$LIB" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+from selftest_cases import Cases
+c = Cases()
+for i in range(4):
+    c.check(f"упал{i}", 1, 2)
+c.check("прошёл", 1, 1)
+print("повтор")
+c.recall(limit=2)
+PY
+)
+itog "БОЛЬНОЙ СЛУЧАЙ python: упавшие повторены последними, лишние — числом" \
+    "повтор|  … и раньше ещё 2|  ПЛОХО упал2|  ПЛОХО упал3" "$(sed -n '/^повтор$/,$p' <<< "$vyvod" | paste -sd'|')"
+
 # ── shell ───────────────────────────────────────────────────────────────────
 vyvod=$(bash -c '
     source "$1/selftest_cases.sh"

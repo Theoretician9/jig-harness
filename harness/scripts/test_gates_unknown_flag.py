@@ -49,7 +49,7 @@ REFUSAL = "неизвестный ключ"
 RUN_LIMIT_SEC = 300
 
 CONFIG_STUB = 'konf_zagruzit() { LOG_DIR="$STAND_LOG"; }\n'
-SWEEP_STUB = "sweep_dead_stands() { :; }\n"
+SWEEP_STUB = "sweep_dead_stands() { :; }\nsweep_dead_runs() { :; }\nmark_run_owner() { :; }\n"
 CHECK_STUB = """GREEN=0; RED=0; YELLOW=0
 проверка() { printf '%s\\n' "$1" >> "$STAND_MARKS"; }
 gates_join_or_lead() { :; }

@@ -41,6 +41,7 @@
 заменило описание 26.09.
 """
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -56,6 +57,7 @@ import patterns as формы                          # noqa: E402
 import config as конф                                     # noqa: E402
 import door_subjects                                      # noqa: E402
 import owner_word                                         # noqa: E402
+import yaml_fast                                          # noqa: E402
 
 # Ключ ручки. Значения ЛАТИНИЦЕЙ: вход единственного писателя настроек узкий
 # нарочно (буквы, цифры и «_ . % -») — то же правило, что у LANG_LEVEL.
@@ -338,6 +340,12 @@ def это_одобрение(текст: str, чужой_вопрос_позж�
 НЕ_ВЛАДЕЛЕЦ = ("от: ", "НЕ ПРОВЕРЕНО:")
 
 
+@functools.lru_cache(maxsize=None)
+def _letter(path: Path, mtime_ns: int) -> str:
+    """Текст письма; ключ — время правки: письмо читается один раз на прогон, пока оно то же."""
+    return path.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def слова_владельца(после: float, до: float = float("inf")) -> list:
     """Сообщения владельца из очереди $LOG_DIR/inbox в окне (после, до].
 
@@ -354,15 +362,18 @@ def слова_владельца(после: float, до: float = float("inf"))
             continue
         for файл in файлы:
             try:
-                когда = файл.stat().st_mtime
-                текст = файл.read_text(encoding="utf-8", errors="replace").strip()
+                правка = файл.stat()
+                когда = правка.st_mtime
+                if not после < когда <= до:
+                    continue
+                текст = _letter(файл, правка.st_mtime_ns)
             except OSError:
                 continue
             # Файлы собеседника группы и непроверенного автора лежат в той же очереди, но это
             # не слово владельца: их начало ставит диспетчер (tg-dispatcher.sh).
             if текст.startswith(НЕ_ВЛАДЕЛЕЦ):
                 continue
-            if текст and после < когда <= до:
+            if текст:
                 найдено.append({"когда": когда, "текст": текст, "файл": файл.name})
     найдено.sort(key=lambda з: з["когда"])
     return найдено
@@ -590,28 +601,33 @@ def беды_одобрения(id_задачи: str, карточка: dict, к
 
 
 # ── отправка ────────────────────────────────────────────────────────────────
+@functools.lru_cache(maxsize=4)
+def _cards(path: Path, mtime_ns: int, size: int) -> dict:
+    """{id: карточка}; ключ — правка файла: доска спрашивает карту на каждую карточку и каждого соседа."""
+    found = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("id"), str) and "status" in node:
+                found.setdefault(node["id"], node)
+            node = list(node.values())
+        if isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    walk(yaml_fast.load(path.read_text(encoding="utf-8")))
+    return found
+
+
 def карточка_задачи(id_задачи: str, корень=None) -> dict | None:
     """Карточка из карты. Корень — параметр, чтобы самотест играл на СВОЕЙ карте,
     а не на боевой ([[the-probe-played-on-production]])."""
-    import yaml
-    корень = корень or КОРЕНЬ
+    карта = Path(корень or КОРЕНЬ) / "dev-map.yaml"
     try:
-        данные = yaml.load((Path(корень) / "dev-map.yaml").read_text(encoding="utf-8"),
-                           Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        правка = карта.stat()
+        return _cards(карта, правка.st_mtime_ns, правка.st_size).get(id_задачи)
     except (OSError, ValueError):
         return None
-
-    def обход(узел):
-        if isinstance(узел, dict):
-            if узел.get("id") == id_задачи and "status" in узел:
-                yield узел
-            for значение in узел.values():
-                yield from обход(значение)
-        elif isinstance(узел, list):
-            for значение in узел:
-                yield from обход(значение)
-
-    return next(обход(данные), None)
 
 
 ДЛЯ_ЧЕЛОВЕКА_ЗАГОЛОВОК = "## Для человека"

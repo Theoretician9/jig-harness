@@ -363,7 +363,7 @@ itog "да" "$(plan_matches "$(cat <<'PLAN'
   живость: <пусто — выкат откажет>
   фронт (необязательный): <пусто>
   подъём при откате: <пусто>
-  восстановление базы (руками): pg_restore по дампу
+  восстановление базы (руками): команда по виду дампа
   reload прокси: <пусто>
   смоук (необязательный): <пусто>
 PLAN
@@ -388,7 +388,7 @@ itog "да" "$(plan_matches "$(cat <<'PLAN'
   живость: <пусто — выкат откажет>
   фронт (необязательный): <пусто>
   подъём при откате: <пусто>
-  восстановление базы (руками): pg_restore по дампу
+  восстановление базы (руками): команда по виду дампа
   reload прокси: <пусто>
   смоук (необязательный): <пусто>
 PLAN
@@ -424,6 +424,7 @@ itog "да" "$(plan_matches "$(cat <<'PLAN'
   сборка --no-cache (смена манифестов): echo sborka-bez-kesha
   тесты (этап T): deploy/server-checks.yaml — на образе :<sha12>, до лока и ворот
   дамп базы: echo damp
+  дамп базы: все базы BACKUP_DBS через backup.sh --базы-в <STAND>/kopii/перед-выкатом/<метка>-<sha8>
   миграции: echo migracii
   пересоздание служб: echo peresozdanie
   живость: echo zhivo
@@ -483,8 +484,8 @@ sleep 1
 run_deploy
 itog "0" "$RC" "2г здоровый выкат выходит нулём"
 remember_live
-itog "sborka damp migracii peresozdanie zhivo proksi" "$(order)" \
-     "2г порядок этапов: сборка → дамп → миграции → пересоздание → живость → прокси"
+itog "sborka damp migracii peresozdanie zhivo proksi zhivo" "$(order)" \
+     "2г порядок этапов: сборка → дамп → миграции → пересоздание → живость → прокси → живость"
 # Сборка одна, образ :<sha12> продвинут в :latest после дампа и до миграций.
 SHA12=$(git -C "$PRODUCT" rev-parse HEAD | cut -c1-12)
 dline() { grep -nxF -- "$1" "$STAND/docker.log" | head -1 | cut -d: -f1; }
@@ -937,7 +938,7 @@ polozhit_backup() {  # $1 = файл, который лечь как backup.sh �
     mkdir -p "$d/harness/demons" "$d/scripts/lib"
     cp "$1" "$d/harness/demons/backup.sh"
     [ -e "$d/scripts/lib/config.sh" ] || cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$d/scripts/lib/"
-    cp "$HERE/lib/copy_seal.py" "$d/scripts/lib/"
+    cp "$HERE/lib/copy_seal.py" "$HERE/lib/db_dumps.sh" "$d/scripts/lib/"
 }
 polozhit_backup "$BACKUP_SRC"
 printf -- '--\n-- PostgreSQL database dump\n--\nCREATE TABLE x();\n--\n-- PostgreSQL database dump complete\n--\n' > "$STAND/pg.dump"
@@ -1047,6 +1048,65 @@ itog "1" "$RC" "упавшие миграции — код 1"
 itog "нет" "$(has "$PODSKAZKA" "--clean")" "подсказка не зовёт pg_restore --clean на каталог"
 itog "да" "$(has "$PODSKAZKA" "db-alfa.dump")" "подсказка называет дамп каждой базы (alfa)"
 itog "да" "$(has "$PODSKAZKA" "db-beta.dump")" "подсказка называет дамп каждой базы (beta)"
+
+echo "── 16з. БОЛЬНОЙ СЛУЧАЙ: заданы оба ключа — перед миграциями снята каждая база ──"
+# Команда STACK_DB_DUMP_CMD защищает одну базу, список BACKUP_DBS — свои: при обоих ключах
+# базы списка шли в миграцию без точки отката, а выкат называл себя защищённым (И-1).
+both_keys() {  # $1 = команда базы beta, $2 = команда STACK_DB_DUMP_CMD, $3 = команда миграций
+    rm -rf "$STAND/kopii/перед-выкатом"
+    conf "$BAZY_CONF
+STACK_DB_DUMP_CMD=\"echo damp-komandy >> $STAND/poryadok; $2\"
+STACK_MIGRATE_CMD=\"echo migracii >> $STAND/poryadok; $3\"
+BACKUP_DBS=\"$(bazy_spisok "echo damp-beta >> $STAND/poryadok; $1")\""
+    : > "$STAND/docker.log"; : > "$STAND/poryadok"
+    svezhee_da
+    sleep 1
+}
+bump "перед-16з"   # свой sha: повтор живого sha — «уже выкачено» (§5.3 п. 2), до ворот и дампа
+both_keys "cat $STAND/pg.dump" "head -c 4096 /dev/zero" false
+run_deploy --план
+PLAN_DUMPS=$(printf '%s\n' "$VYVOD" | grep 'дамп базы' || true)
+itog "да да" "$(has "$PLAN_DUMPS" "damp-komandy") $(has "$PLAN_DUMPS" "--базы-в")" "план называет оба дампа"
+run_copy "$SCRIPTS_COPY"
+itog "sborka damp-komandy damp-alfa damp-beta migracii" "$(order | sed 's/ otkat.*//')" \
+     "оба ключа: дамп командой и дамп каждой базы списка — до миграций"
+itog "db-alfa.dump:600 db-beta.dump:600" "$(dampy_vykata)" "дампы баз списка лежат рядом с дампом команды"
+PODSKAZKA=$(printf '%s\n' "$VYVOD" | grep 'восстановление руками' || true)
+itog "да да" "$(has "$PODSKAZKA" "база.dump") $(has "$PODSKAZKA" "db-beta.dump")" \
+     "после упавших миграций подсказка называет дампы обоих ключей"
+
+echo "── 16и. БОЛЬНОЙ СЛУЧАЙ: оба ключа, база списка не снята — миграций нет, отказ называет базу и причину ──"
+bump "перед-16и"
+both_keys "false" "head -c 4096 /dev/zero" true
+run_copy "$SCRIPTS_COPY"
+REFUSAL=$(printf '%s\n' "$VYVOD" | grep 'дампы баз не сняты' || true)
+itog "1 нет" "$RC $(has "$(order)" "migracii")" "база beta не снята — код 1, миграции не шли"
+itog "да да нет" "$(has "$REFUSAL" "не сняты: beta") $(has "$REFUSAL" "команда упала") $(has "$REFUSAL" "alfa")" \
+     "отказ называет beta и причину, снятую alfa не винит"
+
+echo "── 16к. БОЛЬНОЙ СЛУЧАЙ: оба ключа, команда STACK_DB_DUMP_CMD упала — миграций нет, ключ назван ──"
+bump "перед-16к"
+both_keys "cat $STAND/pg.dump" false true
+run_copy "$SCRIPTS_COPY"
+REFUSAL=$(printf '%s\n' "$VYVOD" | grep 'дамп базы не снят' || true)
+itog "1 нет" "$RC $(has "$(order)" "migracii")" "команда дампа упала — код 1, миграции не шли"
+itog "да да" "$(has "$REFUSAL" "STACK_DB_DUMP_CMD") $(has "$REFUSAL" "команда дампа упала")" "отказ называет ключ базы и причину"
+
+echo "── 16л. БОЛЬНОЙ СЛУЧАЙ: дамп упал внутри трубы со сжатием — миграций нет ──"
+# Код трубы — код gzip, а сжатый файл без шапки судится размером: упавшую первую команду
+# не видно ни там, ни там.
+bump "перед-16л"
+both_keys "cat $STAND/pg.dump" "{ head -c 4096 /dev/urandom; false; } | gzip" true
+run_copy "$SCRIPTS_COPY"
+itog "1 нет" "$RC $(has "$(order)" "migracii")" "16л упавшая труба со сжатием — код 1, миграции не шли"
+itog "да" "$(has "$VYVOD" "причина: команда дампа упала")" "16л отказ называет причину"
+
+echo "── 16м. целый сжатый дамп — миграции идут, непроверенный конец назван ──"
+bump "перед-16м"
+both_keys "cat $STAND/pg.dump" "head -c 4096 /dev/urandom | gzip" true
+run_copy "$SCRIPTS_COPY"
+itog "0 да" "$RC $(has "$(order)" "migracii")" "16м целый gzip — код 0, миграции шли"
+itog "да" "$(has "$VYVOD" "конец дампа не проверен")" "16м выкат говорит, что судил только размер"
 
 echo "── 16ж. BACKUP_DBS только в окружении — дверь его не берёт: дампов баз нет ──"
 bump "перед-16ж"   # свой sha: повтор живого sha — «уже выкачено» (§5.3 п. 2), до ворот и дампа

@@ -587,7 +587,7 @@ journals:
     event_from: "field:event"
   "release-train":
     file: "release-train.jsonl"
-    writers: [scripts/publish.sh, scripts/release-train.py]
+    writers: [scripts/publish.sh, scripts/lib/train_news.py]
     time_field: ts
     time_kind: tz
     event_from: "field:event"

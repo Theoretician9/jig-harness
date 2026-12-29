@@ -9,12 +9,16 @@ statusLine в stdin (`rate_limits.five_hour` и `seven_day`: `used_percentage` 0
 
 Формат файла (лимиты-подписки.json в каталоге панели):
     {"sessions": {<session_id из stdin>: {
-        "ts": <секунды epoch, часы машины>,
+        "ts": <когда записано: секунды epoch, часы машины>,
+        "measured_ts": <когда получен ответ API с этими процентами; null — неизвестно>,
+        "api_ms": <cost.total_api_duration_ms из stdin: растёт с каждым ответом API>,
         "rate_limits": {"five_hour": {"used_percentage": 42.0, "resets_at": 1767600000},
                         "seven_day": {...}}}}}
 У каждой сессии своя запись: смена и дорабатывающая идут на разных аккаунтах, и общий
 снимок отдавал бы проценты одного за проценты другого. Чья запись — решает читатель по
 session_id; без session_id писать некуда.
+Молчащая сессия раз в минуту повторяет прежние проценты, поэтому ts — не возраст цифр:
+возраст читатель берёт из measured_ts.
 Окна, которого нет в stdin или чей срок сброса прошёл, в записи нет: старый процент не
 держим. Запись обновляется только когда в stdin есть `rate_limits`: без него (нет подписки,
 ещё не было ответа API) прежняя остаётся и стареет сама; молчащая дольше KEEP_S уходит.
@@ -81,14 +85,28 @@ def recent_sessions(path: str, now: float) -> dict:
         return {}
 
 
-def write_snapshot(windows: dict, now: float, session_id: str) -> None:
+def data_time(previous: dict | None, windows: dict, api_ms, now: float) -> float | None:
+    """Когда получены проценты: сейчас, если с прежней записи был ответ API, иначе — её время.
+
+    Пропавшее окно ответом не считается: его убирает прошедший сброс, а не сервер."""
+    if previous is None:
+        return now
+    known = previous.get("rate_limits") or {}
+    answered = (any(known.get(key) != cell for key, cell in windows.items())
+                or ("api_ms" in previous and previous["api_ms"] != api_ms))
+    return now if answered else previous.get("measured_ts")
+
+
+def write_snapshot(windows: dict, now: float, session_id: str, api_ms) -> None:
     folder = panel_dir()
     path = os.path.join(folder, FILE_NAME)
     # Замок — на самом каталоге: файл каждой записью заменяется новым.
     lock = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        sessions = {**recent_sessions(path, now), session_id: {"ts": now, "rate_limits": windows}}
+        sessions = recent_sessions(path, now)
+        measured = data_time(sessions.get(session_id), windows, api_ms, now)
+        sessions[session_id] = {"ts": now, "measured_ts": measured, "api_ms": api_ms, "rate_limits": windows}
         replace_file(path, json.dumps({"sessions": sessions}))
     finally:
         os.close(lock)
@@ -128,7 +146,7 @@ def main() -> None:
     windows = live_windows(rates, now)
     try:
         if raw.get("session_id"):
-            write_snapshot(windows, now, raw["session_id"])
+            write_snapshot(windows, now, raw["session_id"], (raw.get("cost") or {}).get("total_api_duration_ms"))
     except Exception:
         pass  # строка важнее снимка: недоступный каталог не должен ломать сессию
     print(status_line(windows))

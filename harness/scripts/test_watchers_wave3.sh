@@ -650,8 +650,9 @@ scenario_session-warden() {
     run_step "$s" w1-no-session-start-fails STAND_START=fail --
     # w2: то же, пусковой поднял сессию с подставным агентом.
     run_step "$s" w2-no-session-revived STAND_START=ok --
-    # w3: агент в панели, транскрипт свежий — агент на месте.
+    # w3: агент в панели, транскрипт свежий, отчёт смены только что был — агент на месте.
     transcript "$s" 1
+    touch "$s/log/last_report"
     run_step "$s" w3-agent-present --
     is_green "$s" session-warden:no-agent > "$s/steps/w3.green"
     # w4: в панели оболочка дольше AGENT_DEAD_MIN, команда запуска не даёт claude.
@@ -803,7 +804,6 @@ declare -A KINDS=(
     [product-health/p4-dead]=авария [product-health/p5-ok]=авария
     [sentinel/b1-boot-red]=авария [sentinel/b2-boot-red-again]=авария [sentinel/b3-boot-green]=авария
     [session-warden/w1-no-session-start-fails]=авария
-    [session-warden/w3-agent-present]=авария   # метки отчёта на стенде нет: «смена не отчитывается»
     [session-warden/w4-shell-start-fails]=авария)
 KINDS[memory-revision/r5-findings-attachment]="авария служебное"  # дверь стенда отказала: вложение — аварией
 KINDS[session-warden/w2-no-session-revived]="авария служебное"  # w1 не закрыт: очередь ждёт агента

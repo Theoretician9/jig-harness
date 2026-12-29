@@ -15,8 +15,10 @@ consent-buttons.jsonl пишет только этот модуль и толь�
   sent    <log> <nonce> <target> → ответ sendMessage на stdin; пишет «отправлено» только при ok:true
   judge   <log> <chat_id> [<secrets_dir> [<owner_id>]] → callback_query на stdin; пишет «да»/«нет»,
                                   если нажатие прошло: chat.id = канал (TG_CHAT_ID), from.id = владелец
-                                  (TG_OWNER_ID; пусто — равен каналу, как в личке)
-  sender  <chat_id> [<owner_id> [<speakers>]] → .message на stdin; {} — пишет владелец, {speaker, name} —
+                                  (TG_OWNER_ID; пусто — равен каналу, как в личке) либо собеседник с полными правами
+  actor   <log> <chat_id> <owner_id> → callback_query на stdin; id, от чьего имени судить кнопку аккаунта и
+                                  виджета: нажавший с полными правами, иначе владелец
+  sender  <chat_id> [<owner_id> [<speakers> [<log>]]] → .message на stdin; {} — пишет владелец, {speaker, name, full} —
                                   собеседник группы из <speakers> (from.id через запятую), иначе {answer, log, tell}
                                   (в группе от незнакомца ещё и {stranger, name}): тот же судья, что у нажатия
   Решение «да»/«нет» на вид «собеседник» отдаёт вердикт {speaker: id} / {speaker_no: id} —
@@ -332,6 +334,15 @@ def speaker_text(request: dict, secrets_dir: str, ttl: int) -> str:
             f"Кнопка действует {ttl_phrase(ttl)}.")
 
 
+def rights_text(request: dict, secrets_dir: str, ttl: int) -> str:
+    who, _, switch = str(request["цель"]).partition(" ")
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    what = (f"Дать собеседнику {who} полные права? Его поручения и «Да» на кнопках, и на необратимом тоже, станут равны "
+            "твоим; кто нажал, останется в журнале. Выдать и снять права можешь только ты."
+            if switch == "вкл" else f"Снять с собеседника {who} полные права? Его кнопки перестанут действовать сразу.")
+    return f"{what}\n{why}\nКнопка действует {ttl_phrase(ttl)}."
+
+
 def train_text(request: dict, secrets_dir: str, ttl: int) -> str:
     why = str(request.get("почему") or "")[:WHY_LIMIT]
     return (f"Разрешить поезд выпусков? Он едет сам, без срока.\n{why}\n"
@@ -364,7 +375,7 @@ TEXT = {"удаление": delete_text, "пуш": push_text, "выкат": depl
         "перепись": rewrite_text, "слой-человека": layer_text, "ключ-сети": net_key_text,
         "собеседник": speaker_text,
         "поезд": train_text, "обновление-runner": runner_update_text, "ключ-runner": runner_key_text,
-        "остановка-машины": machine_stop_text}
+        "остановка-машины": machine_stop_text, owner_word.ВИД_ПРАВ: rights_text}
 
 
 def product_text(request: dict, secrets_dir: str, ttl: int) -> str:
@@ -458,7 +469,7 @@ def kick_text(verdict: dict, secrets_dir: str) -> str:
     """Пинок смене о нажатии владельца: что нажато, по какому запросу, что делать дальше."""
     nonce, sent = verdict.get("nonce"), verdict.get("sent") or {}
     what = f"решение «{verdict['decision']}» записано" if verdict.get("decision") else verdict["log"]
-    parts = [f"Владелец нажал кнопку: {what}."]
+    parts = [f"{verdict.get('who') or 'Владелец'} нажал кнопку: {what}."]
     if sent:
         goal = str(sent.get("цель") or "")
         if sent.get("вид") == owner_word.ВИД_ПО_УМОЛЧАНИЮ and in_secrets(Path(goal), secrets_dir):
@@ -489,25 +500,37 @@ def sender_refusal(chat_id: str, owner_id: str, sender, chat) -> tuple[str, str]
     return None
 
 
+def has_full_rights(log: Path, chat_id: str, owner_id: str, sender, chat) -> bool:
+    """Собеседник с полными правами в самом канале. Журнал не прочитан — прав нет."""
+    try:
+        return str(chat) == chat_id and str(sender) in owner_word.full_rights(log, owner_id)
+    except owner_word.НетНосителя as err:
+        print(f"полные права не прочитаны: {err}", file=sys.stderr)
+        return False
+
+
 def judge(log: Path, chat_id: str, callback: dict, secrets_dir: str = "", owner_id: str = "") -> dict:
     """Вердикт для диспетчера: {answer, log, edit, kick}. Записывает решение.
 
-    kick — пинок смене, только на нажатие владельца (записанное и отвергнутое)."""
+    kick — пинок смене, только на нажатие владельца или собеседника с полными правами
+    (записанное и отвергнутое)."""
     sender = (callback.get("from") or {}).get("id")
     message = callback.get("message") or {}
     chat = (message.get("chat") or {}).get("id")
     refusal = sender_refusal(chat_id, owner_id, sender, chat)
-    if refusal:
+    partner = refusal is not None and has_full_rights(log, chat_id, owner_id, sender, chat)
+    if refusal and not partner:
         verdict = reject(*refusal)
     else:
-        verdict = decide(log, callback, sender, message)
+        verdict = decide(log, callback, sender, message, partner)
+        verdict["who"] = f"Партнёр с полными правами (from.id={sender})" if partner else "Владелец"
         verdict["kick"] = kick_text(verdict, secrets_dir)
-    for private in ("nonce", "sent", "decision"):
+    for private in ("nonce", "sent", "decision", "who"):
         verdict.pop(private, None)
     return verdict
 
 
-def decide(log: Path, callback: dict, sender, message: dict) -> dict:
+def decide(log: Path, callback: dict, sender, message: dict, partner: bool = False) -> dict:
     found = CALLBACK_RE.match(str(callback.get("data") or ""))
     if not found:
         return reject("Не понял нажатие", "callback_data не по шаблону")
@@ -516,6 +539,8 @@ def decide(log: Path, callback: dict, sender, message: dict) -> dict:
     sent = last_sent(rows, nonce)
     if sent is None:
         return reject("Запрос не найден", f"по nonce {nonce[:8]} нет «отправлено»", nonce=nonce)
+    if partner and sent.get("вид") == owner_word.ВИД_ПРАВ:
+        return reject("Права выдаёт и снимает только владелец", f"nonce {nonce[:8]}: о правах нажал не владелец")
     message_id = message.get("message_id")
     if str(message_id) != str(sent.get("message_id")):
         return reject("Нажми в последнем сообщении", f"nonce {nonce[:8]}: сообщение {message_id} не последнее",
@@ -531,10 +556,11 @@ def decide(log: Path, callback: dict, sender, message: dict) -> dict:
     # Вид и цель из «отправлено» (охраняемый носитель), а не из журнала запросов: его сессия может переписать.
     append_row(log, event, {"nonce": nonce, "вид": sent.get("вид", owner_word.ВИД_ПО_УМОЛЧАНИЮ),
                             "цель": sent["цель"],
-                            "message_id": message_id, "from_id": sender})
+                            "message_id": message_id, "from_id": sender,
+                            "кто": "партнёр" if partner else "владелец"})
     verdict = {"answer": "Принято" if event == "да" else "Отказ записан",
                "log": f"решение «{event}» записано, nonce {nonce[:8]}",
-               "edit": f"Ответ записан: {event}.",
+               "edit": f"Ответ записан: {event}{' (партнёр)' if partner else ''}.",
                "nonce": nonce, "sent": sent, "decision": event}
     if sent.get("вид") == SPEAKER_KIND:
         # Ключ паспорта пишет диспетчер (write-key.py): судья только решает.
@@ -547,7 +573,7 @@ def speaker_ids(speakers: str) -> set[str]:
     return {part.strip() for part in speakers.split(",") if part.strip()}
 
 
-def sender_verdict(chat_id: str, owner_id: str, message: dict, speakers: str = "") -> dict:
+def sender_verdict(chat_id: str, owner_id: str, message: dict, speakers: str = "", log: str = "") -> dict:
     """Текст в канале: {} — слово владельца; {speaker} — собеседник группы (его текст — во входящие
     с подписью, мимо слова владельца); отказ — остальным участникам бот не отвечает;
     без ключа владельца — unverified: о паспорте говорит очередь «не проверено» диспетчера."""
@@ -558,9 +584,10 @@ def sender_verdict(chat_id: str, owner_id: str, message: dict, speakers: str = "
         return {}
     name = str((message.get("from") or {}).get("first_name") or "")
     if refusal[0] != NO_OWNER_KEY and str(chat) == chat_id and sender is not None:
-        # Список действует только в самой группе канала и не даёт ни нажатия, ни согласия.
+        # Список действует только в самой группе канала и сам не даёт ни нажатия, ни согласия.
         if str(sender) in speaker_ids(speakers):
-            return {"speaker": sender, "name": name}
+            return {"speaker": sender, "name": name,
+                    "full": bool(log) and has_full_rights(Path(log), chat_id, owner_id, sender, chat)}
         return {"answer": refusal[0], "log": refusal[1], "stranger": sender, "name": name}
     verdict = {"answer": refusal[0], "log": refusal[1]}
     if refusal[0] == NO_OWNER_KEY:
@@ -629,7 +656,13 @@ def main(argv: list[str]) -> int:
             message = {}
         print(json.dumps(sender_verdict(argv[2], argv[3] if len(argv) > 3 else "",
                                         message if isinstance(message, dict) else {},
-                                        argv[4] if len(argv) > 4 else ""), ensure_ascii=False))
+                                        *argv[4:6]), ensure_ascii=False))
+        return 0
+    if argv[1] == "actor":
+        callback = json.loads(sys.stdin.read())
+        sender = (callback.get("from") or {}).get("id")
+        chat = ((callback.get("message") or {}).get("chat") or {}).get("id")
+        print(sender if has_full_rights(Path(argv[2]), argv[3], argv[4], sender, chat) else argv[4])
         return 0
     command, log = argv[1], Path(argv[2])
     if command == "unsent":

@@ -351,6 +351,26 @@ itog "нет" "$(has "$OUT" "иду в откат")" "Ж-2 живой стек �
 lib_run 'optional_step smoke "echo причина-шага; false" смоук' STACK_HEALTH_CMD=false
 itog "да" "$(has "$OUT" "код 1: причина-шага")" "Ж-7 после живости оговорка называет причину упавшего шага"
 
+echo "── Ж-8. живость после reload прокси ──"
+# Reload прошёл, а стек за ним не отвечает (битый конфиг прокси, адрес пересозданной службы):
+# без нового вопроса выкат назвал бы себя живым по ответу, данному ДО смены прокси.
+lib_run 'reload_proxy; echo "после прокси"' STACK_PROXY_RELOAD_CMD=true STACK_HEALTH_CMD=false
+itog "да" "$(has "$OUT" "иду в откат")" "Ж-8 reload прошёл, стек мёртв — откат"
+itog "нет" "$(has "$OUT" "после прокси")" "Ж-8 мёртвый стек после reload: выкат дальше не идёт"
+lib_run 'reload_proxy; echo "оговорки: $DEPLOY_CAVEATS"' STACK_PROXY_RELOAD_CMD=false STACK_HEALTH_CMD=false
+itog "да" "$(has "$OUT" "иду в откат")" "Ж-8 reload упал, стек мёртв — откат, а не оговорка"
+lib_run 'reload_proxy; echo "оговорки: $DEPLOY_CAVEATS."' STACK_PROXY_RELOAD_CMD=true STACK_HEALTH_CMD="$PHASE_IS optional ]"
+itog "да" "$(has "$OUT" "оговорки: .")" "Ж-8 reload прошёл, стек жив (фаза optional) — без оговорок и отката"
+lib_run 'reload_proxy; echo "оговорки: $DEPLOY_CAVEATS."' STACK_PROXY_RELOAD_CMD=false STACK_HEALTH_CMD=true
+itog "да" "$(has "$OUT" "оговорки: reload прокси упал.")" "Ж-8 reload упал, стек жив — оговорка"
+lib_run 'reload_proxy; echo "после прокси"' STACK_PROXY_RELOAD_CMD="" STACK_HEALTH_CMD=false
+itog "да" "$(has "$OUT" "после прокси")" "Ж-8 прокси не задан — живость второй раз не спрашивается"
+
+echo "── Ж-9. шаг, снятый KILL до потолка, потолком не назван ──"
+lib_run 'door_step smoke "kill -KILL \$\$"; echo "причина: $DOOR_WHY"'
+itog "нет" "$(has "$OUT" "потолок 1800 с")" "Ж-9 KILL на первой секунде — не «потолок 1800 с»"
+itog "да" "$(has "$OUT" "снят KILL")" "Ж-9 причина названа: снят KILL"
+
 echo "── Ж-3. подъём отката после обрыва спрашивает живость ──"
 lib_run 'ROLLED_TO=deploy-proshlyj; raise_restored_services' STACK_UP_CMD=true STACK_HEALTH_CMD=false
 itog "да" "$(has "$OUT" "живость НЕ подтверждена")" "Ж-3 мёртвый стек после подъёма: «живость НЕ подтверждена»"

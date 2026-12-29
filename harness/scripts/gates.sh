@@ -43,7 +43,10 @@ REZHIM="обычный"   # «всё» ставится ниже, у флага 
 
 # Голый mktemp в пробах кладёт tmp.XXXX прямо в /tmp, а уборка /tmp такое не опознаёт и держит
 # гигабайты неделями. Все пробы ворот наследуют этот каталог с известным префиксом.
+SWEEP_LIB="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/stand_sweep.sh"
+( . "$SWEEP_LIB"; sweep_dead_runs "${TMPDIR:-/tmp}" )
 RUN_TMP=$(mktemp -d -t harness-run-XXXXXX)
+( . "$SWEEP_LIB"; mark_run_owner "$RUN_TMP" )
 export TMPDIR="$RUN_TMP"
 # Метка проб: дверь, пишущая общее машины (deploy.sh), под ней отказывает паспорту машины.
 export HARNESS_PROBE_RUN="$RUN_TMP"
@@ -53,7 +56,7 @@ trap 'rm -rf "$RUN_TMP"' EXIT
 
 # Пробу, убитую KILL-ом (потолок ворот), ловушка не убирает: её стенды в своих сессиях
 # живут, пока та же проба не пойдёт снова. Мёртвых хозяев подметают ворота — все пробы разом.
-( . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/stand_sweep.sh"; sweep_dead_stands "${GATES_STAND_PREFIX:-/tmp/proba-}" )
+( . "$SWEEP_LIB"; sweep_dead_stands "${GATES_STAND_PREFIX:-/tmp/proba-}" )
 
 # Обёртка проверки и счётчики зелёных/красных/жёлтых — scripts/lib/gates_check.sh.
 # shellcheck disable=SC1091
@@ -331,6 +334,8 @@ done
 проверка "очередь сама переносит ветку, отказанную конфликтом" python3 scripts/test_merge_queue_conflict_rebase.py
 проверка "слияние реестров по записям" python3 scripts/test_record_merge.py
 проверка "очередь везёт соседей по реестру одной пачкой" python3 scripts/test_merge_queue_shared_registries.py
+проверка "очередь сливает зелёное до конца деления" python3 scripts/test_merge_queue_green_first.py
+проверка "очередь видит спор карты до ворот" python3 scripts/test_merge_queue_map_dispute.py
 проверка "предпроверка подачи очереди слияния" python3 scripts/test_merge_queue_presubmit.py
 проверка "очередь сама подаёт, возвращает и говорит о простое" python3 scripts/test_merge_queue_ready.py
 проверка "сторож брошенных веток очереди" python3 scripts/test_merge_queue_abandoned.py
@@ -487,6 +492,8 @@ done
 # Установщик runner не трогает чужое и повторно ничего не меняет (спека §7.7);
 # пробы изоляции коробки судят оба исхода каждого пункта (§7.8).
 проверка "установщик runner" bash scripts/test_runner_setup.sh
+# Перепись создателей временных каталогов: 2 с, поэтому здесь, а не с пробами уборки в разделе --всё.
+проверка "реестр /tmp"      python3 scripts/test_tmp_registry.py
 проверка "изоляция runner"  bash harness/runner/runner-probe-isolation.sh --selftest
 # Проба «предел» идёт только живьём на сервере; в воротах — её синтаксис.
 проверка "предел runner" bash -n harness/runner/runner-probe-limit.sh
@@ -494,6 +501,7 @@ done
 проверка "типовая: клиент runner" python3 scripts/test_remote_run_typical.py
 проверка "дверь runner: чужая версия" python3 scripts/test_remote_run_fallback.py
 проверка "поезд выпусков" python3 scripts/test_release_train.py
+проверка "поезд: вести убитого и снятого хода" python3 scripts/test_train_news.py
 проверка "допуск поезда раз за ход, один сигнал «очередь занята»" python3 scripts/test_train_admission_once.py
 проверка "один источник среза поезда и прошлого выпуска" python3 scripts/test_train_single_source.py
 # Код выпуска «всегда зелёный master»: общий кэш ворот очереди, поезда и постоянного

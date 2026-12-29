@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import glob
 import json
 import os
 import re
@@ -160,12 +161,15 @@ def substitute(place: str, values: dict) -> str:
     return place
 
 
-def survey_place(entry: dict, values: dict) -> tuple:
-    """Место раздела «опись»: выключенный выключатель места превращает решение в «ждёт слова»."""
-    switch = entry.get("выключатель")
+def survey_places(entry: dict, values: dict) -> list:
+    """Места строки «опись»: маска в пути — по месту на каждую находку, выключенный выключатель
+    места превращает решение в «ждёт слова»."""
+    place = substitute(entry["путь"], values)
+    whose, decision, switch = entry["чьё"], entry["решение"], entry.get("выключатель")
     if switch and values.get(switch) != "1":
-        return entry["путь"], entry["класс"], f"{entry['чьё']}; уборка выключена ({switch})", WAITING
-    return entry["путь"], entry["класс"], entry["чьё"], entry["решение"]
+        whose, decision = f"{whose}; уборка выключена ({switch})", WAITING
+    found = sorted(glob.glob(place)) if "*" in place else [place]
+    return [(path, entry["класс"], whose, decision) for path in found]
 
 
 def stand_places(entry: dict, values: dict) -> list:
@@ -207,7 +211,7 @@ def load_classes(settings: dict) -> list:
     survey = yaml.safe_load((tree / "tmp-sweep.yaml").read_text(encoding="utf-8"))["опись"]
     retention = yaml.safe_load((tree / "retention.yaml").read_text(encoding="utf-8")) or {}
     classes = {}
-    for place, klass, whose, decision in [survey_place(e, settings) for e in survey] + creator_places(
+    for place, klass, whose, decision in [p for e in survey for p in survey_places(e, settings)] + creator_places(
             retention, settings):
         place = substitute(place, settings)
         if "$" not in place:

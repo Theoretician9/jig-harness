@@ -157,11 +157,17 @@ with tempfile.TemporaryDirectory() as tmp:
     check("пятое — отказ", 2, rc)
     check("отказ называет harness-explorer", True, "harness-explorer" in err)
     check("отказ называет дверь --door", True, "--door" in err)
+    check("отказ говорит, что дверь после чтения в той же команде не действует", True, "до чтения" in err)
     check("после отказа шестое — тоже отказ", 2, s.code(read()))
 
     print("больной: Bash cat кода считается")
     s = Stand(root, "sick-cat")
     check("пять cat кода — пятый отказ", [0, 0, 0, 0, 2], s.codes([bash(f"cat {CODE}")] * 5))
+
+    print("здоровый: просмотр картинки — не поиск кода")
+    s = Stand(root, "frames")
+    check("шесть кадров подряд пропущены", [0] * 6, s.codes([read(f"/srv/кадры/{i}.PNG") for i in range(6)]))
+    check("кадры не двигают счёт: ещё 4 чтения кода пропущены", [0] * 4, s.codes([read()] * 4))
 
     print("больной: порог из данных")
     s = Stand(root, "sick-two", CONF_TEXT.replace("порог: 4", "порог: 2"))

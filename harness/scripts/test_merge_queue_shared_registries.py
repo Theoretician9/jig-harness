@@ -91,7 +91,7 @@ def mechanism_record(name: str) -> str:
 def branch_with(s: mq.Stand, name: str, files: dict, red: bool = False) -> str:
     """Ветка с правками files и своим файлом; red — ворота на ней красны."""
     branch, where = s.tree(name)
-    own = {f"br-{name}.txt": name + "\n", **({"GATE_RED": "красная\n"} if red else {})}
+    own = {f"br-{name}.txt": name + "\n", **({"scripts/probe_other.py": "raise SystemExit(1)\n"} if red else {})}
     mq.commit_files(where, {**files, **own}, f"ветка {name}")
     return branch
 

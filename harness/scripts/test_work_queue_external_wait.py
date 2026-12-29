@@ -42,6 +42,13 @@ CARDS = {
     # провал, после него ничего не менялось — настоящая починка, работа
     "hr.realfail": {"status": "test", "провал_проверки": "2026-11-15: команда вернула 1",
                     "проверка": {"команда": "python3 scripts/test_untouched.py"}},
+    # провал старый, а тревога из проверки с тех пор погасла, пропала или горит до сих пор
+    "hr.alert-green": {"status": "test", "провал_проверки": "2026-12-27: команда вернула 1",
+                       "проверка": {"команда": "python3 scripts/alert-task.py --is-green w:green"}},
+    "hr.alert-none": {"status": "test", "провал_проверки": "2026-12-27: команда вернула 1",
+                      "проверка": {"команда": "python3 scripts/alert-task.py --is-green w:none"}},
+    "hr.alert-red": {"status": "test", "провал_проверки": "2026-12-27: команда вернула 1",
+                     "проверка": {"команда": "python3 scripts/alert-task.py --is-green w:red"}},
     "hr.button": {"status": "plan"},          # кнопка послана, не нажата, срок не вышел
     "hr.button-old": {"status": "plan"},      # кнопка протухла — снова работа
     "hr.publishing": {"status": "plan"},      # «да» нажато, publish.sh идёт
@@ -90,6 +97,11 @@ def build(t: Path) -> dict:
         вывод = log / "priyomka" / f"{ид}.вывод"
         вывод.write_text("упало\n", encoding="utf-8")
         os.utime(вывод, (FAILED, FAILED))
+    (log / "тревоги-сторожей.jsonl").write_text("".join(
+        json.dumps({"ts": "2026-12-27T10:00:00+05:00", "ключ": key, "событие": event, "id": card, "сторож": "w"},
+                   ensure_ascii=False) + "\n"
+        for key, event, card in (("w:green", "заведена", "hr.alert-green"), ("w:green", "зелёное", ""),
+                                 ("w:red", "заведена", "hr.alert-red"))), encoding="utf-8")
     now = time.time()
     requests = [envelope("consent.request", "hr.button", {"nonce": "n-button", "вид": "публикация",
                                                           "цель": "x"}, now - 600),
@@ -153,6 +165,10 @@ def main() -> int:
         case("провал и коммит в файл пробы — в «ждут» повтор приёмки",
              "приёмк" in reasons.get("hr.retest-path", ""), waits)
         case("провал без перемен после него — работа (починка за сменой)", "hr.realfail" in ready, ready_out)
+        case("БОЛЬНОЙ sample-35 27.12: тревога уже зелёная — не работа", absent("hr.alert-green"), ready_out)
+        case("тревога зелёная — в «ждут» повтор приёмки", "приёмк" in reasons.get("hr.alert-green", ""), waits)
+        case("БОЛЬНОЙ sample-35 27.12: тревоги в журнале нет — не работа", absent("hr.alert-none"), ready_out)
+        case("тревога горит — работа", "hr.alert-red" in ready, ready_out)
         case("кнопка послана и не нажата — не работа", absent("hr.button"), ready_out)
         case("кнопка послана — в «ждут» кнопка владельца", "кнопк" in reasons.get("hr.button", ""), waits)
         case("кнопка протухла — снова работа", "hr.button-old" in ready, ready_out)

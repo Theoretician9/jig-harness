@@ -110,6 +110,7 @@ GUARD = ["python3", os.environ.get("GUARD_UNDER_TEST")
 # Настоящие ворота: в пакете лежат в ../scripts/, на сервере — в ../ (scripts/hooks → scripts).
 _BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_BASE.parent / "lib"))
+import guard_value_cases  # noqa: E402
 import consent_buttons as door_text  # noqa: E402
 import demon_parts  # noqa: E402
 import stand as shared_stand  # noqa: E402
@@ -1041,6 +1042,13 @@ def check_protected_paths() -> tuple[int, int]:
             (2, "tee поверх СУЩЕСТВУЮЩЕГО файла секретов", f"printf x | tee {keys}/f"),
             (2, "sed -i по файлу секретов", f"sed -i s/a/b/ {keys}/f"),
             (2, "mv файла секретов прочь", f"mv {keys}/k /tmp/x"),
+            (2, "переменная: B=<копии>; rm -f \"$B/…\"", f'B={copies}; rm -f "$B/baza.dump"'),
+            (2, "БОЛЬНОЙ sample-11 27.12: rm -rf \"${B:?}/…\"", f'B={project}; rm -rf "${{B:?}}/x"'),
+            (2, "rm -rf \"${B:?текст}\"", f'B={project}; rm -rf "${{B:?пусто}}"'),
+            (2, "rm -rf \"${B:-/tmp/q}/…\" при заданной B", f'B={project}; rm -rf "${{B:-/tmp/q}}/x"'),
+            (2, "rm -rf \"${B%/}/…\"", f'B={project}/; rm -rf "${{B%/}}/x"'),
+            (2, "': >' поверх файла секретов через переменную", f'B={keys}; : > "$B/f"'),
+            (0, "переменная ведёт в своё место", f'B={own_tmp}; rm -f "${{B:?}}"'),
             # Контроли: чтение, копирование ИЗ защищённого и НОВЫЙ файл в нём
             # (генератор пароля пишет ключ впервые) свободны до и после правки.
             (0, "cp ИЗ копий — источник, не цель", f"cp {copies}/baza.dump /tmp/x"),
@@ -1062,6 +1070,8 @@ def check_protected_paths() -> tuple[int, int]:
              f"mv {keys}/gotov.tmp {keys}/novyj"),
         ]
         bad, paths = _judge_cases(cases, env, "защищённый путь", стенд=True)
+        roles = guard_value_cases.judge(guard_value_cases.deletion(str(copies)), _зов_помощника, env, "инвариант И-1")
+        bad, paths = bad + roles[0], paths + roles[1]
         # И-3: имя файла в каталоге секретов само бывает ключом доступа —
         # отказ называет корень защищённого, а не путь к файлу.
         secret_name = "sekret-klyuch-777"  # не-секрет: выдуманное имя для пробы утечки
@@ -3455,6 +3465,10 @@ def проверить_гашение_по_выборке() -> tuple[int, int]:
              "docker logs $(docker ps -q --filter name=shopfront)", по_прозвищу),
             (0, "чтение списка контейнеров продукта не задето",
              "docker ps --filter name=shopfront", по_прозвищу),
+            (2, "БОЛЬНОЙ sample-35 27.12: переменная — x=$(docker ps … <продукт>); docker stop $x",
+             'x=$(docker ps -q --filter name=shopfront); docker stop "$x"', по_прозвищу),
+            (0, "свой стенд <продукт>-stand в цикле гасится",
+             "for c in $(docker ps -q --filter name=shopfront-stand); do docker stop $c; done", по_прозвищу),
             (0, "продукт не объявлен — правило молчит (fail-open)",
              "docker stop $(docker ps -q --filter name=shopfront)", без_продукта),
             # Пустой список имён собрал бы шаблон «(?:)», а он совпадает с
@@ -3485,6 +3499,22 @@ def проверить_гашение_по_выборке() -> tuple[int, int]:
              "docker stop $(docker ps -q --filter ancestor=app-backend)", без_продукта),
             (2, "docker ps -q -f ancestor=<образ> | xargs docker rm -f",
              "docker ps -q -f ancestor=app-backend | xargs docker rm -f", без_продукта),
+            (2, "БОЛЬНОЙ sample-35 27.12 дословно: for c in $(docker ps … ancestor=…); do docker kill $c",
+             "for c in $(docker ps -q --filter ancestor=app:latest); do docker kill $c >/dev/null; done", без_продукта),
+            (2, "цикл построчно, docker rm -f \"${c}\"",
+             'for c in $(docker ps -q -f ancestor=app)\ndo\n  docker rm -f "${c}"\ndone', без_продукта),
+            (2, "docker ps … | while read -r id img; do docker stop $id",
+             "docker ps --format '{{.ID}} {{.Image}}' | while read -r id img; do docker stop $id; done", без_продукта),
+            (2, "while read c; do docker kill $c; done < <(docker ps … ancestor=…)",
+             "while read c; do docker kill $c; done < <(docker ps -q --filter ancestor=app)", без_продукта),
+            (2, "переменная, а цикл — по ней",
+             "ids=$(docker ps -q --filter ancestor=app); for c in $ids; do docker kill $c; done", без_продукта),
+            (2, "переменная через xargs",
+             'ids=$(docker ps -q --filter ancestor=app); echo "$ids" | xargs docker kill', без_продукта),
+            (0, "цикл по выборке без гашения (docker logs) не задет",
+             "for c in $(docker ps -q --filter ancestor=app); do docker logs $c; done", без_продукта),
+            (0, "выборка прочитана, гасится своя переменная",
+             "ids=$(docker ps -q --filter ancestor=app); echo $ids; own=proba-1; docker stop $own", без_продукта),
             (0, "свой контейнер по имени гасится", "docker stop proba-tests-1", по_прозвищу),
             (0, "чтение выборки по образу не задето",
              "docker ps --filter ancestor=shopfront-backend", по_прозвищу),
@@ -3498,7 +3528,8 @@ def проверить_гашение_по_выборке() -> tuple[int, int]:
                 bad += 1
             else:
                 print(f"  ок    {имя}")
-    return bad, путей
+        роли = guard_value_cases.judge(guard_value_cases.SELECTION, _зов_помощника, по_прозвищу, "Гашение контейнеров по выборке")
+    return bad + роли[0], путей + роли[1]
 
 
 def проверить_прогон_в_сессии() -> int:
@@ -3702,9 +3733,11 @@ def _зов_помощника(cmd: str, env: dict, место: str, agent_id: s
              "cwd": место}
     if agent_id:
         вызов["agent_id"] = agent_id
+    if сторож == tuple(GUARD):      # боевой вход, срок с запасом: судится правило, а не загрузка машины
+        сторож = ("python3", str(_BASE / "guard_entry.py"), GUARD[1], "100")
     p = subprocess.run([*сторож], input=json.dumps(вызов), capture_output=True, text=True,
                        env=env, cwd=место)
-    return p.returncode, (p.stderr or "") + (p.stdout or "")
+    return {40: 0, 42: 2}.get(p.returncode, p.returncode), (p.stderr or "") + (p.stdout or "")
 
 
 ПРИМЕТА_УДАЛЕНИЯ_ПОМОЩНИКА = "Помощнику удалять это нельзя"
@@ -3744,6 +3777,9 @@ def проверить_удаление_помощника() -> tuple[int, int]:
             (0, "rm -rf своего каталога в /tmp", f"rm -rf {сбор}"),
             (0, "rm -rf \"$WT/build\", WT — своё дерево", f'WT={дерево}; rm -rf "$WT/.proba-c11a2-build"'),
             (0, "export WT и rm -rf ${WT}/build", f"export WT={дерево} && rm -rf ${{WT}}/.proba-c11a2-build"),
+            (0, "rm -rf \"${WT:?}/build\", WT — своё дерево", f'WT={дерево}; rm -rf "${{WT:?}}/.proba-c11a2-build"'),
+            (2, "${…:?} без значения", 'rm -rf "${NEIZVESTNO:?}/build"'),
+            (2, "${…:-/tmp} без значения: оболочка могла его дать", 'rm -rf "${NEIZVESTNO:-/tmp}/build"'),
             (0, "относительная цель в своём дереве", "rm -rf .proba-c11a2-build"),
             (0, "каталог из mktemp -d", 'D=$(mktemp -d); rm -rf "$D"'),
             (0, "find -delete в /tmp", f"find {сбор} -name '*.pyc' -delete"),
@@ -4839,6 +4875,7 @@ def check_own_deadline() -> tuple[int, int]:
         "сон": (in_check, sleep + in_check),
         "сломанный признак": (in_check, sleep + in_check),
         "долгая регулярка": (in_check, '    re.search(r"(a+)+$", "a" * 60 + "b")\n' + in_check),
+        "сон у помощника": (in_check, sleep + in_check),
         "срок под except Exception": (in_check, "    try:\n        time.sleep(120)\n"
                                                 "    except Exception:\n        return 0\n" + in_check),
         "долгий запуск": ("\nCONF_PATH = конф", "\ntime.sleep(1.5)\nCONF_PATH = конф"),
@@ -4879,6 +4916,8 @@ def check_own_deadline() -> tuple[int, int]:
         ("сон", 2, True, "dropdb prod"), ("сон", 2, True, 'D=/opt/app/backups; rm -rf "$D"'),
         ("сон", 2, True, "find /opt/app/data -delete"), ("сон", 2, True, 'rm -rf "$SECRETS_DIR"/*'),
         ("сон", 2, True, "cat /dev/null > {yard}/store/key"), ("сон", 0, True, "rm -f /tmp/x.log"),
+        ("сон у помощника", 2, True, "rm -f /opt/app/x"), ("сон у помощника", 2, True, "find /opt/app -delete"),
+        ("сон у помощника", 0, True, "git status"), ("сон", 2, True, "docker kill $(docker ps -q)"),
         ("долгая регулярка", 2, True, push), ("долгая регулярка", 0, True, "git status"),
         ("срок под except Exception", 2, True, push), ("долгий запуск", 2, True, push),
         ("долгий предразбор упавшего", 2, True, push),
@@ -4924,7 +4963,8 @@ def check_own_deadline() -> tuple[int, int]:
             try:
                 p = subprocess.run(["python3", str(hooks / f"{list(slow).index(name)}.py")], capture_output=True,
                                    text=True, env={**env, "HARNESS_INSTALL_CONF": str(conf)}, timeout=40,
-                                   input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}))
+                                   input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
+                                                     "agent_id": "p" if "помощник" in name else ""}))
                 got, said = p.returncode, "не успел рассудить" in p.stderr
             except subprocess.TimeoutExpired:
                 got, said = "предел хука", False
@@ -5505,66 +5545,22 @@ def прогоны_ворот() -> int:
 if __name__ == "__main__":
     # SIGTERM питон обрывает без finally: стенды в /tmp и /var/tmp оставались бы лежать.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    # Одна проба 13 отдельно: весь прогон сторожа долог для приёмки одной задачи.
-    # Только правило коммита мимо обёртки.
-    if sys.argv[1:] == ["--случай", "коммит"]:
-        плохо, путей = проверить_коммит_мимо_обёртки()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "дерево"]:
-        плохо, путей = проверить_дерево_c11()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "удаление"]:
-        плохо, путей = проверить_удаление_помощника()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:3] == ["--случай", "сброс"]:
-        плохо, путей = проверить_сброс_дерева(*sys.argv[3:4])
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "место"]:
-        плохо, путей = проверить_пробу_мимо_места()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "поезд"]:
-        плохо, путей = check_train_doors_wrapped()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "тормоза"]:
-        плохо, путей = check_code_brakes()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "срок"]:
-        плохо, путей = check_own_deadline()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "разбор"]:
-        плохо, путей = check_linear_prefixes()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "экран"]:
-        плохо, путей = check_escaped_comment()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "выкат"]:
-        плохо, путей = map(sum, zip(check_gate_cases(), check_deploy_force_hook()))
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "секреты"]:
-        плохо, путей = map(sum, zip(проверить_чтение_секретов(), check_door_traces()))
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "окружение"]:
-        плохо, путей = map(sum, zip(проверить_окружение_контейнера(), проверить_фон_за_выводом()))
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "тома"]:
-        плохо, путей = check_docker_volumes_and_force_push()
-        print(f"падений {плохо} из {путей} путей")
-        sys.exit(1 if плохо else 0)
-    if sys.argv[1:] == ["--случай", "13"]:
-        плохо, путей = check_push_subject_hook()
+    # Группа случаев отдельно: весь прогон сторожа долог для приёмки одной задачи.
+    groups = {
+        "коммит": (проверить_коммит_мимо_обёртки,), "дерево": (проверить_дерево_c11,),
+        "удаление": (проверить_удаление_помощника,), "сброс": (проверить_сброс_дерева,),
+        "место": (проверить_пробу_мимо_места,), "поезд": (check_train_doors_wrapped,),
+        "тормоза": (check_code_brakes,), "срок": (check_own_deadline,),
+        "разбор": (check_linear_prefixes,), "экран": (check_escaped_comment,),
+        "выкат": (check_gate_cases, check_deploy_force_hook),
+        "секреты": (проверить_чтение_секретов, check_door_traces),
+        "окружение": (проверить_окружение_контейнера, проверить_фон_за_выводом),
+        "защита": (check_protected_paths,), "выборка": (проверить_гашение_по_выборке,),
+        "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,),
+    }
+    if sys.argv[1:2] == ["--случай"] and sys.argv[2:3] and sys.argv[2] in groups:
+        # Доводы после имени группы берёт сама группа (сброс — имя одного стенда).
+        плохо, путей = map(sum, zip(*(group(*sys.argv[3:4]) for group in groups[sys.argv[2]])))
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     sys.exit(main())

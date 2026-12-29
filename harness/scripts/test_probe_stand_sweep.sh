@@ -16,8 +16,9 @@
 #      пробы их убирает;
 #   4. стенд живого хозяина (параллельный прогон) следующий прогон не трогает.
 #
-#   bash scripts/test_probe_stand_sweep.sh [--случай пауза|лок|голос|метки|след|ворота]
+#   bash scripts/test_probe_stand_sweep.sh [--случай пауза|лок|голос|метки|след|ворота|прогоны]
 # «ворота» — общая уборка в начале scripts/gates.sh: мёртвый хозяин, живой, без owner.
+# «прогоны» — каталоги harness-run-* ворот, убитых KILL: следующие ворота убирают только доказанно мёртвые.
 # Метки и след уборку берут из scripts/lib/stand_sweep.sh: их пути судят и её.
 # Код возврата: 0 — зелёная, 1 — красная. Последняя строка — итог с числом путей.
 # Пробы берутся от места самой пробы (../ от scripts/): мутации идут «из-копии».
@@ -38,7 +39,7 @@ SUBJECTS=(
 ONLY=""
 if [ "${1:-}" = "--случай" ]; then
     ONLY="${2:-}"
-    case "$ONLY" in пауза|лок|голос|метки|след|ворота) ;; *) echo "ПРОБА: неизвестный случай «$ONLY» (пауза|лок|голос|метки|след|ворота)"; exit 1 ;; esac
+    case "$ONLY" in пауза|лок|голос|метки|след|ворота|прогоны) ;; *) echo "ПРОБА: неизвестный случай «$ONLY» (пауза|лок|голос|метки|след|ворота|прогоны)"; exit 1 ;; esac
 elif [ -n "${1:-}" ]; then
     echo "ПРОБА: неизвестный ключ «$1»"; exit 1
 fi
@@ -186,6 +187,67 @@ judge_gates() {
     PATHS_JUDGED=$((PATHS_JUDGED + 3))
 }
 
+gates_under() { # $1 = каталог прогонов; прочие доводы — окружение: самотест ворот со своим журналом
+    local runs="$1"; shift
+    # Читатель держателей — из судимого дерева, а не root-овая копия установки.
+    env TMPDIR="$runs" LOG_DIR="$W/log" GATES_STAND_PREFIX="$W/none-" "HARNESS_HOLDERS_READER=$KOREN/scripts/tmp-sweep.py" \
+        "$@" bash "$KOREN/scripts/gates.sh" --selftest
+}
+owner_line() { # $1 = pid → «pid время-запуска пространство-pid»
+    echo "$1 $(sed 's/.*) //' "/proc/$1/stat" | cut -d' ' -f20) $(readlink "/proc/$1/ns/pid")"
+}
+judge_runs() {
+    local runs="$W/runs" killed pid name decoy code gone
+    echo "── прогоны: scripts/gates.sh, scripts/tmp-sweep.py"
+    mkdir -p "$runs" "$W/log"
+    gates_under "$runs" HEAVY_SLOT_HELD=1 > "$W/killed.out" 2>&1 < /dev/null &
+    CHILDREN+=("$!")
+    if ! wait_for 60 compgen -G "$runs/harness-run-*/.gates-owner" > /dev/null; then
+        case_check "прогоны: ворота пометили свой каталог хозяином" да нет
+        return
+    fi
+    killed=$(dirname "$(compgen -G "$runs/harness-run-*/.gates-owner" | head -1)")
+    read -r pid _ < "$killed/.gates-owner"
+    kill -KILL "$pid"; sleep 1
+    case_check "прогоны: каталог ворот, убитых KILL, остался (условие)" да "$(yes_no test -d "$killed")"
+    echo данные > "$killed/дамп.sql"
+
+    ( : ) & gone=$!; wait "$gone"
+    sleep 600 & decoy=$!; CHILDREN+=("$decoy"); disown "$decoy"
+    for name in alive no-owner empty-owner reused held other-ns; do mkdir -p "$runs/harness-run-$name"; done
+    owner_line "$decoy" > "$runs/harness-run-alive/.gates-owner"
+    : > "$runs/harness-run-empty-owner/.gates-owner"
+    echo "$decoy 1 $(readlink /proc/self/ns/pid)" > "$runs/harness-run-reused/.gates-owner"
+    echo "$gone 1 $(readlink /proc/self/ns/pid)" > "$runs/harness-run-held/.gates-owner"
+    echo "$gone 1 pid:[1]" > "$runs/harness-run-other-ns/.gates-owner"
+    TMPDIR="$runs/harness-run-held" setsid sleep 600 & CHILDREN+=("$!"); disown "$!"
+    mkdir -p "$W/outside"; echo "$gone 1 $(readlink /proc/self/ns/pid)" > "$W/outside/.gates-owner"
+    ln -s "$W/outside" "$runs/harness-run-link"
+
+    sweep_runs() { # $@ = окружение: тот же вызов, что у ворот, без их самотеста
+        env LOG_DIR="$W/log" "HARNESS_HOLDERS_READER=$KOREN/scripts/tmp-sweep.py" "$@" \
+            bash -c '. "$1"; sweep_dead_runs "$2"' _ "$KOREN/scripts/lib/stand_sweep.sh" "$runs" 2>&1 < /dev/null
+    }
+    case_check "прогоны: TMP_SWEEP_ENABLED=0 — чужой каталог цел, число лежащих названо" "да да" \
+        "$(yes_no grep -q "каталогов убитых прогонов 3, не убраны: TMP_SWEEP_ENABLED" <<< "$(sweep_runs TMP_SWEEP_ENABLED=0)") $(yes_no test -d "$killed")"
+    sweep_runs TMP_SWEEP_ENABLED=1 HARNESS_HOLDERS_READER=/нет-читателя > "$W/no-right.out"
+    case_check "прогоны: нет права видеть чужие процессы — каталог мёртвого прогона цел" да "$(yes_no test -d "$killed")"
+    gates_under "$runs" TMP_SWEEP_ENABLED=1 > "$W/next.out" 2>&1 < /dev/null; code=$?
+    case_check "прогоны: код следующих ворот" 0 "$code"
+    [ "$code" = 0 ] || tail -5 "$W/next.out" | sed 's/^/    /'
+    case_check "прогоны: каталог ворот, убитых KILL, убран" нет "$(yes_no test -d "$killed")"
+    case_check "прогоны: pid занят другим процессом — каталог убран" нет "$(yes_no test -d "$runs/harness-run-reused")"
+    case_check "прогоны: каталог живых ворот цел" да "$(yes_no test -d "$runs/harness-run-alive")"
+    case_check "прогоны: каталог без метки хозяина цел" да "$(yes_no test -d "$runs/harness-run-no-owner")"
+    case_check "прогоны: каталог с пустой меткой цел" да "$(yes_no test -d "$runs/harness-run-empty-owner")"
+    case_check "прогоны: хозяин мёртв, но каталог держит процесс — цел" да "$(yes_no test -d "$runs/harness-run-held")"
+    case_check "прогоны: хозяин из другого пространства pid — цел" да "$(yes_no test -d "$runs/harness-run-other-ns")"
+    case_check "прогоны: ссылка и её цель целы" "да да" \
+        "$(yes_no test -L "$runs/harness-run-link") $(yes_no test -f "$W/outside/.gates-owner")"
+    case_check "прогоны: в журнале удалений два каталога" 2 "$(grep -c '"действие": "удалено"' "$W/log/уборка-tmp.jsonl")"
+    PATHS_JUDGED=$((PATHS_JUDGED + 10))
+}
+
 PATHS_JUDGED=0
 for s in "${SUBJECTS[@]}"; do
     IFS='|' read -r name probe prefix quick <<< "$s"
@@ -193,6 +255,7 @@ for s in "${SUBJECTS[@]}"; do
     judge "$name" "$probe" "$prefix" "$quick"
 done
 [ -z "$ONLY" ] || [ "$ONLY" = ворота ] && judge_gates
+[ -z "$ONLY" ] || [ "$ONLY" = прогоны ] && judge_runs
 
 echo "судимых путей: $PATHS_JUDGED"
 [ "$PATHS_JUDGED" -gt 0 ] || { echo "ПРОБА КРАСНАЯ: не судилось ни одного пути"; exit 1; }

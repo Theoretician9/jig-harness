@@ -3653,6 +3653,12 @@ def case_p9b_conflict_neighbour(tmp: Path) -> None:
     check("П9б: имя файла в stderr подачи второй", True, "dev-map.yaml" in err2)
 
 
+def red_selection(s: Stand, where: Path) -> str:
+    """Коммит, красный на ступени выбора: виновную такого круга ищет деление с полными воротами.
+    GATE_RED красен уже на pre-commit — там деление дешёвое, и хвост в очередь не уходит."""
+    return s.change(where, "scripts/probe_other.py", "raise SystemExit(1)\n")
+
+
 def case_p10_bisect_last(tmp: Path) -> None:
     """Красная пачка: убирать последнюю, пока не зелено, — виновна найденная, не первая."""
     # Поломка: бисекция убирает первую — влиты 2–3, а красная 3 слилась бы.
@@ -3661,13 +3667,13 @@ def case_p10_bisect_last(tmp: Path) -> None:
     trees = [s.tree(x) for x in ("p10a", "p10b", "p10c")]
     s.change(trees[0][1], "a.txt", "a-p10\n")
     s.change(trees[1][1], "b.txt", "b-p10\n")
-    s.change(trees[2][1], "GATE_RED", "красная\n")
+    red_selection(s, trees[2][1])
     res = submit_batch(s, "П10", [b for b, _ in trees])
     check("П10: коды 0, 0, 3", [0, 0, 3], [res[b][0] for b, _ in trees])
     check("П10: пачка.прогонов == 2 у виновной", 2,
           (res[trees[2][0]][1].get("пачка") or {}).get("прогонов"))
-    check("П10: блоков ворот 2, GATE_RED не в master", (2, False),
-          (len(s.gate_blocks()), (s.proj / "GATE_RED").exists()))
+    check("П10: блоков ворот 2, красной в master нет", (2, False),
+          (len(s.gate_blocks()), "SystemExit" in s.read("scripts/probe_other.py")))
 
 
 def case_gates_judge_batch_base(tmp: Path) -> None:
@@ -3709,7 +3715,7 @@ def case_p12_tail_back(tmp: Path) -> None:
     print("П12/П14б/П15) пачка из четырёх, красная вторая")
     s = Stand(tmp / "П12")
     trees = [s.tree(x) for x in ("p12a", "p12b", "p12c", "p12d")]
-    tips = [s.change(trees[0][1], "a.txt", "a-p12\n"), s.change(trees[1][1], "GATE_RED", "красная\n"),
+    tips = [s.change(trees[0][1], "a.txt", "a-p12\n"), red_selection(s, trees[1][1]),
             s.change(trees[2][1], "b.txt", "b-p12\n"), s.change(trees[3][1], "c.txt", "c-p12\n")]
     mark = pause_mark(s, "перед_забором")
     procs = []
@@ -3760,13 +3766,13 @@ def case_p36_red_first_bisect_halves(tmp: Path) -> None:
     s = Stand(tmp / "П36")
     set_conf(s, MERGE_QUEUE_BATCH_MAX="4")
     trees = [s.tree(x) for x in ("p36a", "p36b", "p36c", "p36d")]
-    s.change(trees[0][1], "GATE_RED", "красная\n")
+    red_selection(s, trees[0][1])
     for (_, wt), rel in zip(trees[1:], ("a.txt", "b.txt", "c.txt")):
         s.change(wt, rel, f"{rel}-p36\n")
     res = submit_batch(s, "П36", [b for b, _ in trees])
     check("П36: коды 3, 0, 0, 0", [3, 0, 0, 0], [res[b][0] for b, _ in trees])
-    check("П36: блоков ворот не больше 5 (4 → 2 → 1 пополам + хвост), GATE_RED не в master",
-          (True, False), (len(s.gate_blocks()) <= 5, (s.proj / "GATE_RED").exists()))
+    check("П36: блоков ворот не больше 5 (4 → 2 → 1 пополам + хвост), красной в master нет",
+          (True, False), (len(s.gate_blocks()) <= 5, "SystemExit" in s.read("scripts/probe_other.py")))
 
 
 def lock_free(s: Stand) -> bool:
@@ -3871,14 +3877,14 @@ def case_p38_red_found_map_retry(tmp: Path) -> None:
     trees = [s.tree(x) for x in ("p38a", "p38b", "p38c")]
     s.change(trees[0][1], "a.txt", "a-p38\n")
     s.change(trees[1][1], "b.txt", "b-p38\n")
-    s.change(trees[2][1], "GATE_RED", "красная\n")
+    red_selection(s, trees[2][1])
     res = submit_batch(s, "П38", [b for b, _ in trees], MQ_STUB_MOVE_ONCE=f"{s.proj}:dev-map.yaml")
     check("П38: коды 0, 0, 3", [0, 0, 3], [res[b][0] for b, _ in trees])
     check("П38: прогонов ворот 2 (деление 3 → 2, повтор картой без ворот)", 2, len(s.gate_blocks()))
     check("П38: у зелёных повторов_без_ворот 1", [1, 1],
           [res[trees[k][0]][1].get("повторов_без_ворот") for k in (0, 1)])
-    check("П38: в master правки зелёных, GATE_RED нет", ("a-p38\n", "b-p38\n", False),
-          (s.read("a.txt"), s.read("b.txt"), (s.proj / "GATE_RED").exists()))
+    check("П38: в master правки зелёных, красной нет", ("a-p38\n", "b-p38\n", False),
+          (s.read("a.txt"), s.read("b.txt"), "SystemExit" in s.read("scripts/probe_other.py")))
 
 def case_p39_notes_shift_no_gates(tmp: Path) -> None:
     """Сдвиг master записями писателей в память/ (отметки, ORDERS) — повтор без ворот, как
@@ -4314,7 +4320,7 @@ def case_p16_return_no_code8(tmp: Path) -> None:
     fast_limit(s, "0", "0.075")                     # предел 9 с
     trees = [s.tree(x) for x in ("p16a", "p16b", "p16c")]
     s.change(trees[0][1], "a.txt", "a-p16\n")
-    s.change(trees[1][1], "GATE_RED", "красная\n")
+    red_selection(s, trees[1][1])
     s.change(trees[2][1], "b.txt", "b-p16\n")
     res = submit_batch(s, "П16", [b for b, _ in trees], MQ_STUB_SLEEP="3")
     check("П16: коды 0, 3, 0 (третья не 8)", [0, 3, 0], [res[b][0] for b, _ in trees])
@@ -5851,7 +5857,7 @@ def case_return_reason_tail(tmp: Path) -> None:
     print("0-х) причина возврата: хвост за виновной")
     s = Stand(tmp / "0-х")
     (ba, wa), (bb, wb) = s.tree("0x-a"), s.tree("0x-b")
-    s.change(wa, "GATE_RED", "красная\n")
+    red_selection(s, wa)
     s.change(wb, "a.txt", "a-0x\n")
     res = submit_batch(s, "0-х", [ba, bb])
     check("0-х: стенд — коды A 3, B 0", [3, 0], [res[ba][0], res[bb][0]])
@@ -5926,7 +5932,7 @@ def tail_limit(tmp: Path, label: str, limit: int, **conf: str) -> None:
     set_conf(s, MERGE_QUEUE_BATCH_MIN="2", **conf)
     guilty = [s.tree(f"{label}-a{k}") for k in range(1, limit + 2)]
     for _, wt in guilty:
-        s.change(wt, "GATE_RED", "красная\n")
+        red_selection(s, wt)
     bb, wb = s.tree(f"{label}-b")
     s.change(wb, "b.txt", f"b-{label}\n")
     mark = pause_mark(s, "перед_забором")

@@ -1766,9 +1766,9 @@ GRANTS = (CONSENT_QUOTE, "Согласен на поезд.")
 
 def case_grant_word(root: Path) -> None:
     # F2/И-2: разбор слова в on_inbox — фраза согласия целиком; вопрос, оговорка и отрицание где
-    # угодно — не согласие. Владелец узнаёт итог: «записано» (без срока), «снято».
+    # угодно — не согласие. Владелец узнаёт правду: поезд согласия не ждёт.
     # Поломка, которая оставит зелёной: ответ шлётся и на не-согласие («не про поезд») — ловит
-    # проверка «записано не уходит»; срок в записи или ответе — ловят «до» записи и ответа.
+    # проверка «ответа нет»; срок в записи — ловит «до» записи.
     s = Stand(root, "слово-согласия", consent=False)
     path = s.logs / "release-train-consent.json"
     for n, text in enumerate(NOT_GRANTS):
@@ -1777,8 +1777,7 @@ def case_grant_word(root: Path) -> None:
         s.on_inbox(mid)
         check(f"слово: «{text}» — не согласие, записи нет", False, path.exists())
         path.unlink(missing_ok=True)
-    check("слово: на не-согласие владельцу «записано» не уходит", [],
-          [m for m in s.messages() if "записано" in m])
+    check("слово: на не-согласие владельцу ответа нет", [], s.messages())
     for n, text in enumerate(GRANTS):
         mid, before = str(1200 + n), len(s.messages())
         s.say(at("09:00"), text, mid)
@@ -1791,8 +1790,8 @@ def case_grant_word(root: Path) -> None:
             code, _ = consent_verdict(s)
             check("слово: запись on_inbox судья принимает — код 0", 0, code)
         said = s.messages()[before:]
-        check(f"слово: «{text}» — владельцу одно сообщение «записано» без срока", True,
-              len(said) == 1 and "записано" in said[0] and " до " not in said[0] and "2026-12" not in said[0])
+        check(f"слово: «{text}» — владельцу одно сообщение: поезд согласия не ждёт", True,
+              len(said) == 1 and has(said[0], "согласия не ждёт", "останови поезд") and "записано" not in said[0])
         path.unlink(missing_ok=True)
     s.consent()
     before = len(s.messages())
@@ -1871,6 +1870,17 @@ def case_refusal_line_is_reason(root: Path) -> None:
     msgs = s.said()
     check("отказ строкой ОТКАЗ: весть называет её, а не замок 6г", (1, True, False),
           (len(msgs), bool(msgs) and refusal in msgs[0], bool(msgs) and "замок 6г" in msgs[0]))
+    # Слова «стоп владельца» и «уже идёт» печатают и пробы ворот. Поломка, которую ловит: они ищутся
+    # во всём выводе — настоящий отказ уходит «отменён по твоему слову» без карточки или молча.
+    for tag, noise in (("стоп", "ок    «Стоп» закрывает замок: стоп владельца"),
+                       ("занят", "ок    второй ход: поезд уже идёт")):
+        s = Stand(root, f"отказ-чужие-слова-{tag}")
+        plan = {"без_строки": 1, "вывод": f"{noise}\n{refusal}"}
+        s.plan({"head": plan, s.p2: plan})
+        s.go()
+        msgs = s.said()
+        check(f"отказ с чужими словами «{tag}» в выводе: весть об отказе и карточка", (1, True, 1),
+              (len(msgs), bool(msgs) and refusal in msgs[0], len(s.alerts(1))))
 
 
 def case_no_consent_said_once(root: Path) -> None:
@@ -3107,7 +3117,7 @@ def case_checklist_one_message(root: Path) -> None:
 
 def case_same_refusal_said_once(root: Path) -> None:
     # Спам 04.12: cron каждые 5 мин на новом срезе с тем же отказом publish.sh слал
-    # «Поезд не ушёл: …» каждый заход. Поломка, которую ловит: весть отказа без is_news.
+    # «Поезд не ушёл: …» каждый заход. Поломка, которую ловит: весть отказа без already_told.
     s = Stand(root, "тот-же-отказ")
     refused = {"состояние": "чек-лист"}
     s.plan({"head": refused, s.p2: refused})

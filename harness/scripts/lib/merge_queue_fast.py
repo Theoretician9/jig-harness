@@ -51,6 +51,8 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
                 refusal = None              # мешает ли грязная карта, решит слияние
             if refusal:
                 say(refusal)
+            if not hold_map_branches(ctx, refusal, [entry], info):
+                break
             base = rev(ctx.project, "master")
             entry.begin_attempt(base)
             build_chain(ctx, [entry], base, check_map=True)

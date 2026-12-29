@@ -22,14 +22,18 @@ consent_send_pending() {
 # цикл после): сбой между ними даёт повтор нажатия, а не потерянное решение.
 # Любой сбой вызовов — в лог; возврат всегда 0, иначе set -e уронит канал.
 handle_callback() {  # $1 = update
-    local cb cb_id verdict edit_text chat message_id resp kick target choice speaker speaker_no out
+    local cb cb_id verdict edit_text chat message_id resp kick target choice speaker speaker_no out actor="${TG_OWNER_ID:-}"
     cb=$(printf '%s' "$1" | jq -c '.callback_query')
     cb_id=$(printf '%s' "$cb" | jq -r '.id // empty')
     # Префикс a: — выбор аккаунта (свой судья и свой журнал), остальное — согласие.
     # Канал и владелец — разные ключи: в группе chat.id группы ≠ from.id человека.
+    # Кнопки аккаунта и виджета собеседник с полными правами жмёт наравне с владельцем.
     case "$(printf '%s' "$cb" | jq -r '.data // empty')" in
-        w:*) verdict=$(printf '%s' "$cb" | TG_CHAT_ID="$TG_CHAT_ID" TG_OWNER_ID="${TG_OWNER_ID:-}" TG_TOKEN_FILE="$TG_TOKEN_FILE" TG_API_BASE="${TG_API_BASE:-}" python3 "$HERE/lib/widget_buttons.py" press "$LOG_DIR" 2>>"$DISPATCH_LOG") || verdict='{}'; say "кнопка виджета: $(printf '%s' "$verdict" | jq -r '.log // "без пояснения"' 2>/dev/null)"; return 0 ;;  # ответ на нажатие даёт судья: второй answerCallbackQuery Bot API отверг бы
-        a:*) verdict=$(printf '%s' "$cb" | python3 "$HERE/lib/account_buttons.py" judge "$LOG_DIR" "$TG_CHAT_ID" "${TG_OWNER_ID:-}" 2>>"$DISPATCH_LOG") ;;
+        w:*|a:*) actor=$(printf '%s' "$cb" | python3 "$HERE/lib/consent_buttons.py" actor "$LOG_DIR" "$TG_CHAT_ID" "$actor" 2>>"$DISPATCH_LOG") || actor="${TG_OWNER_ID:-}" ;;
+    esac
+    case "$(printf '%s' "$cb" | jq -r '.data // empty')" in
+        w:*) verdict=$(printf '%s' "$cb" | TG_CHAT_ID="$TG_CHAT_ID" TG_OWNER_ID="$actor" TG_TOKEN_FILE="$TG_TOKEN_FILE" TG_API_BASE="${TG_API_BASE:-}" python3 "$HERE/lib/widget_buttons.py" press "$LOG_DIR" 2>>"$DISPATCH_LOG") || verdict='{}'; say "кнопка виджета: $(printf '%s' "$verdict" | jq -r '.log // "без пояснения"' 2>/dev/null)"; return 0 ;;  # ответ на нажатие даёт судья: второй answerCallbackQuery Bot API отверг бы
+        a:*) verdict=$(printf '%s' "$cb" | python3 "$HERE/lib/account_buttons.py" judge "$LOG_DIR" "$TG_CHAT_ID" "$actor" 2>>"$DISPATCH_LOG") ;;
         *)   verdict=$(printf '%s' "$cb" | python3 "$HERE/lib/consent_buttons.py" judge "$LOG_DIR" "$TG_CHAT_ID" "${SECRETS_DIR:-}" "${TG_OWNER_ID:-}" 2>>"$DISPATCH_LOG") ;;
     esac || verdict='{"answer":"Сбой, нажми ещё раз","log":"судья нажатий упал"}'
     printf '%s' "$verdict" | jq -e . >/dev/null 2>&1 || verdict='{"answer":"Сбой, нажми ещё раз","log":"судья нажатий ответил не JSON"}'

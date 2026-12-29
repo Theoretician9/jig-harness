@@ -1506,6 +1506,8 @@
     класс: D
   "scripts/test_release_train.py":
     класс: D
+  "scripts/test_train_news.py":
+    класс: D
   "scripts/test_publish_timeout.py":
     класс: D
   "scripts/test_master_gates.py":

@@ -20,6 +20,7 @@ from pathlib import Path
 SNAPSHOT_NAME = "account-status.json"
 TOKEN_HASH_NAME = "account-connector.sha256"  # не-секрет: имя файла хэша
 STALE_S = 300
+MAX_BODY = 64 * 1024  # запросы клиента MCP — сотни байт
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "harness-accounts", "title": "Аккаунты харнеса", "version": "1.0.0"}
 TOOL = {
@@ -81,6 +82,8 @@ def answer(request: dict, state_dir: Path, now: float):
     method, params, rid = request.get("method"), request.get("params") or {}, request.get("id")
     if "id" not in request:
         return None
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "params — ждём объект"}}
     try:
         if method == "initialize":
             asked = params.get("protocolVersion")
@@ -99,12 +102,21 @@ def answer(request: dict, state_dir: Path, now: float):
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def handle(method: str, path: str, headers, body: bytes, state_dir: Path, now: float) -> tuple:
+def read_body(headers, stream) -> bytes | None:
+    """Тело запроса; None — названная длина больше MAX_BODY, тело не читано."""
+    declared = headers.get("Content-Length") or ""
+    length = int(declared) if declared.isdecimal() else 0
+    return stream.read(length) if length <= MAX_BODY else None
+
+
+def handle(method: str, path: str, headers, body: bytes | None, state_dir: Path, now: float) -> tuple:
     """(код HTTP, тело-словарь или None). Чужой секрет — 404: маршрута для него нет."""
     if not allowed(token_of(path, headers), state_dir):
         return 404, {"беда": "нет такой страницы"}
     if method != "POST":
         return 405, {"беда": "поток SSE не поддерживается — только POST"}
+    if body is None:
+        return 413, {"беда": f"тело больше {MAX_BODY} байт"}
     try:
         request = json.loads(body)
     except ValueError:

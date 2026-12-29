@@ -234,32 +234,66 @@ def judged_package(ctx: Context, result: GateResult, judged_tip: str) -> str:
     return ctx.judged_packages.get(rev(ctx.project, f"{tip}^{{tree}}") or "", "")
 
 
+def fresh_round(ctx: Context, pack: list, judged: list, last, repeated: bool, info: dict) -> tuple:
+    """Цепочка judged на нынешнем master и ворота на ней → (основа, итог, вершина судимого дерева)."""
+    # Карта коммитится до цепочки, чтобы ворота шли один раз; под долгим локом
+    # оставляем — мешает ли она, решит слияние.
+    try:
+        refusal = commit_dirty_map(ctx, pack[0].branch)
+    except cards.LockBusy:
+        refusal = None
+    if refusal:
+        say(refusal)
+    judged = hold_map_branches(ctx, refusal, judged, info)
+    base = rev(ctx.project, "master")
+    for entry in judged:
+        entry.begin_attempt(base)
+    # Карта ветки сверяется на любом повторе: «только картой» решается уже после цепочки, а её
+    # дерево build_chain снимает.
+    chain = build_chain(ctx, judged, base, check_map=last is not None)
+    started = time.monotonic()
+    result, judged_tip = judge_round(ctx, base, chain, judged, last)
+    spent = time.monotonic() - started
+    if repeated:
+        for entry in pack:
+            entry.report.fields["повторы_с"] = round(entry.report.fields["повторы_с"] + spent, 1)
+    return base, result, judged_tip
+
+
+def settle_green(ctx: Context, result: GateResult, judged_tip: str | None, stop: Stop | None, info: dict) -> None:
+    """Зелёные: слитым — пакет и итог, не слитым — отказ с причиной."""
+    if not result.green:
+        return
+    if stop is None:
+        pause(ctx, "после_ff")
+    judged_sha = judged_package(ctx, result, judged_tip)
+    for entry in result.green:
+        entry.report.fields["пакет_судили"] = judged_sha
+        after = judged_sha if entry is result.green[-1] else ""
+        if stop is None:
+            finish(ctx, entry, deliver_merged(ctx, entry, after), info)
+        else:
+            refuse_green(ctx, entry, stop, info)
+
+
 def run_pack(ctx: Context, pack: list, info: dict) -> None:
     clear_dead_index_lock(ctx)
-    # judged — кого судит круг; held — виновные и хвосты прошлых кругов: их вердикт уже есть.
+    # judged — кого судит круг (пусто — деление остатка продолжает resume); held — виновные и хвосты
+    # прошлых кругов: их вердикт уже есть.
     retries, last, judged, held, held_guilty = 0, None, pack, [], ()
-    own_shifts = 0
+    own_shifts, resume = 0, None
     while True:
-        # Карта коммитится до цепочки, чтобы ворота шли один раз; невалидную или под долгим
-        # локом оставляем — мешает ли она, решит слияние.
-        try:
-            refusal = commit_dirty_map(ctx, pack[0].branch)
-        except cards.LockBusy:
-            refusal = None
-        if refusal:
-            say(refusal)
-        base = rev(ctx.project, "master")
-        for entry in judged:
-            entry.begin_attempt(base)
-        # Карта ветки сверяется на любом повторе: «только картой» решается уже после цепочки, а её
-        # дерево build_chain снимает.
-        chain = build_chain(ctx, judged, base, check_map=last is not None)
-        started = time.monotonic()
-        result, judged_tip = judge_round(ctx, base, chain, judged, last)
-        spent = time.monotonic() - started
-        if retries:
-            for entry in pack:
-                entry.report.fields["повторы_с"] = round(entry.report.fields["повторы_с"] + spent, 1)
+        if judged:
+            base, result, judged_tip = fresh_round(ctx, pack, judged, last, bool(retries), info)
+        else:
+            # Вершины остатка стоят на слитом префиксе; ушёл master дальше — это увидит ff, и
+            # зелёное пересоберёт обычный повтор.
+            result, judged_tip = resume(), None
+            held = [e for e in held if e not in result.green + result.rest]
+        # Остаток собран поверх всего префикса: выпала на повторе хоть одна его ветка — ff остатка внёс бы
+        # отказанную, и остаток идёт назад в очередь.
+        if result.rest or len(result.green) < len(judged):
+            resume = result.resume
         info["прогонов"] += result.runs
         stop, map_busy = None, False
         if result.green:
@@ -271,14 +305,15 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                 merged, map_busy = False, True
             if not merged and stop is None:
                 pause(ctx, "после_отказа_ff")
-                own = not map_busy and own_shifts < OWN_SHIFTS_MAX and moved_only_by_queue(ctx, base)
+                own = (not map_busy and own_shifts < OWN_SHIFTS_MAX
+                       and moved_only_by_queue(ctx, result.green[0].before))
                 if own or retries < ctx.retries:
                     if own:
                         own_shifts += 1
                         say("master сдвинут только коммитами записей очереди: повтор не в счёт")
                     else:
                         retries += 1
-                    # Виновная найдена: повтор судит только зелёный префикс — иначе сдвиг master
+                    # Красное найдено: повтор судит только зелёный префикс — иначе сдвиг master
                     # картой гнал всю пачку полным кругом (30.11: три круга по 34–50 мин).
                     if result.rest:
                         judged, held, judged_tip = result.green, result.rest + held, result.green[-1].tip
@@ -289,21 +324,16 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                 if map_busy:
                     raise MapLockBusy()
                 stop = Stop(6, f"master уходит из-под слияния: предел повторов {ctx.retries}")
-        break
-    guilty = result.guilty + held_guilty if ctx.speculative else None
-    result = GateResult(result.green, result.rest + held, result.runs, guilty)
+        for entry in pack:
+            entry.report.fields["повторов"] = retries
+        # Не слит префикс — делить остаток незачем: он стоит на неслитом и внёс бы его с собой.
+        if resume is None or stop:
+            break
+        settle_green(ctx, result, judged_tip, None, info)
+        held, held_guilty = result.rest + held, result.guilty + held_guilty
+        judged, last, retries, own_shifts = [], None, 0, 0
+    result = GateResult(result.green, result.rest + held, result.runs, result.guilty + held_guilty)
     write_json_atomic(batch_size_file(ctx),
                       {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_min, ctx.batch_max)})
-    for entry in pack:
-        entry.report.fields["повторов"] = retries
-    if result.green and stop is None:
-        pause(ctx, "после_ff")
-    judged_sha = judged_package(ctx, result, judged_tip) if result.green else ""
-    for entry in result.green:
-        entry.report.fields["пакет_судили"] = judged_sha
-        after = judged_sha if entry is result.green[-1] else ""
-        if stop is None:
-            finish(ctx, entry, deliver_merged(ctx, entry, after), info)
-        else:
-            refuse_green(ctx, entry, stop, info)
+    settle_green(ctx, result, judged_tip, stop, info)
     settle_rest(ctx, pack, result, base, info)

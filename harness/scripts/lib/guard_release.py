@@ -646,13 +646,50 @@ def имена_продукта() -> list[str]:
     return [имя for имя in имена if имя]
 
 
-def _формы_выборки(цель: str) -> tuple[str, ...]:
-    """Гашение docker stop|rm|kill целями из выборки `docker ps` с `цель` внутри."""
-    глагол = r"docker\s+(?:container\s+)?(?:stop|rm|kill)\b"
-    return (
-        глагол + r"[^|;&]*(?:\$\(|`)\s*docker\s+ps\b[^)`]*" + цель,
-        r"docker\s+ps\b[^;&]*?" + цель + r"[^;&]*\|[^;&]*xargs\s+(?:-\S+\s+)*" + глагол,
-    )
+_STOP_VERB = r"docker\s+(?:container\s+)?(?:stop|rm|kill)\b"
+_CONTAINER_LIST = r"\bdocker\s+(?:container\s+)?(?:ps|ls|list)\b"
+_STATEMENT_END = re.compile(r"\|\||&&|[;\n]|(?<![>|&])&(?![>&])")
+_LOOP_HEAD = re.compile(r"(?:^|[|({]|\b(?:do|then|else))\s*(?:for|while|until)\s")
+# Имена, которым фраза даёт значение: присваивание в позиции команды, цикл for, read и mapfile.
+_NAMES_SET = re.compile(r"(?:^|[|({]|\b(?:do|then|else|export|local|readonly|declare)\b)\s*(\w+)\+?=|\bfor\s+(\w+)\s+in\b"
+                        r"|\b(?:read|mapfile|readarray)\s+(?:-\S+\s+)*(\w[\w \t]*)")
+
+
+def _stopped_selection(text: str, target: str) -> re.Match | None:
+    """Выборка контейнеров с `target`, которую гасит docker stop|rm|kill; None — такой нет.
+
+    Команда читается по фразам. Имя, получившее значение во фразе с выборкой или с уже помеченным именем,
+    помечено; получившее другое — снова своё. Гашение — глагол, чьи доводы (прямо или через xargs) берутся
+    из выборки либо из помеченного имени. Вход цикла (`done < <(…)`) читает его голова."""
+    if not re.search(_STOP_VERB, text):
+        return None
+    selection = re.compile(_CONTAINER_LIST + r".*?" + target)
+    statements, loops, fed_by = _STATEMENT_END.split(text), [], {}
+    for i, statement in enumerate(statements):
+        if _LOOP_HEAD.search(statement):
+            loops.append(i)
+        elif re.match(r"\s*done\b", statement) and loops:
+            fed_by[loops.pop()] = statement
+    marked: dict[str, re.Match] = {}
+
+    def sources(part: str) -> list[tuple[int, re.Match]]:
+        return [(m.start(), m) for m in selection.finditer(part)] + [
+            (m.start(), marked[m[1]]) for m in re.finditer(r"\$\{?(\w+)", part) if m[1] in marked]
+
+    for i, statement in enumerate(statements):
+        found = sources(statement)
+        for verb in re.finditer(_STOP_VERB, statement) if found else ():
+            for start, origin in found:
+                if start > verb.end() and "|" not in statement[verb.end():start] or (
+                        start < verb.start() and re.search(r"\|.*\bxargs\b", statement[start:verb.start()])):
+                    return origin
+        found = found or sources(fed_by.get(i, ""))
+        for name in " ".join(filter(None, itertools.chain(*_NAMES_SET.findall(statement)))).split():
+            if found:
+                marked[name] = found[0][1]
+            else:
+                marked.pop(name, None)
+    return None
 
 
 def гашение_по_выборке(cmd: str) -> str | None:
@@ -668,7 +705,7 @@ def гашение_по_выборке(cmd: str) -> str | None:
     # Выборка ПО ОБРАЗУ задевает всех его потомков: тестовый `docker run` и
     # боевая служба собраны из одного образа, имя продукта тут не граница
     # (находка sample-35 09.12: прод лежал 5 минут). Поэтому — при любом продукте.
-    if any(re.search(ф, текст) for ф in _формы_выборки(r"(?:ancestor=|\{\{\s*\.Image\s*\}\})")):
+    if _stopped_selection(текст, r"(?:ancestor=|\{\{\s*\.Image\s*\}\})"):
         return (
             "Гашение контейнеров по выборке ОБРАЗА: боевая служба собрана из того же\n"
             "образа, выборка гасит и её, а поднять её некому. Свой контейнер называй\n"
@@ -680,7 +717,7 @@ def гашение_по_выборке(cmd: str) -> str | None:
     if not имена:
         return None
     имя = "(?<![\\w-])(?:" + "|".join(re.escape(n) for n in имена) + ")(?![\\w-])"
-    найдено = next((m for m in (re.search(ф, текст) for ф in _формы_выборки(имя)) if m), None)
+    найдено = _stopped_selection(текст, имя)
     if not найдено:
         return None
     return (

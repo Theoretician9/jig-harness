@@ -380,6 +380,19 @@ def case_lead_exports_root(st: Stand) -> None:
          f"КОРЕНЬ={st.dir}" in out, tail(out))
 
 
+LEAK_CHECK = ('проверка "настройки прогона" bash -c '
+              '\'echo "ЖУРНАЛ=${GATES_TIMING_DIR-нет} ПРЕДЕЛ=${GATES_RUN_TIMEOUT_SEC-нет}"\'\n')
+
+
+def case_run_settings_stay_inside(st: Stand) -> None:
+    out, rc, _ = run_stand(st, 25, STAND_JOIN="1", GATES_RUN_TIMEOUT_SEC="7200")
+    case("(3) каталог секунд и предел прогона проверке не видны: у её стендов свои",
+         "ЖУРНАЛ=нет ПРЕДЕЛ=нет" in out and rc == 0, f"код {rc}; {tail(out)}")
+    case("(3) сам прогон их видит: секунды проверки — в GATES_TIMING_DIR",
+         "настройки прогона" in "".join(p.read_text(encoding="utf-8") for p in st.timing.glob("gates-timing.jsonl")),
+         f"в {st.timing}: {sorted(p.name for p in st.timing.iterdir())}")
+
+
 PUBLISH_CHECKS = 'проверка "публикация" bash chk/publish.sh\n'
 
 
@@ -605,6 +618,7 @@ def main() -> int:
         (SLOW_CHECK, case_nested_live_other_root, None),
         (SLOW_CHECK, case_nested_dead_lead, None),
         (ROOT_CHECK, case_lead_exports_root, None),
+        (LEAK_CHECK, case_run_settings_stay_inside, None),
         (PUBLISH_CHECKS, case_recursion, {"chk/publish.sh": PUBLISH_FAKE_SH}),
     ]
     for checks, body, files in scenarios:

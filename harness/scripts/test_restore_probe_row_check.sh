@@ -43,7 +43,8 @@ RP="$T/h/scripts/restore-probe.sh"
 # отвечает на запрос строк, а проба считает ожидание — список не вписан руками.
 cat > "$T/bin/copy-rows" <<'AWK'
 #!/usr/bin/env bash
-awk '/^COPY .* FROM stdin;$/ { t = $0; sub(/^COPY /, "", t); sub(/ (\(.*\) )?FROM stdin;$/, "", t); n = 0; inb = 1; next }
+awk '!inb && /^COPY ("([^"]|"")+"|[a-z0-9_.])+ +(\(.*\) )?FROM stdin;$/ {
+         t = substr($0, 6); match(t, /^("([^"]|"")+"|[a-z0-9_.])+/); t = substr(t, 1, RLENGTH); n = 0; inb = 1; next }
      inb && $0 == "\\." { print t "\t" n; inb = 0; next }
      inb { n++ }' "$1"
 AWK
@@ -61,7 +62,7 @@ case "$1" in
             *ON_ERROR_STOP*) cat > "$FED" ;;
             *information_schema*) copy-rows "$FED" | wc -l ;;
             *"count(*) from"*)
-                sql="${*: -1}"
+                sql="${*: -1}"; printf '%s\n' "$sql" > "$FED.sql"
                 while IFS=$'\t' read -r t n; do
                     case "$sql" in *"from $t "*|*"from $t") ;; *) continue ;; esac
                     n=$((n - ${LOSE:-0})); [ "$n" -lt 0 ] && n=0
@@ -168,6 +169,34 @@ pg_dump_file "$D" public.t 4 public.empty 0
 run_rp "$S" 0
 case_check "контроль: одна таблица пуста, в другой 4 строки — «годна», код 0" \
     "годна; код 0" "$(verdict); код $(kod)"
+
+# 5, 6. БОЛЬНОЙ (SEC-1): текст пользователя продукта, похожий на начало блока
+# COPY, — данные, а не таблица: в запрос к базе он не попадает и счёт не ломает.
+# 5 — строка внутри блока; 6 — строка многострочного INSERT (pg_dump --inserts).
+HOSTILE='COPY (values(1)) t; select 1 as pwned; select 2 from pg_class FROM stdin;'
+sql_verdict() { # $1 = стенд → что ушло в базу запросом строк
+    [ -s "$1/fed.sql" ] || { echo "запроса не было"; return; }
+    grep -q pwned "$1/fed.sql" && echo "чужой SQL" || echo чисто
+}
+S=$(stand s5)
+D="$S/kopii/2026-12-20_0300/db-app.dump"
+pg_dump_file "$D" public.t 3 'public."Мои ""b"""' 2
+# Вторая строка — с годным именем таблицы: её от начала блока отличает только место.
+sed -i "0,/^1\$/s//1\n$HOSTILE\nCOPY public.x (a) FROM stdin;/" "$D"
+case_check "стенд: строка данных стоит внутри блока COPY" 1 "$(grep -cF "$HOSTILE" "$D")"
+run_rp "$S" 0
+case_check "БОЛЬНОЙ: строка данных «COPY … FROM stdin;» в блоке — запрос чист, «годна», строк 7 из 7" \
+    "чисто; годна; да" \
+    "$(sql_verdict "$S"); $(verdict); $(grep -q 'строк 7 из 7' <<< "$OUT" && echo да || echo нет)"
+
+S=$(stand s6)
+D="$S/kopii/2026-12-20_0300/db-app.dump"
+pg_dump_file "$D" public.t 3
+printf "INSERT INTO public.n VALUES ('письмо\n%s\nконец');\n" "$HOSTILE" >> "$D"
+printf '\\.\n' >> "$D"
+run_rp "$S" 0
+case_check "БОЛЬНОЙ: та же строка в многострочном INSERT — запрос чист, «годна»" \
+    "чисто; годна" "$(sql_verdict "$S"); $(verdict)"
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

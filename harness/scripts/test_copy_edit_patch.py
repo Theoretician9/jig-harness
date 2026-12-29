@@ -13,6 +13,11 @@
 П3 — новая правка → новый diff уходит.
 П4 — дверь падает → шаг не бросает, одна строка «патч строителю не ушёл: …», метки нет.
 П5 — шаг стоит в потоке обновления до суда чистоты пакета.
+П6 — патч больше потолка записи: части под потолком, ничего не обрезано, блоки diff подряд — целый патч.
+П8 — правка после ушедшего патча: новый патч уходит весь, под своим хэшем.
+П9 — частей больше потолка: уходят первые, остаток назван, целый патч в архиве, повтор молчит.
+П10 — вес части считается по тексту после чистки следов.
+П7 — дверь упала посреди частей: следующий прогон шлёт только неушедшие.
 """
 from __future__ import annotations
 
@@ -22,6 +27,7 @@ import inspect
 import io
 import os
 import pwd
+import re
 import subprocess
 import sys
 import tempfile
@@ -45,17 +51,23 @@ for folder in (LOGS, SENT):
     f'HEARTBEAT_DIR="{STAND / "hb"}"\nSTATE_DIR="{STAND / "state"}"\n', encoding="utf-8")
 (STAND / "harness.conf").write_text((ROOT / "harness" / "config" / "harness.conf").read_text(encoding="utf-8"),
                                     encoding="utf-8")
+# Без карты судья следов чистить отказывается, и запись ушла бы сырой — не так, как у живой копии.
+(STAND / "project").mkdir()
+(STAND / "project" / "dev-map.yaml").write_text("tasks:\n  - id: hr.q\n    name: q\n", encoding="utf-8")
 DOOR = STAND / "door"
 # Дверь стенда: --находка кладёт копию файла в sent/ и печатает sha; режим FAIL — код 5 «сеть».
 DOOR.write_text(
     "#!/bin/bash\n"
     f'echo "$*" >> "{DOOR_LOG}"\n'
     f'if [ -e "{STAND}/FAIL" ]; then echo "сеть недоступна: таймаут fetch" >&2; exit 5; fi\n'
+    f'if [ -e "{STAND}/FAIL_PART" ]; then case "$2" in *"$(cat "{STAND}/FAIL_PART")"*) echo "сеть недоступна" >&2; exit 5;; esac; fi\n'
     f'if [ "$1" = "--находка" ]; then cp "$2" "{SENT}/"; echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; fi\n'
     "exit 0\n", encoding="utf-8")
 DOOR.chmod(0o755)
 os.environ.update({"HARNESS_INSTALL_CONF": str(STAND / "install.conf"), "HARNESS_CONF": str(STAND / "harness.conf"),
-                   "HARNESS_EVOLUTION_FINDING": str(DOOR), "LOG_DIR": str(LOGS)})
+                   "HARNESS_EVOLUTION_FINDING": str(DOOR), "LOG_DIR": str(LOGS),
+                   # Пакет — свой: машинный судья следов прочтёт не на каждой машине и откажется чистить.
+                   "HARNESS_STARTER": str(STAND / "package")})
 
 spec = importlib.util.spec_from_file_location("update_copy_edit_patch_probe", ROOT / "scripts" / "update.py")
 update = importlib.util.module_from_spec(spec)
@@ -94,6 +106,20 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 def door_calls() -> list:
     return DOOR_LOG.read_text(encoding="utf-8").splitlines() if DOOR_LOG.exists() else []
+
+
+def sent_since(count: int) -> list:
+    """Файлы находок, которые дверь приняла после первых count вызовов."""
+    return [Path(c.split(maxsplit=1)[1]) for c in door_calls()[count:] if c.startswith("--находка ")]
+
+
+def diff_of(finding: Path) -> str:
+    return finding.read_text(encoding="utf-8").split("```diff\n", 1)[1].rsplit("```\n", 1)[0]
+
+
+def shown_patch() -> str:
+    """Целый патч таким, каким он уходит в сеть: следы установки заменены судьёй."""
+    return update._without_traces("".join(text for _, text in update.copy_edit_patch.copy_edits_diff(PACKAGE, BASE)))
 
 
 def run_step() -> tuple[str, str]:
@@ -151,6 +177,66 @@ try:
     run_step()
     check("П4 неушедший патч уходит следующим прогоном (метки нет)", len(door_calls()) == calls_before + 2,
           str(door_calls()[calls_before:]))
+    # П6: в строках имя копии и карточка — в записи следы заменяются более длинными словами.
+    for number in range(4):
+        (PACKAGE / "scripts" / f"big-{number}.sh").write_text(
+            "".join(f"echo {number}-{i} stand hr.q stand\n" for i in range((300, 300, 300, 1500)[number])), encoding="utf-8")
+    before = len(door_calls())
+    out, trouble = run_step()
+    parts = sent_since(before)
+    sizes = [p.stat().st_size for p in parts]
+    whole = shown_patch()
+    check("П6 большой патч ушёл несколькими записями, каждая не больше 16 КБ",
+          len(parts) > 1 and max(sizes) <= 16384 and not trouble and not out.strip(), f"{sizes} {trouble} {out}")
+    check("П6 ни одна часть не обрезана", bool(parts) and not any("обрезано" in p.read_text(encoding="utf-8") for p in parts),
+          str([p.name for p in parts]))
+    check("П6 блоки diff подряд — целый патч", "".join(map(diff_of, parts)) == whole, f"{len(whole)}")
+    check("П6 следы установки в записи заменены", "<PROJECT_NAME> <карточка> <PROJECT_NAME>" in whole and "stand" not in whole,
+          whole[-200:])
+    check("П6 часть названа в имени и в тексте", len({p.name for p in parts}) == len(parts) > 1 and all(
+        re.search(rf"-{n}-of-{len(parts)}-[0-9a-f]{{8}}-\d{{6}}-ok\.md$", p.name) and f"часть {n} из {len(parts)}" in p.read_text(encoding="utf-8")
+        for n, p in enumerate(parts, 1)), str([p.name for p in parts]))
+    # П7
+    for number in range(4):
+        name = PACKAGE / "scripts" / f"big-{number}.sh"
+        name.write_text(name.read_text(encoding="utf-8").replace("echo", "printf"), encoding="utf-8")
+    (STAND / "FAIL_PART").write_text("-2-of-", encoding="utf-8")
+    before = len(door_calls())
+    out, trouble = run_step()
+    check("П7 отказ называет часть", "(часть 2 из " in out and not trouble, f"{out} {trouble}")
+    (STAND / "FAIL_PART").unlink()
+    first = len(door_calls())
+    run_step()
+    rest = [p.name for p in sent_since(first)]
+    check("П7 следующий прогон шлёт со второй части, первую не повторяет",
+          len(rest) > 1 and "-2-of-" in rest[0] and not any("-1-of-" in n for n in rest), str(rest))
+    # П8
+    changed = PACKAGE / "scripts" / "big-3.sh"
+    changed.write_text(changed.read_text(encoding="utf-8") + "echo last\n", encoding="utf-8")
+    before = len(door_calls())
+    run_step()
+    parts = sent_since(before)
+    check("П8 новая правка — новый патч уходит весь", "".join(map(diff_of, parts)) == shown_patch(),
+          str([p.name for p in parts]))
+    # П9
+    with open(STAND / "harness.conf", "a", encoding="utf-8") as conf:
+        conf.write("EVOLUTION_MAX_PATCH_PARTS=2\n")
+    changed.write_text(changed.read_text(encoding="utf-8") + "echo more\n", encoding="utf-8")
+    before = len(door_calls())
+    out, trouble = run_step()
+    parts = sent_since(before)
+    check("П9 ушло не больше потолка частей, запись называет остаток",
+          len(parts) == 2 and all("Патч велик: уходят первые 2 частей из" in p.read_text(encoding="utf-8")
+                                  and "обрезано" not in p.read_text(encoding="utf-8") for p in parts), str(len(parts)))
+    archived = list((LOGS / "патчи-копии").glob("copy-edits-*.diff"))
+    check("П9 целый патч в архиве, и он назван в выводе", len(archived) == 1 and archived[0].name in out and not trouble
+          and "+echo more\n" in archived[0].read_text(encoding="utf-8"), f"{archived} {out} {trouble}")
+    before = len(door_calls())
+    out, _ = run_step()
+    check("П9 повтор того же патча молчит", len(door_calls()) == before and not out.strip(), out)
+    # П10: у единственного нового файла нет перевода строки в конце — пустой строки в весах неоткуда взять.
+    weigh = update.copy_edit_patch.shown_weigher([("a", "x\ny")], lambda text: text.replace("x", "<икс>"))
+    check("П10 вес — по чистому тексту, файл без последнего перевода строки не роняет", weigh("x\n") == 9, str(weigh("x\n")))
     # П5
     flow = inspect.getsource(update._поставить_под_замком)
     at_step, at_dirt = flow.find("_patch_to_builder("), flow.find("copy_edits_dirt(")

@@ -9,6 +9,7 @@
   - сводка судит по полю «лимиты» state.json без свежести (старый упор = «в лимите»);
   - процент окна, чей сброс уже прошёл, выдан за текущий;
   - проценты строки состояния приписаны не аккаунту написавшей их сессии;
+  - молчащая сессия, переписывая старый процент, закрывает более свежий замер;
   - ошибка оплаты / истёкший вход в последнем вызове не стали статусом;
   - в сводку утёк отпечаток, организация или ключ;
   - дата оплаты не из файла, или отсутствующая дата не null;
@@ -95,7 +96,7 @@ STATE = {
         "p2": {"сброс": int(NOW - 3600), "окно": "seven_day", "когда": iso(NOW - 2 * 86400)},
     },
 }
-SNAPSHOT = {"s-1": {"ts": NOW - 60, "rate_limits": {
+SNAPSHOT = {"s-1": {"ts": NOW - 60, "measured_ts": NOW - 60, "rate_limits": {
     "seven_day": {"used_percentage": 93, "resets_at": int(NOW + 4 * 86400)},
     "five_hour": {"used_percentage": 20, "resets_at": int(NOW - 10)}}}}
 
@@ -204,8 +205,8 @@ def lib_cases(lib):
         built = lib.build(PROFILES[:2], {"идёт": "p1"}, snapshots, {}, sessions, {}, NOW)
         return [a["seven_day"]["used_pct"] for a in built["accounts"]]
 
-    def snap(share, ago, reset=NOW + 86400):
-        return {"ts": NOW - ago, "rate_limits": {"seven_day": {"used_percentage": share, "resets_at": int(reset)}}}
+    def snap(share, ago, reset=NOW + 86400, data_ago=None):
+        return {"ts": NOW - ago, "measured_ts": NOW - (ago if data_ago is None else data_ago), "rate_limits": {"seven_day": {"used_percentage": share, "resets_at": int(reset)}}}
     shift = {"role": "смена", "account": "p1", "session_id": "s-1"}
     late = {"role": "дорабатывающая смена", "account": "p2", "session_id": "s-2"}
     both = {"s-1": snap(26, 60), "s-2": snap(3, 5)}
@@ -217,11 +218,35 @@ def lib_cases(lib):
     case("аккаунт сессии неизвестен — её проценты не показаны", unknown == [None, None], unknown)
     resumed = shares([dict(shift, started=NOW - 30)], both)
     case("снимок старше процесса сессии (продолжена на другом аккаунте) не показан", resumed == [None, None], resumed)
-    idle = shares([shift, dict(late, account="p1")], {"s-1": snap(26, 60), "s-2": snap(20, 5)})
-    case("две сессии одного аккаунта, то же окно: верен больший процент, а не последний записавший",
+    idle = shares([shift, dict(late, account="p1")], {"s-1": snap(26, 60), "s-2": snap(20, 5, data_ago=7200)})
+    case("две сессии одного аккаунта: верны свежие данные, а не последняя запись",
          idle == [26, None], idle)
-    fresh = shares([shift, dict(late, account="p1")], {"s-1": snap(90, 5, NOW + 60), "s-2": snap(2, 60)})
-    case("две сессии одного аккаунта: окно с поздним сбросом новее", fresh == [2, None], fresh)
+    fresh = shares([shift, dict(late, account="p1")], {"s-1": snap(90, 5, NOW + 60, data_ago=7200), "s-2": snap(2, 60)})
+    case("две сессии одного аккаунта: новое окно против молчащей со старым", fresh == [2, None], fresh)
+
+    def week(snapshot, usage=None, calls=None):
+        built = lib.build(PROFILES[:1], {"идёт": "p1"}, {"s-1": snapshot}, calls or {}, [shift], {}, NOW,
+                          {"p1": usage} if usage else {})["accounts"][0]
+        return built["seven_day"], built["status"]
+    silent = snap(40, 0, data_ago=3 * 3600)
+    screen = {"ts": NOW - 300, "windows": {"seven_day": (53, int(NOW + 86400))}}
+    cell, _ = week(silent, screen)
+    case("молчащая сессия не закрывает замер /usage: 53 %, возраст 5 минут",
+         (cell["used_pct"], cell["age_min"], cell["source"]) == (53, 5, "экран /usage"), cell)
+    call = {"ts": NOW - 60, "windows": {"seven_day": (90, int(NOW + 86400))}, "status": "allowed", "reset": None,
+            "error": None}
+    cell, _ = week(silent, calls={"fp000001": call})
+    case("молчащая сессия не закрывает поток демонов: 90 %", (cell["used_pct"], cell["age_min"]) == (90, 1), cell)
+    cell, _ = week(snap(54, 0), screen)
+    case("работающая сессия новее замера: 54 %", (cell["used_pct"], cell["age_min"]) == (54, 0), cell)
+    cell, status = week(silent)
+    case("кроме молчащей сессии данных нет: процент с настоящим возрастом, не свежий",
+         (cell["used_pct"], cell["age_min"], status) == (40, 180, "unmeasured"), (cell, status))
+    undated = snap(40, 0)
+    del undated["measured_ts"]
+    cell, status = week(undated)
+    case("время данных неизвестно: возраст null, не ноль",
+         (cell["used_pct"], cell["age_min"], status) == (40, None, "unmeasured"), (cell, status))
 
 
 def stand(tmp):
@@ -349,6 +374,16 @@ def rpc(url, body, headers=None, method="POST"):
             return err.code, raw, dict(err.headers)
 
 
+def declared_length(port, path, length):
+    """Первая строка ответа на POST, который назвал длину тела, но самого тела не прислал."""
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as link:
+        link.sendall(f"POST {path} HTTP/1.1\r\nHost: stand\r\nContent-Length: {length}\r\n\r\n".encode())
+        try:
+            return link.recv(4096).decode(errors="replace").partition("\r\n")[0]
+        except OSError as err:
+            return f"ответа нет: {err}"
+
+
 def mcp_cases(token, panel):
     print("── MCP по порту ──")
     sys.path.insert(0, str(ROOT / "harness" / "panel"))
@@ -412,8 +447,21 @@ def mcp_cases(token, panel):
     case("чужой секрет — 404, без данных", code == 404 and "accounts" not in json.dumps(body), (code, body))
     code, body, _ = rpc(f"{base}/mcp", {"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
     case("без секрета — 404", code == 404, (code, body))
-    code, _, _ = rpc(url, None, method="GET")
+    code, _, headers = rpc(url, None, method="GET")
     case("GET на вход — 405 (потока SSE нет)", code == 405, code)
+    case("405 называет разрешённый метод: Allow: POST", headers.get("Allow") == "POST", headers)
+    try:
+        code, body, _ = rpc(url, {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": ["accounts_status"]})
+    except OSError as err:
+        code, body = 0, {"обрыв": str(err)}
+    case("params списком — ответ -32602, не обрыв", code == 200
+         and (body.get("error") or {}).get("code") == -32602, (code, body))
+    said = declared_length(port, f"/mcp/{token}", 10 * 1024 * 1024)
+    case("тело больше предела — 413 до чтения", " 413 " in said, said)
+    said = declared_length(port, f"/mcp/{'x' * len(token)}", 10 * 1024 * 1024)
+    case("чужой секрет с большим телом — тот же 404", " 404 " in said, said)
+    said = declared_length(port, f"/mcp/{token}", -1)
+    case("отрицательная длина тела — 400, не зависший поток", " 400 " in said, said)
 
     snapshot = panel / "account-status.json"
     data = json.loads(snapshot.read_text())

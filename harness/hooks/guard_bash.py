@@ -19,6 +19,7 @@ import datetime
 import fnmatch
 import glob
 import hashlib
+import itertools
 import json
 import opcode
 import os
@@ -316,9 +317,11 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     for payload, под_местом, где, эта_рассказ in вложенные_нагрузки(cmd, место):
         # «Снаружи уже стоит timeout N» передаётся внутрь: законная форма
         # «timeout 600 bash -c '<цикл>'» иначе отменялась бы на нагрузке.
-        снаружи = bool(ПРЕДЕЛ.search(cmd.split(payload)[0])) if payload in cmd else False
-        code = check(payload, вложенная=True, предел_снаружи=снаружи,
-                     место_взято=место_взято or под_местом, место=где, рассказ=рассказ or эта_рассказ)
+        в_кавычках = payload if payload in cmd else re.sub(r'(["\\$`])', r"\\\1", payload)
+        снаружи = bool(ПРЕДЕЛ.search(cmd.split(в_кавычках)[0])) if в_кавычках in cmd else False
+        with nested_values(cmd):
+            code = check(payload, вложенная=True, предел_снаружи=снаружи,
+                         место_взято=место_взято or под_местом, место=где, рассказ=рассказ or эта_рассказ)
         if code:
             return code
     # Рекурсия выше перезаписала след своей нагрузкой — вернуть свою строку,

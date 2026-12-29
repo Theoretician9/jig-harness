@@ -68,6 +68,14 @@ class Repo:
         self.git(self.root, "commit", "-q", "-m", "base")
         self.install_hook()
 
+    def lay(self, path: str, text: str) -> None:
+        """Обновление копии положило файл: коммит мимо гейта и строка описи раскладки."""
+        self.put(path, text)
+        self.git(self.root, "commit", "-q", "--no-verify", "-am", "укладка обновления")
+        blob = self.git(self.root, "rev-parse", f"HEAD:{path}")
+        self.put(".layout-manifest", f"# layout-manifest 2\n# пакет -\n{blob}\tscripts\t{path}\n# оставлено\n")
+        self.put(".git/info/exclude", "/.layout-manifest\n")
+
     def install_hook(self) -> None:
         hook = self.root / ".git/hooks/pre-commit"
         hook.parent.mkdir(exist_ok=True)
@@ -182,13 +190,27 @@ def passes(judge: Judge, repo) -> None:
                     and ok and r.marks() == {"a.py": 4000}, f"{r.marks()} {out[-300:]}")
     with repo() as r:
         r.base({"scripts/a.py": "x\n" * 2000})
-        r.put("scripts/a.py", "x\n" * 2500)
-        r.git(r.root, "commit", "-q", "--no-verify", "-am", "укладка обновления")
+        r.lay("scripts/a.py", "x\n" * 2500)
+        r.git(r.root, "worktree", "add", "-q", "-b", "side", str(r.root.parent / "tree"))
+        in_tree, _ = r.commit({"scripts/a.py": "x\n" * 2501}, cwd=r.root.parent / "tree")
+        judge.check("копия после обновления: коммит в отдельном дереве берёт опись проекта", in_tree
+                    and r.marks("side:") == {"scripts/a.py": 2500}, str(r.marks("side:")))
         ok, out = r.commit({"scripts/a.py": "x\n" * 2501})
         marks = r.marks()
         more, _ = r.commit({"scripts/a.py": "x\n" * 2626})
         judge.check("копия после обновления: своя правка лежит, отметка — длина из пакета", ok
                     and marks == {"scripts/a.py": 2500} and not more, f"{marks} {out[-300:]}")
+    with repo() as r:
+        # Ветка после rebase на выросший master: HEAD длиннее отметки с запасом, но положил его не пакет.
+        r.base({"scripts/a.py": "x\n" * 2000})
+        r.lay("scripts/a.py", "x\n" * 2050)
+        r.put("scripts/a.py", "x\n" * 2500)
+        r.git(r.root, "commit", "-q", "--no-verify", "-am", "rebase")
+        ok, out = r.commit({"scripts/a.py": "y\n" + "x\n" * 2499})
+        marks = r.marks()
+        more, _ = r.commit({"scripts/a.py": "x\n" * 2501})
+        judge.check("ветка длиннее отметки с запасом: правка лежит, отметка прежняя, рост отказан", ok
+                    and marks == {"scripts/a.py": 2000} and not more, f"{marks} {out[-300:]}")
     with repo() as r:
         r.put("a.py", function("беда", 1500))
         r.install_hook()

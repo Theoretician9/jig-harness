@@ -280,15 +280,19 @@
   scripts/hooks/test_package_write_guard.py: [scripts/compare-with-package.py]
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
-  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", scripts/lib/demon_parts.py]
+  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/mutation_probe_*.sh", scripts/lib/demon_parts.py]
+  # Судит создателей временных каталогов во всём коде харнеса: список собирает обходом. Идёт 2 с.
+  scripts/test_tmp_registry.py: [harness/config/tmp-sweep.yaml, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py", "scripts/hooks/*.sh", "harness/panel/*.py", "harness/panel/*.sh"]
   # Обе судят вызовы модели во всех демонах и их частях: список собирают обходом, путей в коде нет.
-  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh"]
+  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/mutation_probe_*.sh"]
   scripts/test_carrier_exit79.sh: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
   # Части пробы обновления стоят в `вне_выбора`: без строк правка установщика или стенда их не взяла бы.
   scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_own_commits.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_layout_rollback.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_stale_question.py: [scripts/update.py, scripts/lib/update_stand.py]
+  # Судит, что заплата-спаситель ложится на код: путь к ней назван в спеке, а не в пробе.
+  scripts/test_release_key_locked_copy.py: [".tasks/*/void-keys-rescue.patch", docs/specs/2026-12-24-release-key-delivery.md, scripts/lib/release_key_delivery.py, scripts/lib/updater_version.py]
   # Сверки реестра: их входы читают сотни проверок, правило «читает файл» отказывает по потолку, и без
   # строк срок в harness.conf при паспорте 10 в mechanisms.yaml дошёл до поезда (25.12). harness.conf —
   # образец, его же сверка кладёт рядом с живым; process-library.yaml сверка не читает.

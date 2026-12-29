@@ -651,13 +651,12 @@ class Панель(BaseHTTPRequestHandler):
     def _mcp(self, путь: str):
         """Коннектор виджета (mcp_connector.py): свой секрет вместо пропуска и знака записи —
         клиент MCP не браузер, cookie и формы у него нет."""
-        длина = int(self.headers.get("Content-Length") or 0)
-        тело = self.rfile.read(длина) if длина else b""
+        тело = mcp_connector.read_body(self.headers, self.rfile)
         код, ответ = mcp_connector.handle(self.command, путь, self.headers, тело, состояние_дир(), time.time())
         if код == 404:
             записать_в_журнал({"событие": "mcp: чужой секрет", "адрес": self.адрес})
         if ответ is not None:
-            return self.ответить(код, ответ)
+            return self.ответить(код, ответ, extra={"Allow": "POST"} if код == 405 else None)
         self.send_response(код)
         self.send_header("Content-Length", "0")
         self.end_headers()

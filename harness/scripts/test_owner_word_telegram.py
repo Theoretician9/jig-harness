@@ -112,7 +112,7 @@ class Stand:
         self.consent(mid)
 
     def judge(self) -> tuple[bool, str]:
-        ok, why, _ = train_consent.judge(self.now, self.carrier, self.dir)
+        ok, why, _ = train_consent.judge(self.now, self.carrier)
         return ok, why
 
 
@@ -158,7 +158,7 @@ def case_forged(root: Path, api: BotApi) -> None:
     ok, why = s.judge()
     check("2а) подложная строка (id нет в Telegram) — не согласие", False, ok)
     check("2б) причина отказа называет Telegram", True, says_telegram(why))
-    ok_admit, why_admit, kind = train_consent.admit(s.now, s.carrier, s.dir)
+    ok_admit, why_admit, kind = train_consent.admit(s.now, s.carrier)
     check("2в) admit согласия не судит — подложная строка поезд не держит", (True, ""), (ok_admit, kind))
 
 

@@ -464,6 +464,22 @@ def case_worse(tmp: Path) -> None:
           st.verbs("self-sensors:attention"))
 
 
+def case_attention_fewer_ideas(tmp: Path) -> None:
+    print("── 7а. доля напоминаний выросла: от числа напоминаний или от нехватки идей ──")
+    # Находка sample-29: напоминаний 11 → 9, идей 22 → 10, и датчик завёл тревогу.
+    for reminders, ideas, now_reminders, now_ideas, expected in (
+            (11, 22, 9, 10, "в пороге"), (9, 10, 14, 10, "хуже")):
+        st = Stand(tmp / expected)
+        for start, count, text in ((IN_PAST, reminders, "почему пусто"), (IN_PAST + 3600, ideas, "предлагаю новый раздел"),
+                                   (IN_CURRENT, now_reminders, "почему пусто"),
+                                   (IN_CURRENT + 3600, now_ideas, "предлагаю новый раздел")):
+            for i in range(count):
+                st.message(start + i * 60, text)
+        rc, data, why = st.show()
+        check(f"напоминания {reminders} → {now_reminders}, идеи {ideas} → {now_ideas}: вердикт «{expected}»",
+              expected, sensor(data, "attention").get("вердикт") if data else why)
+
+
 def case_resolve(tmp: Path) -> None:
     print("── 8. возврат в порог → --resolve ──")
     st = attention_stand(tmp, current_reminders=4, current_ideas=2)
@@ -837,7 +853,7 @@ def case_creation_counts_product(tmp: Path) -> None:
 
 
 CASES = (case_classifier, case_quote, case_windows, case_closed, case_minimum,
-         case_record_once, case_worse, case_resolve, case_empty, case_token_window,
+         case_record_once, case_worse, case_attention_fewer_ideas, case_resolve, case_empty, case_token_window,
          case_own_alerts, case_alert_refused, case_closed_window, case_closed_by_history,
          case_whole_days, case_accepted_not_dated, case_empty_past, case_named_inbox,
          case_token_archive, case_creation_first_window, case_attention_false_reminders,

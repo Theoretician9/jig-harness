@@ -108,7 +108,7 @@ def devmap(*cards: str) -> str:
 
 
 TABLE_TEXT = ("пробы:\n  scripts/test_tool.py:\n    механизм: scripts/tool.py\n"
-              "    мутация: ['s@x = 1@x = 2@']\n")
+              "    мутация: ['s@x = 1@x = 2@']\n    мутация_случай: ['значение подменено']\n")
 
 
 def stand(tmp: Path, name: str) -> mq.Stand:
@@ -119,7 +119,8 @@ def stand(tmp: Path, name: str) -> mq.Stand:
     files = {"scripts/pre-commit-gate.sh": STUB_GATE,
              "dev-map.yaml": devmap(), "scripts/tool.py": "x = 1\n",
              TABLE: TABLE_TEXT, "harness/config/invariants.yaml": "инварианты: []\n"}
-    for rel in ("scripts/mutation-probe.sh", "scripts/lib/config.sh", "scripts/lib/config.py"):
+    device_parts = [f"scripts/lib/{p.name}" for p in (SOURCE / "lib").glob("mutation_*")]
+    for rel in ("scripts/mutation-probe.sh", "scripts/lib/config.sh", "scripts/lib/config.py", *device_parts):
         files[rel] = (SOURCE.parent / rel).read_text(encoding="utf-8")
     mq.commit_files(s.proj, files, "стенд предпроверки")
     # Пакет несёт файлы harness/ master: иначе слияние п9 отказало бы кодом 7, а не предпроверкой.

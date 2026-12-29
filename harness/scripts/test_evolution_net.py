@@ -1139,6 +1139,27 @@ def section_forge(base: Path, keys: Keys) -> None:
     check("N2 3 карточки при потолке 2: тик 1 → 2, тик 2 → 1, все три в карте", (2, 1, [1, 1, 1]),
           (first.get("карточек"), second.get("карточек"), [len(st.cards_for(path)) for path in three]))
 
+    st = Stand(base / "patch-parts", keys)
+    st.tick()
+    part = "находки/HarnessX/2026-11-{}-update-1e0bebc-copy-edits-patch-{}-of-3-{}-07510{}-ok.md"
+    parts = [part.format(day, n, "abcdef12", n) for day, n in (("12", 1), ("12", 2), ("13", 3))]
+    st.add({path: entry("HarnessX", "патч") for path in parts[:2]}, keys.x)
+    first = st.tick().summary.get("карточек")
+    st.add({parts[2]: entry("HarnessX", "патч")}, keys.x)
+    second = st.tick().summary.get("карточек")
+    made = [t for t in st.cards() if "copy-edits-patch" in str(t["источник"])]
+    # N3 — краснеет, если часть заводит свою карточку, в том числе пришедшая другим днём
+    check("N3 три части одного патча за два тика → одна карточка", (1, 0, 1), (first, second, len(made)))
+    check("N3 карточка называет общий образец частей", True,
+          "2026" not in str(made[0]["summary"]).split("все части — ")[-1]
+          and "copy-edits-patch-*-of-3-abcdef12-*.md" in str(made[0]["summary"]))
+    st.add({parts[1]: entry("HarnessX", "патч", body="Дописано в часть 2.")}, keys.x)
+    st.tick()
+    check("N3 дописка любой части — в журнал той же карточки", True, "Дописано в часть 2." in journal(st, made[0]["id"]))
+    st.add({part.format("13", 1, "00ff00ff", 1): entry("HarnessX", "патч")}, keys.x)
+    # N3 — краснеет, если другой патч той же версии и с тем же числом частей прячется под чужой карточкой
+    check("N3 другой патч — своя карточка", 1, st.tick().summary.get("карточек"))
+
     st = Stand(base / "redirect", keys)
     st.tick()
     other = st.root / "other.git"

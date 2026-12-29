@@ -44,7 +44,7 @@ trap cleanup EXIT
 
 mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
-cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$T/h/scripts/lib/"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$KOREN/scripts/lib/db_dumps.sh" "$T/h/scripts/lib/"
 # Маски дампов выката механизм читает из реестра создателей, а не держит у себя.
 cp "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
 cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"
@@ -386,6 +386,38 @@ done
 S=$(stand d5); mkdir -p "$S/backup/2026-08-01_0400"; echo x > "$S/backup/2026-08-01_0400/crontab.txt"
 touch "$T/no-crontab"; one_night "$S" 2; one_night "$S" 1; rm -f "$T/no-crontab"
 case_check "БОЛЬНОЙ И-1 (д): целых нет вовсе — неполные с дампом базы остаются" "да да" "$(has_dump "$S" 2) $(has_dump "$S" 1)"
+# Ночь убита KILL посреди дампа: обрывок не носит имени дампа и единственный полный не вытесняет.
+# Обрывков остаётся два: старейшую ночь без дампа последняя уборка отдаёт сверх предела.
+S=$(stand k1); echo 50 > "$T/disk-pct"
+printf 'BACKUP_DBS="alfa=sh %s/src/alfa.sh"\n' "$T" >> "$S/harness.conf"
+echo "cat $T/src/pg.dump" > "$T/src/alfa.sh"; touch "$T/no-crontab"; one_night "$S" 6
+printf 'head -c 60 %s/src/pg.dump\nkill -KILL "$PPID"\n' "$T" > "$T/src/alfa.sh"
+KILLED=""; for DAY in 5 4 3; do one_night "$S" "$DAY"; KILLED="$KILLED$(kod) "; done
+echo "cat $T/src/pg.dump" > "$T/src/alfa.sh"; one_night "$S" 2; rm -f "$T/no-crontab"
+case_check "БОЛЬНОЙ И-1 (д): три ночи подряд убиты посреди дампа — прежний полный дамп цел, обрывки названы .НЕПОЛНЫЙ" \
+    "убиты: ≠0 ≠0 ≠0; полный: да; обрывков под именем дампа: 0; .НЕПОЛНЫЙ: 2" \
+    "убиты: ${KILLED% }; полный: $(has_dump "$S" 6); обрывков под именем дампа: $(find "$S/backup" -name db-alfa.dump -size -61c | wc -l); .НЕПОЛНЫЙ: $(find "$S/backup" -name 'db-alfa.dump.НЕПОЛНЫЙ' | wc -l)"
+# Судья сам: у неполной с дампом сверяется весь состав, а не один дамп.
+abandoned() { # $1 = каталог, $2 = имя, $3… = непустые файлы: начатая и брошенная копия
+    local dir="$1/$2" file; shift 2
+    mkdir -p "$dir"; touch "$dir/.copy-started"
+    for file in "$@"; do echo x > "$dir/$file"; done
+    find "$dir" -exec touch -h -d '3 hours ago' {} +
+}
+J="$T/judge-bundle"
+abandoned "$J" 2026-08-01_0400 db-alfa.dump project.bundle
+for DAY in 2 3 4 5 6; do abandoned "$J" "2026-08-0${DAY}_0400" db-alfa.dump; done
+case_check "БОЛЬНОЙ И-1 (д): целых нет — единственная неполная с дампом и project.bundle не уходит, без него остаются три" \
+    "2026-08-02_0400 2026-08-03_0400 " "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight | sort | tr '\n' ' ')"
+# Базы нет: свежий project.bundle старой готовой копией не заменён — имена те же, а код в ней старый.
+J="$T/judge-nobase"
+mkdir -p "$J/2026-08-01_0400"; echo x > "$J/2026-08-01_0400/project.bundle"; python3 "$SEALER" seal "$J/2026-08-01_0400"
+abandoned "$J" 2026-08-05_0400 project.bundle
+case_check "БОЛЬНОЙ И-1 (д): базы нет, диск тесен — свежая неполная с project.bundle цела при старой готовой" \
+    "" "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight)"
+echo x > "$J/2026-08-01_0400/db-alfa.dump"; python3 "$SEALER" seal "$J/2026-08-01_0400"
+case_check "(д): база есть, диск тесен — неполная без дампа уступает место новому дампу" \
+    "2026-08-05_0400" "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight)"
 # Диск не занят — неполные не трогаются вовсе.
 S=$(stand d6 "" false ""); echo 10 > "$T/disk-pct"
 one_night "$S" 3; one_night "$S" 2; one_night "$S" 1
@@ -399,6 +431,7 @@ case_check "БОЛЬНОЙ (д): дамп выката пишется сейча
 touch -d '3 hours ago' "$S/backup/перед-выкатом-deploy-20261102-120000/.copy-started" "$S/backup/перед-выкатом-deploy-20261102-120000"; run_bs "$S"
 case_check "(д): брошенный выкатом пустой каталог при занятом диске убран" "нет" "$(est '[ -d "$S/backup/перед-выкатом-deploy-20261102-120000" ]')"
 rm -f "$T/disk-pct"
+in_door() { grep -qF -- "$1" <<< "$DOOR" && echo да || echo нет; }
 # Дверь выката ждёт лок ночной копии с пределом и отказывает до миграций.
 door_dump() { # $1 = стенд, $2 = сколько ждать → код и слова двери
     DOOR=$(LOG_DIR="$1/log" BACKUP_DIR="$1/backup" BACKUP_LOCK_WAIT_SEC="$2" bash -c '
@@ -408,11 +441,78 @@ door_dump() { # $1 = стенд, $2 = сколько ждать → код и с
 }
 S=$(stand d8); mkdir -p "$S/log/locks/services"
 exec 7>>"$S/log/locks/services/backup.lock"; flock 7
+# Без подстановки: слова двери (DOOR) из подоболочки до проверок не дошли бы.
+door_dump "$S" 1 7>&- > "$T/door-code"
 case_check "БОЛЬНОЙ (д): ночная копия идёт — выкат ждёт предел и встаёт до миграций" "код 1; назван лок: да; миграции: нет; дамп: нет" \
-    "$(door_dump "$S" 1 7>&-); назван лок: $(door_dump "$S" 1 >/dev/null 7>&-; est 'grep -q backup.lock <<< "$DOOR"'); миграции: $(est 'grep -q МИГРАЦИИ <<< "$DOOR"'); дамп: $(est '[ -e "$S/backup/перед-выкатом-deploy-20261103-120000/база.dump" ]')"
+    "$(cat "$T/door-code"); назван лок: $(in_door backup.lock); миграции: $(in_door МИГРАЦИИ); дамп: $(est '[ -e "$S/backup/перед-выкатом-deploy-20261103-120000/база.dump" ]')"
 exec 7>&-
 case_check "(д): лок свободен — дамп снят, с печатью, и лок отпущен" "код 0; печать: да; лок: да" \
     "$(door_dump "$S" 1); печать: $(est '[ -s "$S/backup/перед-выкатом-deploy-20261103-120000/.copy-seal" ]'); лок: $(est 'flock -n "$S/log/locks/services/backup.lock" true')"
+# Конец дампа команды судит тот же судья, что у ночной копии: обрывок больше порога размера, а
+# команда вернула 0 — размер и код его не видят. Неопознанный вид судится размером, и это сказано.
+door_run() { # $1 = имя стенда, $2 = STACK_DB_DUMP_CMD, $3 = BACKUP_DBS, $4 = STACK_DB_RESTORE_HINT → DOOR
+    S=$(stand "$1")
+    DOOR=$(env -i PATH="$T/bin:$PATH" HOME="$S/home" HARNESS_HOME="$S/home" LC_ALL=C.UTF-8 PRODUCT_POWER_STATE="$S/power.json" \
+        HARNESS_INSTALL_CONF="$S/install.conf" HARNESS_CONF="$S/harness.conf" LOG_DIR="$S/log" BACKUP_DIR="$S/backup" STACK_DB_DUMP_CMD="$2" BACKUP_DBS="$3" STACK_DB_RESTORE_HINT="$4" bash -c '
+        source "$1/scripts/lib/door_stages.sh"; say() { echo "$*"; }
+        TAG=deploy-20261103-120000 DEPLOY_SHA=0a1b2c3d4e5f DEPLOY_LOG=/dev/null SCRIPT_DIR=$2
+        dump_before_migrations; echo "МИГРАЦИИ"; name_db_restore' _ "$KOREN" "$T/h/scripts" 2>&1)
+}
+big_rows() { head -c 3000 /dev/zero | tr '\0' 'x'; echo; }
+{ printf -- '--\n-- PostgreSQL database dump\n--\n'; big_rows; } > "$T/src/pg-torn.dump"
+{ cat "$T/src/pg-torn.dump"; printf -- '--\n-- PostgreSQL database dump complete\n--\n'; } > "$T/src/pg-big.dump"
+{ printf 'PGDMP'; head -c 3000 /dev/zero | tr '\0' 'x'; } > "$T/src/fc-cut.dump"
+{ cat "$T/src/fc-cut.dump"; printf '\0\0\0\0\0'; } > "$T/src/fc-big.dump"
+{ printf -- '-- MySQL dump 10.13\n'; big_rows; } > "$T/src/my-cut.dump"
+{ cat "$T/src/my-cut.dump"; printf -- '-- Dump completed\n'; } > "$T/src/my-big.dump"
+{ printf -- '-- MariaDB dump 10.19\n'; big_rows; printf -- '-- Dump completed on 2026-11-09\n'; } > "$T/src/maria-big.dump"
+CUTS=0
+while IFS='|' read -r NAME CMD; do
+    CUTS=$((CUTS + 1)); door_run "cut$CUTS" "$CMD" "" ""
+    case_check "БОЛЬНОЙ (з): $NAME, команда вернула 0 — отказ до миграций, обрыв назван" \
+        "миграции: нет; обрыв: да" "миграции: $(in_door МИГРАЦИИ); обрыв: $(in_door 'дамп оборван')"
+done <<CASES
+обрывок текста PostgreSQL|cat $T/src/pg-torn.dump
+обрывок -Fc|cat $T/src/fc-cut.dump
+обрывок MySQL|cat $T/src/my-cut.dump
+CASES
+door_run pipe "{ cat $T/src/pg-torn.dump; false; } | cat" "" ""
+case_check "БОЛЬНОЙ (з): дамп упал внутри трубы — отказ до миграций по коду трубы" \
+    "миграции: нет; причина: да" "миграции: $(in_door МИГРАЦИИ); причина: $(in_door 'причина: команда дампа упала')"
+WHOLE=0
+while IFS='|' read -r FILE TOOL; do
+    WHOLE=$((WHOLE + 1)); door_run "whole$WHOLE" "cat $T/src/$FILE" "" ""
+    case_check "(з): целый $FILE — миграции идут, восстановление командой $TOOL" \
+        "миграции: да; команда: да" "миграции: $(in_door МИГРАЦИИ); команда: $(in_door "владельца): $TOOL ")"
+done <<'CASES'
+pg-big.dump|psql
+fc-big.dump|pg_restore
+my-big.dump|mysql
+maria-big.dump|mariadb
+CASES
+door_run odd "head -c 3000 /dev/zero" "" ""
+case_check "(з): вид не опознан — судит размер, и это сказано; команда восстановления не выдумана" \
+    "миграции: да; сказано: да; pg_restore: нет" \
+    "миграции: $(in_door МИГРАЦИИ); сказано: $(in_door 'вид не опознан'); pg_restore: $(in_door pg_restore)"
+# Подсказка владельца написана про дамп команды: базы списка она не называет.
+LIST="alfa=cat $T/src/fc-big.dump
+beta=cat $T/src/my-big.dump"
+door_run hint "cat $T/src/pg-big.dump" "$LIST" "верни-так"
+case_check "БОЛЬНОЙ (з): подсказка владельца и список — у каждой базы списка своя команда по виду дампа" \
+    "владельца: да; alfa: да; beta: да" \
+    "владельца: $(in_door верни-так); alfa: $(est 'grep -q "pg_restore .*db-alfa.dump" <<< "$DOOR"'); beta: $(est 'grep -q "mysql .*db-beta.dump" <<< "$DOOR"')"
+door_run both "cat $T/src/pg-big.dump" "$LIST" ""
+case_check "БОЛЬНОЙ (з): оба ключа без подсказки — три файла, три верные команды" "psql: да; alfa: да; beta: да" \
+    "psql: $(est 'grep -q "psql .*база.dump" <<< "$DOOR"'); alfa: $(est 'grep -q "pg_restore .*db-alfa.dump" <<< "$DOOR"'); beta: $(est 'grep -q "mysql .*db-beta.dump" <<< "$DOOR"')"
+# В записи без имени бывает строка подключения с паролем; знак «=» внутри адреса именем её не делает.
+printf '#!/usr/bin/env bash\nexit 1\n' | tee "$T/bin/pg_dump" > "$T/bin/mysqldump"; chmod +x "$T/bin/pg_dump" "$T/bin/mysqldump"
+for LEAK in 'pg_dump postgres://u:PAROL@h/db' 'pg_dump postgres://u:PAROL@h/db?sslmode=on' 'mysqldump -pPAROL db'; do
+    door_run "leak${#LEAK}" "" "alfa=cat $T/src/pg-big.dump
+$LEAK" ""
+    case_check "БОЛЬНОЙ (з): запись без имени («${LEAK%%PAROL*}…») — отказ называет её номер, не текст" \
+        "миграции: нет; номер: да; пароль: нет; в журнале ночи: нет" \
+        "миграции: $(in_door МИГРАЦИИ); номер: $(in_door 'не сняты: запись-2'); пароль: $(in_door PAROL); в журнале ночи: $(est 'grep -rqs PAROL "$S/log" "$S/backup"')"
+done
 # Новое умолчание доезжает до копии: стоит прежнее умолчание — меняется, своё число хозяина — нет.
 MOVED=$(python3 - "$KOREN" <<'PY'
 import importlib.util, re, sys

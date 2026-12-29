@@ -310,11 +310,24 @@ def count_new_version_files(journal: Journal) -> int:
     return sum(1 for action in journal.actions if action.kind in NEW_VERSION_ACTIONS)
 
 
+def _archives_root() -> str:
+    """Каталог архивов раскладки; ключа BACKUP_DIR нет — пусто, и ни один архив не признан."""
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import config
+    try:
+        return os.path.realpath(config.backup_dir() / "раскладка")
+    except LookupError:
+        return ""
+
+
 def _rollback_journal(archive: str) -> tuple:
     """→ (журнал отката | None, почему архив — не откат)."""
     name = os.path.basename(archive.rstrip("/"))
     if not (re.fullmatch(ARCHIVE_NAME % ".+", name) and name.endswith("-откат")):
         return None, f"{archive!r} — не архив раскладки отката"
+    if os.path.dirname(os.path.realpath(archive)) != _archives_root():
+        return None, f"архив {archive} не из каталога копий: журнал отката пишет туда обновлятор"
     journal, reason = read_journal(archive)
     if journal is None or journal.mode != "откат":
         return None, f"журнал отката в {archive} не прочитан: {reason or 'нет журнала отката'}"
@@ -362,14 +375,36 @@ def layout_commit_refusal(archive: str, body: dict, staged: list) -> str:
     return ""
 
 
+def rollback_return_refusal(archive: str, staged: list) -> str:
+    """Пусто — каждый путь коммита ровно таков, каким его вернул откат `archive`; иначе — почему нет.
+
+    staged — (статус, blob индекса, путь). Строже rollback_commit_refusal: та снимает с коммита гейты
+    чистоты по одним именам путей, эта — все гейты, кроме секретов, поэтому сверяет содержимое."""
+    journal, refusal = _rollback_journal(archive)
+    if journal is None:
+        return refusal
+    laid = {action.path: "" if action.kind == "снят" else action.now for action in journal.actions if action.done}
+    outside = sorted(path for status, blob, path in staged
+                     if laid.get(path) != ("" if status == "D" else blob))
+    if not staged or outside:
+        return f"пути коммита не те, что вернул откат: {', '.join(outside[:5]) or 'коммит пуст'}"
+    return ""
+
+
 def _git(*args: str) -> str:
     import subprocess
     return subprocess.run(["git", "-c", "core.quotepath=false", *args],
                           capture_output=True, text=True, check=True).stdout
 
 
+def _staged() -> list:
+    """(статус, blob индекса, путь) коммита; `--raw -z` — «:режимы blob-ы статус\\0путь\\0»."""
+    fields = _git("diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z").split("\0")
+    return [(meta.split()[4], meta.split()[3], path) for meta, path in zip(fields[::2], fields[1::2])]
+
+
 def _layout_commit_word(archive: str) -> str:
-    """Отказ или пусто по описи копии и индексу; `--raw -z` — «:режимы blob-ы статус\\0путь\\0»."""
+    """Отказ или пусто по описи копии и индексу."""
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import layout_manifest
@@ -381,16 +416,18 @@ def _layout_commit_word(archive: str) -> str:
         return f"опись {manifest} не прочитана: {trouble.strerror or trouble}"
     if isinstance(parsed, layout_manifest.ManifestBroken):
         return f"опись {manifest} не прочитана: {parsed.reason}"
-    fields = _git("diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z").split("\0")
-    staged = [(meta.split()[4], meta.split()[3], path) for meta, path in zip(fields[::2], fields[1::2])]
-    return layout_commit_refusal(archive, {path: blob for path, (blob, _) in parsed.body.items()}, staged)
+    return layout_commit_refusal(archive, {path: blob for path, (blob, _) in parsed.body.items()}, _staged())
 
 
 if __name__ == "__main__":
-    # pre-commit: «--коммит-отката <архив>» / «--коммит-укладки <архив>» → 0, если коммит — он.
+    # pre-commit: «--коммит-отката», «--возврат-отката», «--коммит-укладки» <архив> → 0, если коммит — он.
     import sys
-    if sys.argv[1:2] not in (["--коммит-отката"], ["--коммит-укладки"]) or len(sys.argv) != 3:
-        sys.exit("использование: layout_journal.py --коммит-отката|--коммит-укладки <архив>")
+    if sys.argv[1:2] not in (["--коммит-отката"], ["--возврат-отката"], ["--коммит-укладки"]) or len(sys.argv) != 3:
+        sys.exit("использование: layout_journal.py --коммит-отката|--возврат-отката|--коммит-укладки <архив>")
+    if sys.argv[1] == "--возврат-отката":
+        refusal = rollback_return_refusal(sys.argv[2], _staged())
+        print(refusal or f"возврат отката укладки {sys.argv[2]}")
+        sys.exit(1 if refusal else 0)
     if sys.argv[1] == "--коммит-укладки":
         refusal = _layout_commit_word(sys.argv[2])
         print(refusal or f"коммит укладки {sys.argv[2]}")

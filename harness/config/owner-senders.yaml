@@ -189,8 +189,8 @@ model_task:
     - {kind: owner-only, why: "ответ «стою» на его же команду паузы", vid: [ответ]}
   scripts/publish.sh:
     - {kind: owner-only, why: "информирование о публикации по его слову: задача уже была словом владельца", vid: [ответ]}
-  scripts/release-train.py:
-    - {kind: card, own_writer: "card() того же файла зовёт scripts/alert-task.py --key release-train:… (красная проверка в поезде — ключ red-<хеш имени>; отказ дня — refused, not-finished, core, no-notice; train-recheck:failed — перепроверка master-red не удалась дважды подряд); ключ передан переменной списка, поэтому гейт не видит его литералом", why: "поезд не ушёл по поломке — починка, работа модели"}
+  scripts/lib/train_news.py:
+    - {kind: card, own_writer: "card() в scripts/release-train.py зовёт scripts/alert-task.py --key release-train:… (красная проверка в поезде — ключ red-<хеш имени>; отказ дня — refused, not-finished, core, no-notice; train-recheck:failed — перепроверка master-red не удалась дважды подряд); ключ передан переменной списка, поэтому гейт не видит его литералом", why: "поезд не ушёл по поломке — починка, работа модели"}
     - {kind: owner-only, why: "оповещение о составе выпуска с правом сказать «Стоп», итог выпуска с тегом, отмена по его же слову — сведение и ответ на его слово", vid: [ответ]}
   scripts/lib/train_consent.py:
     - {kind: owner-only, why: "ответ на его слово о поезде: согласие записано или снято, перезапуск принят — иначе он не знает, принято ли слово", vid: [ответ]}
@@ -205,7 +205,6 @@ model_task:
 
 # Упоминают дверь канала, но владельцу сами не пишут.
 not_senders:
-  scripts/acceptance.py: строка tg_send.sh в списке разрешённых команд приёмки
   scripts/alert-task.py: tg_send.sh — имя проходной двери в родословной звонящего (её ключ дал её звонящий); сам в канал не пишет
   scripts/check-function-before-definition.py: tg_send — имя функции в образцах самотеста
   scripts/check-owner-senders.py: сам судья — имя двери в его описании и данных

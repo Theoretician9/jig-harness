@@ -8,7 +8,7 @@
 Стенд: свой TMUX_TMPDIR и LOG_DIR. В окне — поддельный claude (python под именем node): показывает
 экран из файла и пишет каждый ввод в журнал клавиш. Шаг сторожа — живая функция из его частей.
 
-    python3 scripts/test_pane_question.py
+    python3 scripts/test_pane_question.py [--случай прежняя]   случай — без окна работающей смены
 Код возврата: 0 — зелёная, 1 — красная.
 """
 from __future__ import annotations
@@ -273,7 +273,10 @@ def signal(s: Stand) -> None:
     s.show(FINISHING, "calm-working")
     s.warden_step()
     check("вопроса нет — новой смене ни слова", "", s.keys(MAIN))
-    s.show(FINISHING, "dialog-helper")
+    # Выбор сдвинут: вопроса касался человек, и за него сторож не отвечает.
+    touched = s.root / "helper-touched.txt"
+    touched.write_text(screen("dialog-helper").replace(" ❯ 1. Yes\n   2. Yes", "   1. Yes\n ❯ 2. Yes"), encoding="utf-8")
+    s.show(FINISHING, str(touched.with_suffix("")))
     s.warden_step(paused=True)
     check("пауза владельца: весть не подана", ("", []), (s.keys(MAIN), s.events()))
     said = s.warden_step()
@@ -292,15 +295,40 @@ def signal(s: Stand) -> None:
     check("верх срезан — куска команды в вести нет", [], leaked)
     s.show(FINISHING, "calm-working")
     s.warden_step()
-    s.show(FINISHING, "dialog-helper")
+    s.show(FINISHING, str(touched.with_suffix("")))
     s.warden_step()
     check("вопрос ушёл и встал снова — весть снова", 3, len(s.events()))
+    declined(s)
     s.tmux("kill-session", "-t", f"={FINISHING}")
     s.show(MAIN, "dialog-bash")
     said = s.warden_step()
     # Весть в это окно не войдёт и так: ввод закрыт самим вопросом. Поэтому судится и сказанное сторожем.
-    check("вопрос в окне самой смены — не дело этого шага", (3, False), (len(s.events()), "Прежняя смена" in said))
+    check("вопрос в окне самой смены — не дело этого шага", (5, False), (len(s.events()), "Прежняя смена" in said))
     check("меток о закрытых окнах не остаётся", [], sorted(p.name for p in s.log.glob("finishing-question.*")))
+
+
+def declined(s: Stand) -> None:
+    """Нетронутый запрос разрешения в окне прежней смены: отказ Escape, а не часы ожидания."""
+    s.show(MAIN, "calm-idle")
+    s.show(FINISHING, "calm-working")
+    s.warden_step()  # метка прежнего вопроса снята: отпечаток у того же вопроса с другим выбором прежний
+    s.show(FINISHING, "dialog-helper", after_escape="calm-working")
+    s.warden_step(paused=True)
+    check("прежняя: на паузе её вопрос не трогаем", "", s.keys(FINISHING))
+    s.warden_step(step='pane_lock_run() { PANE_REFUSAL="очередь нажатий занята"; return 1; }; finishing_question_step')
+    check("прежняя: очередь нажатий занята — ни клавиши, ни вести", ("", "", 3), (s.keys(FINISHING), s.keys(MAIN), len(s.events())))
+    s.warden_step(step='person_at_window() { return 0; }; finishing_question_step')
+    check("прежняя: за окном человек — ни клавиши, ни вести", ("", "", 3), (s.keys(FINISHING), s.keys(MAIN), len(s.events())))
+    # Человек ушёл, не ответив: следующий обход отклоняет тот же вопрос.
+    s.warden_step()
+    got, told = s.keys(FINISHING), s.keys(MAIN)
+    check("прежняя: запрос разрешения отклонён одним Escape до всякого текста", (True, 1), (got.startswith("\x1b"), got.count("\x1b")))
+    check("прежняя: ей и новой смене сказано, что отклонено", (True, True), ("отклон" in got, FINISHING in told and "отклон" in told))
+    check("прежняя: отказ записан в журнал", "finishing_question_declined", s.events()[-1])
+    s.show(FINISHING, "dialog-helper")
+    s.warden_step()
+    s.warden_step()
+    check("прежняя: Escape не помог — одна весть новой смене, второй клавиши нет", ("\x1b", 5), (s.keys(FINISHING), len(s.events())))
 
 
 def own_window(s: Stand) -> None:
@@ -442,7 +470,8 @@ def main() -> int:
     stand = Stand(root)
     try:
         signal(stand)
-        own_window(stand)
+        if sys.argv[1:] != ["--случай", "прежняя"]:
+            own_window(stand)
     finally:
         stand.tmux("kill-server")
         shutil.rmtree(root, ignore_errors=True)

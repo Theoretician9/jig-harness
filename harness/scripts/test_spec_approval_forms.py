@@ -14,6 +14,8 @@
 спеки, отправленные до слова, и только их; третья, более ранняя, остаётся ждать.
 Слово собеседника группы (файл очереди начинается «от: <имя> <id>») спеку не
 одобряет: кнопки и «да» — только владельцу.
+Карта и письма владельца читаются один раз на прогон, пока файлы те же: доска зовёт судью на
+каждую карточку, и разбор карты на каждого соседа растил её время как карточки × отправленные.
 Стенды играют в СВОЁМ каталоге журналов (HARNESS_LOG_DIR) и на своей карте.
 
 Модуль берётся РЯДОМ с пробой: из копии дерева она судит испорченную копию.
@@ -24,6 +26,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ЗДЕСЬ = Path(__file__).resolve().parent
 sys.path.insert(0, str(ЗДЕСЬ / "lib"))
@@ -137,6 +140,54 @@ def стенд(имя, слово, отправки, сдвиг_слова, жд
     return неудач
 
 
+def reading_cases() -> list:
+    """[(имя, ждали, вышло)]: сколько раз прочитаны карта и письма и видна ли правка файла."""
+    tasks, parsed, read = sorted(ДВЕ_ЗАДАЧИ), [], []
+    real_parse, real_read = судья.yaml_fast.load, Path.read_text
+
+    def count_parse(source):
+        parsed.append(1)
+        return real_parse(source)
+
+    def count_read(path, *args, **kwargs):
+        if path.parent.name == "inbox":
+            read.append(path.name)
+        return real_read(path, *args, **kwargs)
+
+    def write_map(yard, title):
+        (yard / "dev-map.yaml").write_text("lines:\n" + "".join(
+            f"  - id: {task}\n    status: plan\n    title: {title}\n" for task in tasks), encoding="utf-8")
+
+    def letter(yard, name, text, when):
+        (yard / "inbox" / name).write_text(text, encoding="utf-8")
+        os.utime(yard / "inbox" / name, (when, when))
+
+    # door_subjects берёт судью обычным import: без этой строки он завёл бы второй экземпляр со своей памятью.
+    with tempfile.TemporaryDirectory() as folder, \
+            mock.patch.dict(sys.modules, {"spec_approval": судья}), \
+            mock.patch.dict(os.environ, {"HARNESS_LOG_DIR": folder}), \
+            mock.patch.object(судья.yaml_fast, "load", count_parse), mock.patch.object(Path, "read_text", count_read):
+        yard = Path(folder)
+        (yard / "inbox").mkdir()
+        write_map(yard, "Заявка")
+        now = datetime.datetime.now().timestamp()
+        for task in tasks:
+            судья.дописать({"ts": datetime.datetime.fromtimestamp(now - 3600).isoformat(timespec="seconds"),
+                            "событие": "отправлена", "задача": task, "файл": "x"})
+        letter(yard, "old.txt", "до отправки", now - 7200)
+        letter(yard, "new.txt", "как дела с отчётом", now - 60)
+        for task in tasks:
+            судья.найти_одобрение(task, yard)
+        cases = [("карта разобрана один раз на три задачи", 1, len(parsed)),
+                 ("письмо в окне прочитано один раз, письмо до отправки — ни разу", ["new.txt"], read[:])]
+        write_map(yard, "Заявка с новым названием")
+        cases.append(("правка карты видна тому же процессу", "Заявка с новым названием",
+                      судья.карточка_задачи(tasks[0], yard)["title"]))
+        letter(yard, "new.txt", "все спеки одобряю", now - 30)
+        cases.append(("правка письма видна тому же процессу", True, судья.найти_одобрение(tasks[0], yard) is not None))
+    return cases
+
+
 def main() -> int:
     неудач = 0
     for текст, чужой, ждём, почему in СЛУЧАИ:
@@ -150,7 +201,12 @@ def main() -> int:
     стендов = sum(len(с[4]) for с in СТЕНДЫ)
     неудач_стендов = sum(стенд(*с) for с in СТЕНДЫ)
     print(f"ОБЕ-СПЕКИ: путей {стендов}, неудач {неудач_стендов}")
-    return 1 if неудач or неудач_стендов else 0
+    readings = reading_cases()
+    wrong = [case for case in readings if case[1] != case[2]]
+    for name, want, got in readings:
+        print(f"  ок    {name}" if want == got else f"  ПЛОХО {name}: ждали {want}, вышло {got}")
+    print(f"ЧТЕНИЕ: путей {len(readings)}, неудач {len(wrong)}")
+    return 1 if неудач or неудач_стендов or wrong else 0
 
 
 if __name__ == "__main__":

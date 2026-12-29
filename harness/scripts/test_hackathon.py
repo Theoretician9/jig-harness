@@ -289,6 +289,7 @@ dev-map.yaml и лок карты не трогаются; путь лока, в
 проекта с мутацией); по умолчанию — проект, где лежит проба.
 
     python3 scripts/test_hackathon.py
+    python3 scripts/test_hackathon.py --шард i/N [--список]   # часть разделов (ворота гонят частями)
     python3 scripts/test_hackathon.py режим-копии   # только случаи признака режима копии (Task 0)
 """
 import ast
@@ -313,7 +314,9 @@ import yaml
 HERE = Path(__file__).resolve().parent
 SOURCE = Path(os.environ.get("HACKATHON_PROBE_SRC") or HERE.parent).resolve()
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts                                        # noqa: E402
 from config import из_текста                              # noqa: E402
+from case_shards import take_shard                        # noqa: E402
 from selftest_cases import Cases                          # noqa: E402
 from stand import git_run_with                            # noqa: E402
 
@@ -340,8 +343,14 @@ SANDBOX_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 os.environ.update(SANDBOX_ENV)
-for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_BACKLOG_OWNER_WORD",
-             "SERVICE_LOCKS_SUBDIR", "AUTOMATION_LEVEL", "HARNESS_DOOR_STAND_HOME"):
+# Ворота очереди слияния говорят суду о СВОЕЙ ветке: диапазон и карточки. В репозитории стенда их нет,
+# и суд судил бы чужое. Ставим их нарочно: снятие ниже проверяет любой прогон, а не только очередь.
+os.environ.update({"HARNESS_GATE_RANGE": "нет-такого..нет-такого", "HARNESS_PIPELINE_DEV_MAP": "hr.чужая"})
+# Что суд читает из среды — разбором его текста: новая переменная снимется сама.
+JUDGE_ENV = {name for script in ("check-pipeline.py", "hackathon.py")
+             for name in re.findall(r'"(HARNESS_[A-Z_]+)"',
+                                    (SOURCE / "scripts" / script).read_text(encoding="utf-8"))}
+for door in (JUDGE_ENV - set(SANDBOX_ENV)) | {"SERVICE_LOCKS_SUBDIR", "AUTOMATION_LEVEL", "HARNESS_DOOR_STAND_HOME"}:
     os.environ.pop(door, None)
 
 TZ = dt.timezone(dt.timedelta(hours=5))
@@ -472,11 +481,13 @@ def load(name, path):
 
 def guarded(name, func):
     """Случай, упавший исключением, — ПЛОХО с причиной, а не обрыв всей пробы."""
+    started = time.monotonic()
     try:
         func()
     except Exception as error:                            # noqa: BLE001
         cases.check(f"{name} (исключение)", "без исключения",
                     f"{type(error).__name__}: {str(error)[:160]}")
+    print(f"  секунд {time.monotonic() - started:.1f} · {name}", flush=True)
 
 
 def hackathon_cli(*args, timeout=60):
@@ -603,8 +614,16 @@ def judge_dependency_cases():
     cases.check("N-1 judge_dependencies(предмет): список не пуст", True, bool(judged))
     cases.check(f"N-1 judge_dependencies ⊇ разбор пробы ({len(parsed)} файлов): не выведено",
                 [], [p for p in parsed if p not in judged])
-    for path in sorted(set(parsed) | set(EXPLICIT_FORBIDDEN) | {"scripts/commit-msg-gate.sh"}):
-        cases.check(f"N-1 touches_harness_guards: {path} запрещён", [path],
+    # Суд сверяет каждый путь сам по себе, а вызов заново выводит зависимости: по вызову на файл — две
+    # минуты. Все пути — одним вызовом; поодиночке — по представителю на класс входа.
+    paths = sorted(set(parsed) | set(EXPLICIT_FORBIDDEN) | {"scripts/commit-msg-gate.sh"})
+    touched = lib.touches_harness_guards(paths, conf_path=conf)
+    for path in paths:
+        cases.check(f"N-1 touches_harness_guards: {path} запрещён", [path], [p for p in touched if p == path])
+    masks = forbidden_masks_of_source()
+    alone = {entry_class(path, masks): path for path in reversed(paths)}
+    for path in alone.values():
+        cases.check(f"N-1 touches_harness_guards: {path} (класс входа) запрещён и без соседей", [path],
                     lib.touches_harness_guards([path], conf_path=conf))
 
 
@@ -990,6 +1009,8 @@ git = git_run_with(config=("user.name=proba", "user.email=p@p"), check=False, ti
 
 
 def build_repo():
+    if REPO.exists():
+        return
     (REPO / "scripts" / "hooks").mkdir(parents=True)
     # *.sh тоже: judge_dependencies песочницы выводит запреты из pre-commit-gate.sh.
     for source in [*(SOURCE / "scripts").glob("*.py"), *(SOURCE / "scripts").glob("*.sh")]:
@@ -1225,10 +1246,11 @@ def judge_gate_cases():
 
     Каждый файл судится ОДНИМ коммитом со всеми, а не своим: шаг гейта — два
     процесса python (~0.6 с), и 440 поштучных коммитов съедали 260 с из 360 с
-    предела живой проверки. Поштучно каждый файл держит библиотечный уровень
-    (judge_dependency_cases: touches_harness_guards на каждый путь); здесь гейт
+    предела живой проверки. Библиотечный уровень (judge_dependency_cases) судит
+    touches_harness_guards так же: все пути разом и по одному на класс; гейт
     обязан назвать КАЖДЫЙ файл своей строкой отказа. Одиночный коммит — по
     представителю на класс входа: так виден отказ, который зависит от соседей."""
+    build_repo()
     hackathon_card = wip_card("хакатон")
     cards_pair = [hackathon_card, PLAIN_PLAN]
     # Разбор песочницы, а не предмета: гейт судит копию, снятую build_repo, а
@@ -1592,7 +1614,7 @@ REGEX_LOOKS = re.compile(r"Dev-Map:\s*(?:\\s|\(\\S|\(\[)")
 def own_trailer_regexes(path):
     """Свои разборы трейлера в исходнике: вызов re.* с «Dev-Map» в образце или
     строка-образец «Dev-Map:» с регулярными знаками. Строки git --grep сюда не попадают."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    tree = ast.parse(demon_parts.text_at(path))
     found = []
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -1611,7 +1633,7 @@ def calls_name(path, name):
     return any(isinstance(node, ast.Call) and (
         (isinstance(node.func, ast.Attribute) and node.func.attr == name)
         or (isinstance(node.func, ast.Name) and node.func.id == name))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+        for node in ast.walk(ast.parse(demon_parts.text_at(path))))
 
 
 def acceptance_ids(acceptance, message, index):
@@ -1682,6 +1704,7 @@ def forbidden_source_cases():
     cases.check("БОЛЬНОЙ СЛУЧАЙ (а): вне git forbidden_masks() — маски с диска, не пусто",
                 (0, masks, True), (*masks_of(plain / "scripts"), bool(masks)))
 
+    build_repo()
     sandbox = REPO / "harness" / "config" / "hackathon-forbidden.yaml"
     sandbox.write_text("paths: [docs/только-в-дереве.md]\n", encoding="utf-8")
     try:
@@ -2014,49 +2037,50 @@ def git_root_of(folder):
     return done.stdout.strip()
 
 
+# Разделы, которые идут подряд на одном состоянии, — одна единица деления на шарды. «Библиотека» грузит
+# предмет зависимостям суда и наполняет кэш их разбора (без него «--запретные» идёт полминуты); «гейт
+# пайплайна» оставляет следующим репозиторий и пульт стенда. Число — секунды единицы на втором сервере.
+UNITS = (
+    # Первым: без кэша каждый вызов суда ниже стоит десятки секунд.
+    (1, (("кэш judge_dependencies: один разбор на корень за процесс", "кэш зависимостей суда", judge_cache_cases),)),
+    (45, (("библиотека scripts/hackathon.py", "библиотека", lib_cases),
+          ("N-1: зависимости суда хакатона (judge_dependencies)", "зависимости суда", judge_dependency_cases),
+          ("режим копии: --запретные", "режим копии: --запретные", forbidden_cli_cases))),
+    (1, (("CLI: --активен, --включить", "CLI", cli_cases),)),
+    (3, (("CLI: --включить-задачу (долг, повтор, лок)", "--включить-задачу", enable_task_cases),)),
+    (1, (("CLI: атомарная запись карты (m-2)", "атомарная запись", atomic_cases),)),
+    (1, (("CLI: --проверить-карту", "--проверить-карту", check_map_cases),)),
+    (120, (("гейт пайплайна check-pipeline.py", "гейт пайплайна", pipeline_cases),
+           ("N-2/N-4 гейт: трейлер Dev-Map, чужие коммиты, дверь выхода", "N-4 гейт", trailer_cases),
+           ("N-5: трейлер обязателен, пока режим активен", "N-5 трейлер обязателен", require_trailer_cases),
+           ("N-8 круга 6: без карты и при выключенном режиме commit-msg молчит", "N-8 режим выключен", mode_off_cases),
+           ("n-8: чужой коммит при wip хакатона — как двойник", "n-8 чужой коммит", foreign_commit_cases),
+           ("n-10: разбор трейлера в одном месте", "n-10 разбор трейлера", trailer_parse_cases))),
+    (81, (("N-1 гейт: каждый файл суда и живой случай B", "N-1 гейт", judge_gate_cases),)),
+    (1, (("(а) запреты: вне git — с диска, в git — из индекса", "источник запретов", forbidden_source_cases),)),
+    (1, (("--строка: режим и уровни хакатон в оглядке старта", "--строка", status_line_cases),)),
+    *((2, ((f"режим копии: {name}", f"режим копии: {name}", func),)) for name, func in MODE_GROUPS
+      if func is not forbidden_cli_cases))
+
+
 def main():
+    rest, units, listing = take_shard(sys.argv[1:], [unit for _, unit in UNITS], [seconds for seconds, _ in UNITS])
+    if listing:
+        shutil.rmtree(WORK, ignore_errors=True)
+        print("\n".join(name for unit in units for _, name, _ in unit))
+        return 0
     print(f"── предмет: {SOURCE}; песочница: {WORK} ──")
-    if sys.argv[1:] == ["режим-копии"]:
+    if rest == ["режим-копии"]:
         try:
             mode_cases()
         finally:
             shutil.rmtree(WORK, ignore_errors=True)
         return verdict()
     try:
-        # Первым: без кэша каждый вызов суда ниже стоит десятки секунд.
-        print("── кэш judge_dependencies: один разбор на корень за процесс ──")
-        guarded("кэш зависимостей суда", judge_cache_cases)
-        print("── библиотека scripts/hackathon.py ──")
-        guarded("библиотека", lib_cases)
-        print("── N-1: зависимости суда хакатона (judge_dependencies) ──")
-        guarded("зависимости суда", judge_dependency_cases)
-        print("── CLI: --активен, --включить ──")
-        guarded("CLI", cli_cases)
-        print("── CLI: --включить-задачу (долг, повтор, лок) ──")
-        guarded("--включить-задачу", enable_task_cases)
-        print("── CLI: атомарная запись карты (m-2) ──")
-        guarded("атомарная запись", atomic_cases)
-        print("── CLI: --проверить-карту ──")
-        guarded("--проверить-карту", check_map_cases)
-        print("── гейт пайплайна check-pipeline.py ──")
-        guarded("гейт пайплайна", pipeline_cases)
-        print("── N-1 гейт: каждый файл суда и живой случай B ──")
-        guarded("N-1 гейт", judge_gate_cases)
-        print("── N-2/N-4 гейт: трейлер Dev-Map, чужие коммиты, дверь выхода ──")
-        guarded("N-4 гейт", trailer_cases)
-        print("── N-5: трейлер обязателен, пока режим активен ──")
-        guarded("N-5 трейлер обязателен", require_trailer_cases)
-        print("── N-8 круга 6: без карты и при выключенном режиме commit-msg молчит ──")
-        guarded("N-8 режим выключен", mode_off_cases)
-        print("── n-8: чужой коммит при wip хакатона — как двойник ──")
-        guarded("n-8 чужой коммит", foreign_commit_cases)
-        print("── n-10: разбор трейлера в одном месте ──")
-        guarded("n-10 разбор трейлера", trailer_parse_cases)
-        print("── (а) запреты: вне git — с диска, в git — из индекса ──")
-        guarded("источник запретов", forbidden_source_cases)
-        print("── --строка: режим и уровни хакатон в оглядке старта ──")
-        guarded("--строка", status_line_cases)
-        mode_cases()
+        for unit in units:
+            for title, name, func in unit:
+                print(f"── {title} ──")
+                guarded(name, func)
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     return verdict()
@@ -2069,7 +2093,9 @@ def verdict():
     if cases.ok:
         print(f"\nПРОБА ЗЕЛЁНАЯ: случаев {cases.paths}")
         return 0
-    print(f"\nПРОБА КРАСНАЯ: неудач {cases.failures} из {cases.paths}")
+    print()
+    cases.recall()
+    print(f"ПРОБА КРАСНАЯ: неудач {cases.failures} из {cases.paths}")
     return 1
 
 

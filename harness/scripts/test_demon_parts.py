@@ -16,6 +16,8 @@
   9. Python-точка входа (update.py, merge-queue.py): её кортеж частей и части на диске одни и те же,
      без части она выходит с ошибкой и называет её, правка части выбирает всё то же, что правка точки
      входа; у update.py часть другой сборки — отказ словами, а не NameError.
+ 10. новый разрез виден без записи в demon_parts.py: маску даёт код самой точки входа. Файл, который
+     лишь упоминает PARTS или зовёт библиотеки, точкой входа не становится, а часть без файла видна.
 
     python3 scripts/test_demon_parts.py
 """
@@ -42,9 +44,13 @@ ROOT = HERE.parent
 SOURCE = re.compile(r'^(\s*)source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/(lib/[\w.]+\.sh)"$', re.M)
 
 # Диспетчер читает канал владельца, дверь выпуска зовёт поезд: отказ обязан сказать и причину, а не только имя файла.
-SAYS_ON_HALF = {"scripts/tg-dispatcher.sh": "раскладка не закончена", "scripts/publish.sh": "раскладка не закончена"}
+SAYS_ON_HALF = dict.fromkeys(("scripts/tg-dispatcher.sh", "scripts/publish.sh", "scripts/mutation-probe.sh"), "раскладка не закончена")
 
 GUARD = "scripts/hooks/guard_bash.py"
+# Двери этих точек входа в пробах — на Python, их образец судьи дверей не видит; у update_impact их нет.
+PY_DOORED = ("scripts/merge-queue.py", "scripts/update_impact.py", "scripts/evolution-net.py")
+# Код «сети здесь нет» обновление бедой не считает: пропавшая часть под ним потеряла бы отчёт молча.
+CALM_CODE = {"scripts/evolution-net.py": 4}
 cases = Cases()
 
 
@@ -133,7 +139,7 @@ def judge_selection(entry: str) -> None:
                 [p for p in parts if demon_parts.entries_of([p]) != [entry]])
     cases.check(f"{entry}: точка входа выбирает проверки (пусто — судить нечего)", True, len(whole) > 0)
     cases.check(f"{entry}: правка {part} выбирает всё то же", [], sorted(whole - names(part)))
-    if entry != "scripts/merge-queue.py":   # её двери в пробах — на Python, их образец судьи дверей не видит
+    if entry not in PY_DOORED:
         judge_doors(entry, part, select)
     if entry in demon_parts.PY_PARTS:
         cases.check(f"{entry}: и при --прямые правка {part} выбирает всё то же", [],
@@ -176,13 +182,14 @@ def judge_py_missing_part(entry: str) -> None:
         stand = Path(tmp)
         shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(ROOT / entry, stand / entry)
+        shutil.copy(HERE / "stack_freshness.py", stand / "scripts")   # сосед, которого разбор обновлений берёт импортом
         env = {**os.environ, "HARNESS_INSTALL_CONF": str(stand / "нет.conf"), "LOG_DIR": str(stand)}
         for part in parts:
             moved = stand / "scripts/lib" / part.name
             moved.rename(moved.with_suffix(".снят"))
             done = subprocess.run([sys.executable, str(stand / entry), "--версия"], env=env,
                                   capture_output=True, text=True, timeout=60)
-            if done.returncode == 0 or part.name not in done.stderr or "раскладка" not in done.stderr:
+            if done.returncode in (0, CALM_CODE.get(entry, 0)) or part.name not in done.stderr or "раскладка" not in done.stderr:
                 silent.append(f"{part.name}: код {done.returncode}, {done.stderr[-160:]!r}")
             moved.with_suffix(".снят").rename(moved)
     cases.check(f"{entry}: части есть (пусто — судить нечего)", True, len(parts) > 0)
@@ -239,6 +246,44 @@ def judge_text_at() -> None:
             cases.check(f"{entry}: загрузчик не узнан — ошибка", "ошибка", said)
 
 
+NEW_ENTRIES = {   # файл стенда: (текст, маска его частей или None)
+    "scripts/new-tool.py": ('PARTS = ("one", "lost")\nfor _part in PARTS:\n'
+                            '    exec((LIB / f"fresh_{_part}.py").read_text(), globals())\ndel _part\n',
+                            "scripts/lib/fresh_*.py"),
+    "scripts/texts-tool.py": ('PARTS = ("one",)\ntry:\n    TEXTS = {p: p.read_text() for p in (\n'
+                              '        LIB / f"texts_tool_{part}.py" for part in PARTS)}\nexcept OSError:\n    raise\n'
+                              'for _part, _text in TEXTS.items():\n    exec(_text, globals())\n',
+                              "scripts/lib/texts_tool_*.py"),
+    "scripts/new-door.sh": ('source "$SCRIPTS_REAL/lib/config.sh"\nsource "$SCRIPTS_REAL/lib/new_door_run.sh"\n',
+                            "scripts/lib/new_door_*.sh"),
+    "harness/demons/night-owl.sh": ('if true; then\n    source "$HARNESS_SCRIPTS/lib/owl_eyes.sh"\nfi\n',
+                                    "scripts/lib/owl_*.sh"),
+    "scripts/words.py": ('PARTS = ("one",)\nfor part in PARTS:\n    print(f"words_{part}.py")\n', None),
+    "scripts/quotes.py": ('TEXT = """\nPARTS = ("one",)\nfor part in PARTS:\n    exec(f"quotes_{part}.py")\n"""\n', None),
+    "scripts/other.py": ('PARTS = ("one",)\nfor word in PARTS:\n    exec(word)\nprint(f"other_{NAME}.py")\n', None),
+    "scripts/broken.py": ('PARTS = ("one",\nfor part in PARTS:\n    exec(part)\n', None),
+    "scripts/calls.sh": ('source "$HARNESS_SCRIPTS/lib/release_mark.sh"\n# source "$SCRIPTS_REAL/lib/calls_run.sh"\n', None),
+}
+
+
+def judge_discovery() -> None:
+    with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+        stand = Path(tmp).resolve()
+        for name, (text, _) in {**NEW_ENTRIES, "scripts/lib/fresh_one.py": ("", None)}.items():
+            (stand / name).parent.mkdir(parents=True, exist_ok=True)
+            (stand / name).write_text(f"# стенд\n{text}", encoding="utf-8")
+        shutil.copy(HERE / "lib/demon_parts.py", stand / "scripts/lib")
+        fresh = load("fresh_demon_parts", str(stand / "scripts/lib/demon_parts.py"))
+        for kind, suffix, table in (("оболочка", ".sh", fresh.PARTS), ("Python", ".py", fresh.PY_PARTS)):
+            wanted = {name: mask for name, (_, mask) in NEW_ENTRIES.items() if mask and name.endswith(suffix)}
+            cases.check(f"новый разрез виден без записи в таблице, упоминание — не разрез: {kind}", wanted, table)
+        entry = "scripts/new-tool.py"
+        listed = fresh.loaded_parts(entry, NEW_ENTRIES[entry][0]) if entry in fresh.PY_PARTS else []
+        cases.check("имя в PARTS без файла — пропавшая часть видна", ["scripts/lib/fresh_lost.py"],
+                    [name for name in listed if not (stand / name).is_file()])
+
+
+judge_discovery()
 judge_text_at()
 for entry in demon_parts.PY_PARTS:
     judge_py_parts(entry)

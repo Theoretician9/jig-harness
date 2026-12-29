@@ -29,7 +29,9 @@
   scripts/hooks/test_stop_reminder.sh: 30
   scripts/install-docker.sh: 3
   scripts/install-probe.sh: 11
-  scripts/mutation-probe.sh: 9
+  # Самотест прибора мутаций вынесен в части: прежние 9 мест разошлись по ним, новых нет.
+  scripts/lib/mutation_probe_selftest.sh: 1
+  scripts/lib/mutation_probe_selftest_device.sh: 8
   scripts/panel-unit.sh: 2
   scripts/pre-commit-gate.sh: 21
   scripts/probe-login-without-failure.sh: 5

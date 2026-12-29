@@ -211,8 +211,10 @@ if [ -n "$ust" ]; then
   check "Е: без root и sudo — передано install-user.sh с доводами" 'grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ --resume" <<<"$out"'
   check "Е: «нужен root» не печатается" '! grep -q "нужен root" <<<"$out"'
   # sudo с паролем: человек забыл sudo, и урезанная установка молча была бы не той, что он ждёт.
-  out=$(start "proba sudo")
-  check "Е: человек в группе sudo — урезанная установка сама не идёт" '! grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ" <<<"$out"'
+  for group in wheel admin sudo; do
+    out=$(start "proba $group")
+    check "Е: человек в группе $group — урезанная установка сама не идёт" '! grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ" <<<"$out"'
+  done
   check "Е: отказ называет обе двери" 'grep -q "sudo bash " <<<"$out" && grep -q "install-user.sh" <<<"$out"'
   # Право sudo бывает и без группы — строкой sudoers.
   printf '#!/bin/sh\nexit 0\n' > "$E_BIN/sudo"

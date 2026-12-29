@@ -17,8 +17,8 @@
 #   (е) журнал снимка ворот в каталоге, который называет gates-snapshot.sh, попадает под
 #       свою политику: его размер посчитан, хозяин есть;
 #   (е) шаг 1 монтирует каталог docker, только если есть контейнер без предела журнала, и
-#       обнуляет только его журнал; чужие не трогает; монтировать не дали или docker
-#       не ответил — сказано словами, а не «обнулено 0» и не «без предела нет»;
+#       подрезает только его журнал; чужие не трогает; монтировать не дали или docker
+#       не ответил — сказано словами, а не «подрезано 0» и не «без предела нет»;
 #   (ж) шаг 8в оставляет две новейшие ЦЕЛЫЕ копии перед обновлением; недоснятая, обрезанная
 #       и копия из будущего в счёт не идут; чужие имена, файлы и ссылки целы; число негодно —
 #       не снято ничего; недоснятая копия под именем копии не лежит.
@@ -66,11 +66,11 @@ creator_paths() { # → «A:<путь дампа одной командой>» 
         name_release_tag
         snapshot_db() { :; }
         STACK_DB_DUMP_CMD=x BACKUP_DBS=""
-        dump_before_migrations; echo "A:$DB_DUMP"
+        dump_before_migrations; echo "A:${DB_DUMPS[*]}"
         unset STACK_DB_DUMP_CMD; BACKUP_DBS="alfa=true" FAKE_BACKUP=$2/fake-backup.sh
         backup_script() { printf "%s\n" "$FAKE_BACKUP"; }
         printf "mkdir -p \"\$2\"; : > \"\$2/db-alfa.dump\"\n" > "$FAKE_BACKUP"
-        dump_before_migrations; echo "B:$DB_DUMP"' _ "$KOREN" "$T" 2>/dev/null
+        dump_before_migrations; echo "B:${DB_DUMPS[*]}"' _ "$KOREN" "$T" 2>/dev/null
 }
 PATHS=$(creator_paths)
 DUMP_A=$(printf '%s\n' "$PATHS" | sed -n 's/^A://p')
@@ -338,9 +338,46 @@ make_logs "aaa web 10m shop" "bbb baza 5m shop"
 case_check "БОЛЬНОЙ (е): у всех контейнеров предел — каталог docker не монтируется вовсе" \
     "aaa:цел bbb:цел монтирований 0" "$(run_logs 2 да)"
 make_logs "aaa web 10m shop" "ccc staryj - shop"
-case_check "БОЛЬНОЙ И-1 (е): обнулён только журнал контейнера без предела" \
+case_check "БОЛЬНОЙ И-1 (е): подрезан только журнал контейнера без предела" \
     "aaa:цел ccc:0 монтирований 1" "$(run_logs 2 да)"
 case_check "(е): контейнер без предела назван" "да" "$(run_logs 2 да >/dev/null; est 'grep -q "1\..*staryj" <<< "$OUT"')"
+make_logs "ccc staryj - shop"
+seq -f '{"log":"строка %07g","stream":"stdout"}' 60000 > "$T/docker-root/containers/ccc/ccc-json.log"
+run_logs 2 да > /dev/null
+TRIMMED="$T/docker-root/containers/ccc/ccc-json.log"
+case_check "БОЛЬНОЙ (е): у своего журнала остаётся хвост до 1 МБ целыми строками, последняя на месте" "да да да" \
+    "$(est '[ "$(stat -c %s "$TRIMMED")" -le 1048576 ] && [ "$(stat -c %s "$TRIMMED")" -gt 1000000 ]') $(est '[[ "$(head -1 "$TRIMMED")" == "{"*"}" ]]') $(est '[[ "$(tail -1 "$TRIMMED")" == *"строка 0060000"* ]]')"
+# Docker дописывает журнал и во время подрезки: возврат хвоста кусками рвал бы его строки.
+TORN=0
+for _ in 1 2 3 4 5 6; do
+    make_logs "ccc staryj - shop"
+    seq -f '{"log":"строка %07g","stream":"stdout"}' 60000 > "$TRIMMED"
+    python3 -c '
+import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND)
+while True:
+    os.write(fd, b"{\"log\":\"live\"}\n")' "$TRIMMED" & WRITER=$!
+    run_logs 2 да > /dev/null
+    kill "$WRITER"; wait "$WRITER" 2>/dev/null
+    TORN=$((TORN + $(grep -avcE '^\{"log":"(live"|строка [0-9]{7}","stream":"stdout")\}$' "$TRIMMED")))
+done
+case_check "БОЛЬНОЙ (е): docker пишет в журнал во время подрезки — рваных строк нет" "0" "$TORN"
+# То же без гонки: чтение застало строку недописанной, остаток лёг до обнуления и стёрт им.
+# Писатель — подставной truncate; следующая строка docker не должна склеиться с обрывком.
+cat > "$T/bin-logs/truncate" <<'SH'
+#!/usr/bin/env bash
+printf '":"live"}\n' >> "${!#}"
+exec /usr/bin/truncate "$@"
+SH
+chmod +x "$T/bin-logs/truncate"
+make_logs "ccc staryj - shop"
+{ seq -f '{"log":"строка %07g","stream":"stdout"}' 60000; printf '{"log'; } > "$TRIMMED"
+run_logs 2 да > /dev/null
+echo '{"log":"live"}' >> "$TRIMMED"
+rm "$T/bin-logs/truncate"
+case_check "БОЛЬНОЙ (е): строка застигнута недописанной — обрывка в журнале нет, целые на месте" \
+    '0 {"log":"строка 0060000","stream":"stdout"} {"log":"live"}' \
+    "$(grep -avcE '^\{"log":"(live"|строка [0-9]{7}","stream":"stdout")\}$' "$TRIMMED") $(tail -2 "$TRIMMED" | paste -sd' ')"
 make_logs "ccc staryj - shop" "ddd sosed - chuzhoj"
 case_check "БОЛЬНОЙ И-1 (е): журнал чужого контейнера без предела цел" \
     "ccc:0 ddd:цел монтирований 1" "$(run_logs 2 да)"
@@ -363,8 +400,8 @@ make_logs "ccc staryj - shop"
 case_check "(е): LOG_TRUNCATE_MB=0 — подрезка выключена, монтирования нет" "ccc:цел монтирований 0" "$(run_logs 0 да)"
 make_logs "ccc staryj - shop"
 run_logs 2 нет > /dev/null
-case_check "БОЛЬНОЙ (е): монтировать не дали — «НЕ обнулены» с причиной, а не «обнулено 0»" "да нет" \
-    "$(est 'grep -q "1\..*НЕ обнулены.*authorization denied" <<< "$OUT"') $(est 'grep -q "1\..*обнулено 0" <<< "$OUT"')"
+case_check "БОЛЬНОЙ (е): монтировать не дали — «НЕ подрезаны» с причиной, а не «подрезано 0»" "да нет" \
+    "$(est 'grep -q "1\..*НЕ подрезаны.*authorization denied" <<< "$OUT"') $(est 'grep -q "1\..*подрезано 0" <<< "$OUT"')"
 
 # ── (ж) копии перед обновлением ────────────────────────────────────────────
 # Имя даёт сам создатель; mtime копии — от исходного каталога (copytree), поэтому свежая

@@ -172,6 +172,7 @@ def serve_orphans(ctx: Context, duty) -> int:
         settle_rebase_alarms(ctx, rejected)
         watch_abandoned(ctx, rejected)
     watch_index_lock(ctx)
+    watch_map_dispute(ctx)
     submit_ready(ctx)
     watch_queue_alarms(ctx)
     if release_waits(ctx):

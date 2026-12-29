@@ -1,7 +1,7 @@
 # Данные уборки /tmp (scripts/tmp-sweep.py). Код ничего из этого не держит в себе.
 # Префиксы отходов — ровно как в mkdtemp проб, С дефисом, и только такие, чей создатель
 # есть в коде харнеса: обычное слово («след-», «класс-») съело бы чужую копию данных.
-# Реестр сверяет проба T-R. Всё вне реестра — «неизвестное»: не удаляется и не переносится.
+# Реестр сверяет проба T-R (scripts/test_tmp_registry.py). Всё вне реестра — «неизвестное»: не удаляется и не переносится.
 "сроки_ч":
   "отходы_ночь": 6
   "отходы_давление": 2
@@ -154,7 +154,6 @@
   - "test-git-store-"         # scripts/test_git_store.py:26
   - "test-task-history-"      # scripts/test_task_history.py
   - "backup-age-"             # scripts/test_backup_age.py
-  - "typical-sandbox-stand-"  # scripts/test_remote_run_typical.py:216
   - "train-takes-master-gates-"  # scripts/test_train_takes_master_gates.py:305
   - "train-takes-typical-"  # scripts/test_train_takes_typical_copy.py:278
   - "train-bridge-shadow-"  # scripts/test_train_bridge_shadow.py:305
@@ -223,6 +222,15 @@
   - "map-commit-"                     # scripts/lib/cards.py: индекс коммита карты
   - "release-signers-"                # scripts/lib/release_signature.py: открытый ключ
   - "harness-usage-"                  # scripts/lib/account_usage.py: PREFIX
+  - "live-keys-"                      # scripts/lib/live_settings.py: суд секретов над блоком ключей
+  - "quarantine-commit-"              # scripts/lib/updater_layout_commit.py: индекс коммита карантина
+  - "package-patch-"                  # scripts/package-patch.py и его проба package-patch-probe-
+  # Пробы: каталог убирает сама проба, оборванный прогон оставляет отход.
+  - "dc-layout-parts-"                # scripts/test_layout_parts.py
+  - "guard-entry-"                    # scripts/hooks/test_guard_entry.py
+  - "guard-hook-merge-"               # scripts/test_layout_guard_hook_merge.py
+  - "проба-окружения-"                # scripts/hooks/test_guard_bash.py
+  - "проба-фона-"                     # scripts/hooks/test_guard_bash.py
 # Стенды по префиксу харнеса: семья имён, а не один создатель (заказ владельца 07.11:
 # «если тмп само не убирается, значит надо улучшить механизм»). Срок — ключ
 # TMP_SWEEP_STALE_H в harness.conf (умолчание 24 ч), живость — те же держатели, что у
@@ -268,6 +276,9 @@
   - "git-"                    # scripts/test_update_layout_commit.py:493, dir=STAND
   - "."                       # scripts/lib/git_store.py: временный файл рядом с целью, dir=
   - "release-"                # scripts/root-act.py: act, dir=/usr/local/lib/harness; убирает сам, после kill -9 остаётся
+  - "docker-"                 # scripts/test_stack_template.py, dir= стенда
+  - "ворота-умерли-"          # scripts/test_update.py, dir= стенда
+  - "пакет-"                  # scripts/test_prerequisites_one_list.py, dir= стенда
   - "уборка-стенд-дом-"       # scripts/test_tmp_sweep.py: HOME_PREFIX, в /var/tmp, убирает проба
   # Слово или точка в конце: префикс реестра отходов — имя пробы с дефисом, слово съело бы чужое.
   - "след-"
@@ -485,6 +496,9 @@
   - "pre-commit-runner-"     # scripts/pre-commit-runner.py:111
   - "promise-carriers-"      # scripts/check-promise-carriers.py:240
   - "publish-typical-run-"   # scripts/publish.sh:112
+  - "publish-typical-toy-"   # scripts/lib/publish_typical.sh
+  - "mq-judge-"              # scripts/lib/merge_queue_gates.py: живёт весь суд master на runner
+  - "harness-outgoing-"      # scripts/lib/outgoing_secrets.py: живёт одну проверку уходящих слов
   - "harness-commit-err."    # scripts/git-commit-locked.sh:200
   - "door-checks-parallel."  # scripts/test_door_checks_parallel.sh:35
   - "door-conc-proba."  # scripts/test_door_checks_concurrent.sh:36
@@ -497,12 +511,11 @@
   - "door-stall-proba."  # scripts/test_door_checks_stall.sh:37
   - "qt-"                    # scripts/test_queue_throughput.py:147
   # Создатели 20–26.12: механизмы убирают за собой сами; `.chistka-` ложится рядом с журналом, не
-  # в /tmp; «копии-» — обычное слово, срок отходов съел бы чужое.
+  # в /tmp.
   - ".chistka-"              # scripts/check-secret-in-logs.py, замена сжатого журнала
   - "dchk-retry."            # scripts/lib/door_checks.sh, плагин повтора набора
   - "train-reds-"            # scripts/release-train.py, перепрогон красных поезда и master-red
   - "o-after-s-alerts-"      # scripts/test_update_after_s_tail.py
-  - "копии-"                 # scripts/test_events_gates.py, внутри своего стенда
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
 "похоже_на_данные":
   - ".sql"
@@ -518,6 +531,11 @@
 # сборки docker уборка не трогает (решение владельца), поэтому у них свои строки.
 "опись":
   - {"путь": "/tmp", "класс": "/tmp", "чьё": "пробы и сессии", "решение": "убираю", "выключатель": "TMP_SWEEP_ENABLED"}
+  # Каталоги прогонов ворот и проб: убитый прогон оставляет сотни мегабайт, и в строке «/tmp» их не видно.
+  - {"путь": "/tmp/harness-run-*", "класс": "прогоны проб и ворот", "чьё": "харнес", "решение": "убираю", "выключатель": "TMP_SWEEP_ENABLED"}
+  - {"путь": "/home/$AGENT_USER/.claude/projects", "класс": "сессии claude", "чьё": "Claude Code", "решение": "ждёт слова"}
+  # Место под образ занято сразу целиком (harness/runner/runner-setup.sh).
+  - {"путь": "/var/lib/runner.img", "класс": "образ runner", "чьё": "сервер проверок", "решение": "ждёт слова"}
   # Стенды харнеса (retention.yaml, вид «стенд») идут отдельной строкой и отсюда вычитаются.
   - {"путь": "/var/tmp", "класс": "/var/tmp, не объявлено", "чьё": "помощники и люди", "решение": "ждёт слова"}
   - {"путь": "/var/cache/apt/archives", "класс": "кеш apt", "чьё": "система", "решение": "убираю"}

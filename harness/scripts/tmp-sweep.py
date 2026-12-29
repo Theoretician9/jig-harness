@@ -30,6 +30,11 @@ MAX_DEPTH = 400
 # Срок стендов по префиксу харнеса (стенды_харнеса), часов: ключ harness.conf.
 STAND_KEY = "TMP_SWEEP_STALE_H"
 STAND_DEFAULT_H = 24
+# Каталог прогона ворот и метка его хозяина: «pid время-запуска пространство-pid» (lib/stand_sweep.sh).
+RUN_PREFIX = "harness-run-"
+RUN_OWNER = ".gates-owner"
+# Правка во время хода законно новее его начала; дальше этого — часы перевели назад.
+FUTURE_SLACK_S = 3600
 
 
 def say(text: str) -> None:
@@ -58,6 +63,7 @@ class Facts:
     inodes: set = field(default_factory=set)
     live_socket: bool = False
     socket_node: bool = False
+    from_future: bool = False
     foreign_uid: bool = False
     other_dev: bool = False
     mount_inside: bool = False
@@ -206,7 +212,7 @@ def read_holders():
 # --- факты и суд ---------------------------------------------------------------
 
 def entry_facts(dir_fd, name, *, root_dev, expected_uid, holders, lstat, entry_path,
-                mounts, data_suffixes, skip_top_ctime=False) -> Facts:
+                mounts, data_suffixes, now, skip_top_ctime=False) -> Facts:
     """Обход записи fd-ами: симлинк не разворачивается, чужая ФС не пересекается."""
     facts = Facts()
 
@@ -217,8 +223,13 @@ def entry_facts(dir_fd, name, *, root_dev, expected_uid, holders, lstat, entry_p
         except FileNotFoundError:
             facts.vanished |= top
             return
-        # ctime верхнего узла после rename сдвигается самим rename — он не «свежесть».
-        newest = st.st_mtime if (top and skip_top_ctime) else max(st.st_mtime, st.st_ctime)
+        # Возраст — по ctime: правка двигает его вместе с mtime, а выставить его нельзя; mtime из
+        # архива бывает и в будущем. У верхнего узла после rename ctime сдвинул сам rename: там судит
+        # mtime, а выставленный (позже ctime) не говорит ничего.
+        newest = st.st_ctime
+        if top and skip_top_ctime:
+            newest = st.st_mtime if st.st_mtime <= st.st_ctime else 0.0
+        facts.from_future |= newest - now > FUTURE_SLACK_S
         facts.newest = max(facts.newest, newest)
         facts.inodes.add((st.st_dev, st.st_ino))
         facts.foreign_uid |= st.st_uid != expected_uid
@@ -262,6 +273,7 @@ def entry_facts(dir_fd, name, *, root_dev, expected_uid, holders, lstat, entry_p
 
 # Порядок суда: первая сработавшая строка — причина отказа.
 REFUSALS = (
+    ("from_future", "время из будущего"),
     ("foreign_uid", "чужой хозяин"),
     ("other_dev", "другая ФС"),
     ("mount_inside", "монтирование внутри"),
@@ -309,7 +321,7 @@ def matched_prefix(name, prefixes) -> str:
 
 def decide(facts, cfg, mode, now, klass="отходы") -> Decision:
     limit_h = cfg["сроки_ч"][f"{klass}_{mode}"]
-    if (now - facts.newest) / 3600 < limit_h:
+    if not facts.from_future and (now - facts.newest) / 3600 < limit_h:
         return Decision(klass, f"моложе {limit_h} ч", "оставить")
     reason = first_refusal(facts)
     if reason:
@@ -426,7 +438,7 @@ class Sweep:
     def facts(self, dir_fd, node, path, skip_top_ctime=False) -> Facts:
         return entry_facts(dir_fd, node, root_dev=self.root_dev, expected_uid=self.uid,
                            holders=self.holders, lstat=self.lstat, entry_path=path,
-                           mounts=self.mounts, data_suffixes=self.data_suffixes,
+                           mounts=self.mounts, data_suffixes=self.data_suffixes, now=self.now,
                            skip_top_ctime=skip_top_ctime)
 
     def row(self, path, facts, decision, action, **extra):
@@ -479,7 +491,9 @@ class Sweep:
     def _expire(self, day_fd, path, item, old_path, report):
         facts = self.facts(day_fd, item, path)
         facts.held |= self.path_held(old_path)
-        if facts.vanished or (self.now - facts.newest) / 3600 < self.cfg["сроки_ч"]["карантин"]:
+        if facts.vanished:
+            return
+        if not facts.from_future and (self.now - facts.newest) / 3600 < self.cfg["сроки_ч"]["карантин"]:
             return
         decision = Decision("карантин", "срок карантина", "удалить")
         reason = first_refusal(facts)
@@ -661,6 +675,64 @@ def summary(report: Report) -> None:
     say(f"tmp: убрано по префиксам: {removed or 'ничего'}")
 
 
+# --- прогоны ворот, убитых KILL -----------------------------------------------------
+
+def owner_is_dead(run: Path) -> bool:
+    """Доказано ли, что ворот этого каталога больше нет. Метки нет, она чужая или не читается — не доказано."""
+    try:
+        pid, started, namespace = (run / RUN_OWNER).read_text(encoding="utf-8").split()
+        if namespace != os.readlink("/proc/self/ns/pid") or run.lstat().st_uid != os.getuid():
+            return False
+        if not os.path.exists(f"/proc/{int(pid)}"):
+            return True
+        # Номер мог достаться другому процессу: у того другое время запуска (поле 22, счёт после имени).
+        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[19] != started
+    except (OSError, ValueError):
+        return False
+
+
+def dead_runs(root: str) -> list[str]:
+    return sorted(entry.name for entry in os.scandir(root)
+                  if entry.name.startswith(RUN_PREFIX) and entry.is_dir(follow_symlinks=False)
+                  and owner_is_dead(Path(entry.path)))
+
+
+def sweep_dead_runs(root: str, *, get_holders, journal: str, now: float) -> None:
+    """Каталоги прогонов ворот, чей хозяин доказанно мёртв и которые никто не держит."""
+    names = dead_runs(root)
+    if not names:
+        return
+    if not sweep_enabled():
+        say(f"ворота: каталогов убитых прогонов {len(names)}, не убраны: TMP_SWEEP_ENABLED не 1")
+        return
+    holders = get_holders()
+    if isinstance(holders, NoRight):
+        say(f"ворота: каталогов убитых прогонов {len(names)}, не убраны: нет права видеть чужие процессы")
+        return
+    # Чужой хозяин узла не отказ: внутри своего каталога это файлы проб из-под sudo и контейнеров.
+    refusals = {attr for attr, _ in REFUSALS} - {"foreign_uid", "from_future"}
+    decision = Decision("прогон ворот", "ворота убиты", "удалить")
+    root_fd = os.open(root, DIR_FLAGS)
+    try:
+        root_dev = os.fstat(root_fd).st_dev
+        for name in names:
+            path = f"{root}/{name}"
+            facts = entry_facts(root_fd, name, root_dev=root_dev, expected_uid=os.getuid(), holders=holders,
+                                lstat=os.lstat, entry_path=path, mounts=read_mounts(("/proc/self/mountinfo",)),
+                                data_suffixes=(), now=now)
+            reason = first_refusal(facts, refusals)
+            action = f"отказ: {reason}" if reason else "удалено"
+            if not journal_write(journal, journal_row(path, facts, decision, now, action)):
+                continue
+            left = 0 if reason else remove_tree(root_fd, name, root_dev, os.getuid(), os.lstat)
+            if left > 0:
+                journal_write(journal, journal_row(path, facts, decision, now, f"осталось узлов {left}"))
+            outcome = f"не убран: {reason}" if reason else f"убран, {facts.size_unique_mb:.1f} МБ, осталось узлов {left}"
+            say(f"ворота: каталог убитого прогона {name} {outcome}")
+    finally:
+        os.close(root_fd)
+
+
 def restore(hash12, journal):
     wanted = f"в карантин {hash12}"
     hit = None
@@ -815,7 +887,7 @@ def take_lock(logs):
 
 
 KNOWN = {"--держатели", "--selftest", "--selftest-full", "--ночь", "--давление", "--dry-run",
-         "--вернуть", "--сверить-журнал"}
+         "--вернуть", "--сверить-журнал", "--мёртвые-прогоны"}
 
 
 def main(argv) -> int:
@@ -845,7 +917,7 @@ def main(argv) -> int:
     if "--вернуть" in flags and argv.index("--вернуть") + 1 >= len(argv):
         say("tmp: --вернуть без хеша")
         return 2
-    if "--ночь" not in flags and "--давление" not in flags and "--вернуть" not in flags:
+    if not {"--ночь", "--давление", "--вернуть", "--мёртвые-прогоны"} & set(flags):
         say("tmp: нужен режим --ночь или --давление")
         return 2
     lock_fd = take_lock(logs)
@@ -854,6 +926,14 @@ def main(argv) -> int:
         return 0
     if "--вернуть" in flags:
         say(restore(argv[argv.index("--вернуть") + 1], journal) or "возвращено")
+        return 0
+    if "--мёртвые-прогоны" in flags:
+        root = os.path.normpath(os.environ.get("TMPDIR") or ROOT)
+        reason = check_root(root, stand=root != ROOT)
+        if reason:
+            say(f"ворота: каталоги убитых прогонов не судятся — {reason}")
+            return 2
+        sweep_dead_runs(root, get_holders=read_holders, journal=journal, now=time.time())
         return 0
     reason = check_root(ROOT, stand=False)
     if reason:

@@ -46,6 +46,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import demon_parts  # noqa: E402
 import layout_history  # noqa: E402
 import layout_journal  # noqa: E402
 import layout_manifest  # noqa: E402
@@ -76,6 +77,9 @@ UPDATER_PARTS = (UPDATER, "scripts/lib/updater_")
 # сторож — целиком: одна удержанная правка копии заперла бы Bash.
 GUARD = "scripts/hooks/guard_bash.py"
 GUARD_PARTS = (GUARD, "scripts/lib/guard_")
+# Точки входа, разрезанные на части. Карта — из пакета, откуда зовётся дверь: в проекте до укладки лежит
+# прежняя, и о новом разрезе она не знает.
+SPLIT_ENTRIES = frozenset({**demon_parts.PARTS, **demon_parts.PY_PARTS})
 # Договор с точкой входа обновлятора: запас прежнего scripts/lib лежит рядом с ним (та же глубина
 # пути) под хэшем той точки входа, для которой он годится; она и берёт модули оттуда.
 SHELTER_PREFIX = ".updater-"
@@ -1070,8 +1074,9 @@ def drop_shelters(project: str) -> None:
 def laying_order(entries: list) -> list:
     """Порядок плана, но обновлятор последним, и точка входа — за своими частями: её замена
     одной записью переводит проект с запаса прежней сборки на новую, уже лежащую целиком.
-    Точка входа сторожа — тоже за своими частями: цельный прежний сторож судит, пока она не заменена."""
-    return sorted(entries, key=lambda entry: (entry.rel.startswith(UPDATER_PARTS), entry.rel in (UPDATER, GUARD)))
+    Всякая разрезанная точка входа — тоже за частями: канал, очередь и сторож работают, пока выпуск ложится,
+    и при обрыве остаются прежними цельными."""
+    return sorted(entries, key=lambda entry: (entry.rel.startswith(UPDATER_PARTS), entry.rel in SPLIT_ENTRIES))
 
 
 def pass_two(ready: Prepared, project: str, kill_after: int) -> int:

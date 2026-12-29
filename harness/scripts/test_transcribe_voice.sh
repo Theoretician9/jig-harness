@@ -36,7 +36,7 @@ check() {
 has() { grep -q -- "$1" "$2" 2>/dev/null && echo да || echo нет; }
 
 # Подставной faster_whisper. Нужная расшифровке память — файл need-kb (КБ);
-# модель в кэше — файл cache-<имя>. Без модели в кэше WhisperModel качает её
+# модель в кэше — файл cache-<имя>, оборванная закачка — ещё и part-<имя>. Без модели в кэше WhisperModel качает её
 # сам и под пределом падает так, как упало у копии.
 mkdir -p "$T/venv/bin" "$T/fake/faster_whisper"
 printf '#!/bin/sh\nPYTHONPATH="%s/fake" exec /usr/bin/python3 "$@"\n' "$T" > "$T/venv/bin/python"
@@ -52,10 +52,21 @@ def _log(line):
         fh.write(line + "\n")
 def _cache(name):
     return os.path.join(_st, "cache-" + name)
+def _snapshot(name):
+    # Как у huggingface_hub: без сети отдаётся и каталог, где model.bin не докачан.
+    folder = os.path.join(_st, "snapshot-" + name)
+    os.makedirs(folder, exist_ok=True)
+    weights = os.path.join(folder, "model.bin")
+    if not os.path.exists(os.path.join(_st, "part-" + name)):
+        open(weights, "w").close()
+    elif os.path.exists(weights):
+        os.remove(weights)
+    return folder
 def download_model(name, local_files_only=False):
+    partial = os.path.join(_st, "part-" + name)
     _log(f"model {name} {'есть' if os.path.exists(_cache(name)) else 'нет'} local_only={local_files_only}")
-    if os.path.exists(_cache(name)):
-        return _cache(name)
+    if os.path.exists(_cache(name)) and (local_files_only or not os.path.exists(partial)):
+        return _snapshot(name)
     if local_files_only:
         raise RuntimeError("LocalEntryNotFoundError: модели нет в кэше (проба)")
     if _limited:
@@ -67,7 +78,9 @@ def download_model(name, local_files_only=False):
         time.sleep(0.1)
     _log(f"download {name}")
     open(_cache(name), "w").close()
-    return _cache(name)
+    if os.path.exists(partial):
+        os.remove(partial)
+    return _snapshot(name)
 def decode_audio(path):
     return range(3 * 16000)
 class WhisperModel:
@@ -130,6 +143,16 @@ check "фоновое скачивание меньшей модели дохо�
 check "--fetch-model с моделью в кэше — код 0" "0" "$(run нет --fetch-model)"
 check "--fetch-model с моделью в кэше — без скачивания" "нет" "$(has '^download' "$T/calls")"
 
+echo "— закачка оборвана: снимок в кэше без model.bin"
+: > "$T/part-small"
+check "БОЛЬНОЙ: основная недокачана — самотест провален и называет её" "1 да" \
+    "$(run нет --selftest) $(has 'ПЛОХО модели small нет в кэше' "$T/out")"
+check "БОЛЬНОЙ: основная недокачана — --fetch-model докачивает" "0 да" \
+    "$(run нет --fetch-model) $(has '^download small' "$T/calls")"
+: > "$T/part-base"
+run нет --fetch-model > /dev/null
+for _ in $(seq 100); do [ -e "$T/part-base" ] || break; sleep 0.1; done
+check "БОЛЬНОЙ: меньшая недокачана — фон докачивает" "да" "$(has '^download base' "$T/calls")"
 
 echo "— самотест под пределом памяти"
 check "БОЛЬНОЙ: предел 2 500 000 КБ ниже нужного расшифровке — самотест провален" "1" "$(run 2500000 --selftest)"

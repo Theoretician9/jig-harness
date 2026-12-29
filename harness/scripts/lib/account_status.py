@@ -135,7 +135,7 @@ def read_stream_calls(folder):
 # ── сводка ──────────────────────────────────────────────────────────────────
 
 def window_cell(measures, key, now):
-    """Окно из самого свежего замера, где оно есть; сброс в прошлом — процента нет."""
+    """Окно из замера с самыми свежими данными, где оно есть; сброс в прошлом — процента нет."""
     best = max((m for m in measures if key in m["windows"]), key=lambda m: m["ts"] or 0, default=None)
     if best is None:
         return {"used_pct": None, "resets_at": None, "measured_at": None, "age_min": None, "source": None}
@@ -160,30 +160,28 @@ def without_five_hour(measures):
 
 
 def session_snapshots(panel_dir):
-    """{session_id: {"ts", "rate_limits"}} из файла строки состояния; файла нет или он битый — пусто."""
+    """{session_id: {"ts", "measured_ts", "rate_limits"}} из файла строки состояния; файла нет или он битый — пусто."""
     data = read_json(os.path.join(panel_dir, LIMITS_NAME))
     found = data.get("sessions") if isinstance(data, dict) else None
     return found if isinstance(found, dict) else {}
 
 
-def snapshot_measure(account, sessions, snapshots):
-    """Замер аккаунта по записям его живых сессий; записей нет — None.
+def snapshot_measures(account, sessions, snapshots):
+    """Замеры аккаунта по записям его живых сессий, по одному на сессию.
 
     Запись старше процесса сделана до продолжения сессии, возможно, на другом аккаунте.
-    Молчащая сессия повторяет старый процент со свежим временем, поэтому из двух сессий
-    одного аккаунта верна не последняя, а окно с поздним сбросом, в том же окне — больший
-    процент: расход внутри окна только растёт."""
-    windows, stamps = {}, []
+    Время замера — measured_ts, а не ts: молчащая сессия раз в минуту переписывает старый процент."""
+    found = []
     for session in sessions:
         snapshot = snapshots.get(session.get("session_id"))
         if session["account"] != account or not snapshot or snapshot["ts"] < (session.get("started") or 0):
             continue
-        for key, cell in snapshot["rate_limits"].items():
-            if key in WINDOWS and isinstance(cell, dict) and isinstance(cell.get("used_percentage"), (int, float)):
-                value = (cell["used_percentage"], cell.get("resets_at"))
-                windows[key] = max(windows.get(key, value), value, key=lambda v: (v[1] or 0, v[0]))
-                stamps.append(snapshot["ts"])
-    return {"ts": max(stamps), "windows": windows, "source": SHIFT_LINE} if windows else None
+        windows = {key: (cell["used_percentage"], cell.get("resets_at"))
+                   for key, cell in snapshot["rate_limits"].items()
+                   if key in WINDOWS and isinstance(cell, dict) and isinstance(cell.get("used_percentage"), (int, float))}
+        if windows:
+            found.append({"ts": snapshot.get("measured_ts"), "windows": windows, "source": SHIFT_LINE})
+    return found
 
 
 def limit_reset(record, call, cells, now):
@@ -246,9 +244,8 @@ def build(profiles, state, snapshots, calls, sessions, payments, now, usage=None
                 call = None
             if record and outdated(parse_iso(record.get("когда")), record.get("окно") or "", measured):
                 record = None
-        from_snapshot = snapshot_measure(name, sessions, snapshots)
-        if from_snapshot and not refused:
-            measures.append(from_snapshot)
+        if not refused:
+            measures += snapshot_measures(name, sessions, snapshots)
         keys = WINDOWS[1:] if without_five_hour(measures) else WINDOWS
         cells = {key: window_cell(measures, key, now) for key in keys}
         on_it = [{"role": s["role"]} for s in sessions if s["account"] == name]

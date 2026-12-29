@@ -149,8 +149,13 @@ fi
 echo "=== $project_name: состояние на старте сессии ==="
 
 # Вести демонов и поезда владельцу, ушедшие без сессии: преемник видит их с ухода
-# прежней смены. Читатель сам молчит под claude -p и не трогает метку.
-[ -n "$project_dir" ] && python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system_sends.py" 2>/dev/null
+# прежней смены. Читатель сам молчит под claude -p и не трогает метку. Метка — у
+# каждой сессии своя, по session_id входа; зов руками (помощник осматривается) меток не трогает.
+if [ -n "$project_dir" ]; then
+  sends_mode=()
+  [ -n "$hook_source" ] || sends_mode=(--без-отметки)
+  python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/system_sends.py" "${sends_mode[@]}" 2>/dev/null <<< "$hook_input"
+fi
 
 # --- ПЕРВАЯ ЗАДАЧА НОВОЙ УСТАНОВКИ: личность копии пуста ---
 # Пакет кладёт instance.yaml пустым: личность «строитель харнеса» на чужом

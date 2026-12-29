@@ -35,6 +35,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 from stand import git_with  # noqa: E402
 
@@ -477,7 +478,7 @@ def g11() -> None:
     """G-11: новые идентификаторы — английские."""
     names = ("def строки_правок_задачи", "вне_правок", "коммиты = _git_lines", "дифф = _git_lines",
              "ход = re.match", "среда = dict(os.environ)", "дверь = str(")
-    text = "".join((SRC / f).read_text(encoding="utf-8") for f in ("acceptance.py", "mutation-probe.sh")
+    text = "".join(demon_parts.text_at(SRC / f) for f in ("acceptance.py", "mutation-probe.sh")
                    if (SRC / f).is_file())
     check("G-11 больной: новых русских идентификаторов (def/local) нет", [], [n for n in names if n in text])
 

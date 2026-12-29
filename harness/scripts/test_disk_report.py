@@ -928,6 +928,34 @@ def case_a19(stand: Path) -> None:
                     verdict(run) == "весть" and "DOCKER_CACHE_SWEEP_ENABLED" not in run.rest, run)
 
 
+def case_a20(stand: Path) -> None:
+    """Каталоги прогонов ворот, сессии claude и образ runner — своими строками, а не в «/tmp» и «прочем»."""
+    if not need_module("A20"):
+        return
+    module = load_report()
+    classes = {klass: (place, decision) for place, klass, _, decision in module.load_classes({"AGENT_USER": "agent"})}
+    PROBE.check("A20", "сессии claude и образ runner названы и ждут слова",
+                classes.get("сессии claude") == ("/home/user/.claude/projects", "ждёт слова")
+                and classes.get("образ runner") == ("/var/lib/runner.img", "ждёт слова"), classes)
+    root = stand / "tmp"
+    for name in ("harness-run-aaa", "harness-run-bbb", "proba-ccc"):
+        (root / name).mkdir(parents=True)
+    entry = {"путь": f"{root}/harness-run-*", "класс": "прогоны", "чьё": "пробы", "решение": "убираю",
+             "выключатель": "TMP_SWEEP_ENABLED"}
+    places = module.survey_places(entry, {"TMP_SWEEP_ENABLED": "1"})
+    PROBE.check("A20", "маска раскрыта в два каталога прогонов, решение — «убираю»",
+                [(Path(p[0]).name, p[3]) for p in places] == [("harness-run-aaa", "убираю"), ("harness-run-bbb", "убираю")], places)
+    off = module.survey_places(entry, {})
+    PROBE.check("A20", "уборка выключена — «ждёт слова»", {p[3] for p in off} == {"ждёт слова"}, off)
+    sizes = {str(root): 10 * 1024, places[0][0]: 4 * 1024, places[1][0]: 3 * 1024}
+    rows = module.inventory(sizes, [(str(root), "/tmp", "пробы", "убираю"), *places], 10 * 1024)
+    PROBE.check("A20", "прогоны — одной строкой 7 МБ, /tmp без них 3 МБ",
+                {(r.klass, r.mb) for r in rows} == {("прогоны", 7), ("/tmp", 3)}, rows)
+    survey = module.yaml.safe_load((HERE.parent / "harness/config/tmp-sweep.yaml").read_text(encoding="utf-8"))["опись"]
+    PROBE.check("A20", "в описи есть строка каталогов прогонов ворот",
+                any(e["путь"] == "/tmp/harness-run-*" for e in survey), survey)
+
+
 CASES = (
     ("A18", "три едока и судьба каждого", case_a18),
     ("A1", "таблица §7.7 — одна весть на пересечение", case_a1),
@@ -948,6 +976,7 @@ CASES = (
     ("A16", "опись без обхода / под пределом", case_a16),
     ("A17", "«убирается само» — только убираемое", case_a17),
     ("A19", "кэш сборки: сколько вернёт выключенный ключ", case_a19),
+    ("A20", "прогоны ворот, сессии claude, образ runner", case_a20),
 )
 
 

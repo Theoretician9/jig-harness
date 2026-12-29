@@ -941,7 +941,7 @@ def case_journal_registered(_tmp: Path) -> None:
           (bool(ALL_EVENTS), sorted({e.get("src") for e in ALL_EVENTS} - set(entry.get("writers") or []))))
     check("(ж) события случаев — из словаря журнала runner", [],
           [k for k in kinds if k not in ("runner.fallback", "runner.start", "runner.end", "runner.shadow",
-                                         "runner.flake", "runner.diverge", "runner.mutations")])
+                                         "runner.flake", "runner.diverge", "runner.mutations", "runner.place")])
 
 
 # Проверки живого этой машины: читают живое этой машины или не работают в коробке runner —

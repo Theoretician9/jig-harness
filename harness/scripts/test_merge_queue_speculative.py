@@ -112,7 +112,7 @@ def case_off_as_now(tmp: Path) -> None:
     # Поломка: ключ «0» читается как «1» (или новая ветка кода без ключа) — возврата нет.
     print("ф43-0) ключ 0: красна 3-я из 4 — как сейчас, 4-я возвращается в очередь")
     s = stand(tmp, "off", "0")
-    trees = branches(s, "off", ["br1.txt", "br2.txt", "RED_c", "br4.txt"])
+    trees = branches(s, "off", ["br1.txt", "br2.txt", "scripts/probe_other.py", "br4.txt"])
     res = mq.submit_batch(s, "ф43-0", [b for b, _ in trees])
     mq.check("ф43-0: коды 0, 0, 3, 0", [0, 0, 3, 0], codes(res, trees))
     mq.check("ф43-0: 4-я вернулась в очередь (одна строка mq.возврат)", 1,
@@ -126,7 +126,7 @@ def case_bisect_journal(tmp: Path) -> None:
     # Поломка: бисекция молчит до выхода слиятеля (17.12) — строк mq.префикс 0, виновную не видно.
     print("ф43-0б) ключ 0: красна 3-я из 4 — строка журнала на каждый прогон префикса")
     s = stand(tmp, "bisect", "0")
-    trees = branches(s, "bisect", ["br1.txt", "br2.txt", "RED_c", "br4.txt"])
+    trees = branches(s, "bisect", ["br1.txt", "br2.txt", "scripts/probe_other.py", "br4.txt"])
     mq.submit_batch(s, "ф43-0б", [b for b, _ in trees])
     rows = [r.get("data") or {} for r in s.rows() if r.get("event") == "mq.префикс"]
     mq.check("ф43-0б: строк mq.префикс столько же, сколько прогонов ворот", started(s), len(rows))

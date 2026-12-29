@@ -225,7 +225,7 @@ def stand(tmp):
     (dirs["account"] / "profiles.json").write_text(json.dumps({"профили": profiles}))
     (dirs["account"] / "state.json").write_text(json.dumps({"идёт": "p1", "запуск": "p1"}))
     (dirs["panel"] / "лимиты-подписки.json").write_text(json.dumps(
-        {"sessions": {"s-1": {"ts": time.time(), "rate_limits": {
+        {"sessions": {"s-1": {"ts": time.time(), "measured_ts": time.time(), "rate_limits": {
             "seven_day": {"used_percentage": 1, "resets_at": int(time.time()) + 86400}}}}}))
     (dirs["screens"] / "good").write_text(fresh_screen())
     (dirs["screens"] / "bad").write_text(screen("no-limits"))
@@ -680,9 +680,9 @@ def window_cases(status):
     case("новый замер с 5 часами отменяет старое «окна нет»", got.get("five_hour", {}).get("used_pct") == 5, got)
     got = row({"ts": now - 7200, "windows": {**week, **five}}, {"ts": now - 60, "windows": week})
     case("новое «окна нет» отменяет старый процент", "five_hour" not in got, got)
-    line = {"ts": now, "rate_limits": {"seven_day": {"used_percentage": 11, "resets_at": now + 86400}}}
+    line = {"ts": now, "measured_ts": now, "rate_limits": {"seven_day": {"used_percentage": 11, "resets_at": now + 86400}}}
     got = row({"ts": now - 60, "windows": week}, snapshot=line)
-    line5 = {"ts": now, "rate_limits": {"five_hour": {"used_percentage": 7, "resets_at": now + 3600}}}
+    line5 = {"ts": now, "measured_ts": now, "rate_limits": {"five_hour": {"used_percentage": 7, "resets_at": now + 3600}}}
     got5 = row({"ts": now - 60, "windows": week}, snapshot=line5)
     case("окно 5 часов появилось в строке состояния — поле вернулось",
          got5.get("five_hour", {}).get("used_pct") == 7, got5)

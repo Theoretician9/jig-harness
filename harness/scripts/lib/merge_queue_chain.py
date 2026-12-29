@@ -13,11 +13,12 @@ class GateRun:
 
 class GateResult:
     """Что дала бисекция: зелёный префикс, остальные ветки цепочки (первая из них — виновная),
-    число прогонов."""
+    число прогонов. resume — продолжить деление остатка: он красный, а виновная ещё не найдена."""
 
-    def __init__(self, green: list, rest: list, runs: int, guilty: tuple | None = None):
-        self.green, self.rest, self.runs = green, rest, runs
-        # Бисекция называет одну виновную (первую в rest); спекулятивная пачка — всех, кого выбросила.
+    def __init__(self, green: list, rest: list, runs: int, guilty: tuple | None = None, resume=None):
+        self.green, self.rest, self.runs, self.resume = green, rest, runs, resume
+        # Бисекция называет одну виновную (первую в rest); спекулятивная пачка и поиск по pre-commit — всех,
+        # кого выбросили.
         self.guilty = tuple(rest[:1]) if guilty is None else tuple(guilty)
 
 
@@ -151,26 +152,30 @@ def build_chain(ctx: Context, pack: list, base: str, check_map: bool, prefix: li
     return chain
 
 
-def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = ()) -> GateRun:
+def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = (), merged: tuple = (),
+               cheap: bool = False) -> GateRun:
     """Ворота на префиксе 1..count: красные — не исключение, а прогон с текстом и полями.
-    shift — диапазоны сдвига master к выбору префикса (см. gate_chain)."""
-    run = run_probe(ctx, base, chain[count - 1].tip, shift)
+    shift — диапазоны сдвига master к выбору префикса (см. gate_chain); merged — уже слитое начало пачки;
+    cheap — только ступень pre-commit."""
+    run = run_probe(ctx, base, chain[count - 1].tip, shift, cheap)
     apply_run(run, chain[:count])
+    judged = [*merged, *chain[:count]]
     # Строка на каждый прогон: без неё виновную красной пачки не видно до выхода слиятеля (17.12).
     events.emit(SRC, "mq.префикс", "ok" if run.ok else "error", journal=MQ_JOURNAL, data={
-        "пачка": pack_id(chain[0].name), "ветки": [e.branch for e in chain[:count]],
+        "пачка": pack_id(judged[0].name), "ветки": [e.branch for e in judged],
         "итог": "зелёный" if run.ok else "красный", "красные": run.fields.get("красные") or [],
-        "пакет_судили": run.fields.get("пакет_судили", "")})
+        "пакет_судили": run.fields.get("пакет_судили", ""), "без_выбора": cheap})
     return run
 
 
-def run_probe(ctx: Context, base: str, tip: str, shift: tuple = ()) -> GateRun:
-    """Прогон ворот на вершине tip, заявок не трогает: безопасен в потоке."""
+def run_probe(ctx: Context, base: str, tip: str, shift: tuple = (), cheap: bool = False) -> GateRun:
+    """Прогон ворот на вершине tip, заявок не трогает: безопасен в потоке. cheap — выбор по пустому
+    диапазону: гонится один pre-commit, тем же судьёй, что и в полном прогоне."""
     count_gate_round(ctx)
     scratch, buffer, ok = Report("-"), io.StringIO(), True
     with capture(buffer):
         try:
-            run_gates(ctx, base, tip, scratch, [f"{base}..{tip}", *shift])
+            run_gates(ctx, base, tip, scratch, [f"{tip}..{tip}"] if cheap else [f"{base}..{tip}", *shift])
         except Stop as stop:
             if stop.code != 3:
                 raise
@@ -207,30 +212,64 @@ def apply_run(run: GateRun, chain: list) -> None:
         last.red_run = run
 
 
-def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateResult:
+def gate_without_cheap_red(ctx: Context, base: str, chain: list, shift: tuple) -> GateResult:
+    """Цепочка красна на pre-commit: виновная ищется одной этой ступенью (минуты), а выбор (десятки
+    минут) идёт раз — по цепочке, собранной без неё."""
+    green, red, runs = 0, len(chain), 1
+    while red - green > 1:
+        middle = (green + red + 1) // 2
+        runs += 1
+        yield_to_release(ctx)
+        note_round(ctx, f"красен pre-commit: ищу виновную им одним, префикс {middle} из {len(chain)}")
+        if run_prefix(ctx, base, chain, middle, cheap=True).ok:
+            green = middle
+        else:
+            red = middle
+    guilty, left, tail = chain[green], chain[:green], chain[red:]
+    if tail:
+        left = build_chain(ctx, tail, base, False, prefix=left)
+    note_round(ctx, f"полные ворота без виновной {guilty.branch}")
+    result = gate_chain(ctx, base, left, shift)
+    return GateResult(result.green, [*result.rest, guilty], runs + result.runs, (*result.guilty, guilty),
+                      result.resume)
+
+
+def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = (), red_size: int = 0,
+               merged: tuple = ()) -> GateResult:
     """Бисекция пополам: ищет наименьший красный префикс — его последняя ветка виновна, префикс
     короче на одну зелёный. Снятие по одной с хвоста стоило до len(chain) прогонов на пачку, а
     красной бывает каждая третья ветка — пачка выходила дороже одиночек. Деление пополам — log2.
-    Ведётся пара «зелёный префикс green_size < красный red_size»; середина берётся с округлением
-    вверх: красная последняя (частый случай — свежая ветка) находится за два прогона.
+    Первый же зелёный префикс отдаётся на слияние: ждать виновную ему незачем. Остаток делит дальше
+    resume с тем же base — выбор и сверка с master те же, что у красного прогона, поэтому «первые
+    red_size красны» остаётся верным и целый остаток второй раз не судится. merged — слитое начало
+    пачки: прогон остатка судит и его.
+    Середина берётся с округлением вверх: красная последняя (частый случай — свежая ветка)
+    находится за два прогона.
     Перепрогонов не больше ⌈log2 len(chain)⌉ — потолка не нужно: пачку ограничивает её размер.
     shift — диапазон сдвига prev_tip..tip в выбор КАЖДОГО прогона: проверка, задетая только
     сдвигом, в выбор ветки не входит, и без него круг слил бы при известной красной.
     Красное только master'а прогон считает зелёным (run_probe): бисекции по нему нет."""
     if not chain:  # все ветки пачки выпали при сборке (конфликт) — судить нечего
         return GateResult([], [], 0)
-    yield_to_release(ctx)
-    whole = run_prefix(ctx, base, chain, len(chain), shift)
-    if whole.ok:
-        return GateResult(chain, [], 1)
-    count, green_size, red_size = 1, 0, len(chain)
-    while red_size - green_size > 1:
-        middle = (green_size + red_size + 1) // 2
+    count = 0
+    if not red_size:
+        yield_to_release(ctx)
+        whole = run_prefix(ctx, base, chain, len(chain), shift)
+        if whole.ok:
+            return GateResult(chain, [], 1)
+        if whole.fields.get("ступень") == "pre-commit" and len(chain) > 1:
+            return gate_without_cheap_red(ctx, base, chain, shift)
+        count, red_size = 1, len(chain)
+    while red_size > 1:
+        middle = (red_size + 1) // 2
         count += 1
         yield_to_release(ctx)
-        note_round(ctx, f"деление красной пачки: префикс {middle} из {len(chain)}")
-        if run_prefix(ctx, base, chain, middle, shift).ok:
-            green_size = middle
-        else:
-            red_size = middle
-    return GateResult(chain[:green_size], chain[green_size:], count)
+        note_round(ctx, f"деление красной пачки: префикс {len(merged) + middle} из {len(merged) + len(chain)}")
+        if run_prefix(ctx, base, chain, middle, shift, merged).ok:
+            green, rest, left = chain[:middle], chain[middle:], red_size - middle
+            if left == 1:
+                return GateResult(green, rest, count)
+            return GateResult(green, rest, count, (),
+                              lambda: gate_chain(ctx, base, rest, shift, left, (*merged, *green)))
+        red_size = middle
+    return GateResult([], chain, count)

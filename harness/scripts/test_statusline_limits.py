@@ -437,6 +437,45 @@ def case_two_sessions(case: Case, stand: Stand) -> None:
     check_no_litter(case, stand, "две сессии")
 
 
+def case_data_time(case: Case, stand: Stand) -> None:
+    """measured_ts — момент данных: перезапись того же ответа его не двигает, новый ответ двигает."""
+    now = int(time.time())
+    week, five = window(40, now + 86400), window(12, now + 3600)
+
+    def written(label: str, rates: dict, api_ms=None) -> tuple:
+        extra = {} if api_ms is None else {"cost": {"total_api_duration_ms": api_ms}}
+        run = stand.run(session(rates, **extra))
+        ui_safe(case, run, label)
+        data = read_file(case, stand, label) or {}
+        check_fresh(case, data, run, label)
+        return data.get("measured_ts", "поля нет"), run
+
+    def is_now(label: str, stamp, run: dict) -> None:
+        case.check(finite(stamp) and run["before"] - 1 <= stamp <= run["after"] + 1,
+                   f"{label}: measured_ts {stamp!r}, ждём время прогона")
+
+    def past(**fields) -> None:
+        stand.seed({"ts": now - 60, "rate_limits": {"five_hour": five, "seven_day": week}, **fields})
+
+    is_now("первая запись", *written("первая запись", {"seven_day": week}, 100))
+    old = now - 7200
+    both = {"five_hour": five, "seven_day": week}
+    past(measured_ts=old, api_ms=100)
+    stamp, _ = written("молчит", both, 100)
+    case.check(stamp == old, f"молчит: measured_ts {stamp!r}, ждём прежний {old}")
+    past(measured_ts=old, api_ms=100)
+    stamp, _ = written("5ч сбросилось", {"five_hour": window(12, now - 5), "seven_day": week}, 100)
+    case.check(stamp == old, f"молчит, 5ч сбросилось: measured_ts {stamp!r}, ждём прежний {old}")
+    past(measured_ts=old, api_ms=100)
+    is_now("новый ответ, процент тот же", *written("новый ответ, процент тот же", both, 250))
+    past(measured_ts=old, api_ms=100)
+    is_now("процент вырос", *written("процент вырос", {**both, "seven_day": window(41, now + 86400)}, 100))
+    # Запись прежнего формата: когда получен её процент, неизвестно.
+    past()
+    stamp, _ = written("прежний формат", both, 100)
+    case.check(stamp is None, f"прежний формат: measured_ts {stamp!r}, ждём null")
+
+
 def case_timing(case: Case, stand: Stand) -> None:
     now = int(time.time())
     body = json.dumps(session({"five_hour": window(42, now + 3600), "seven_day": window(18, now + 86400)}))
@@ -501,6 +540,7 @@ CASES = {
     "оба_окна": case_both_windows,
     "только_5ч": case_five_hour_only,
     "две_сессии": case_two_sessions,
+    "время_данных": case_data_time,
     "нет_rate_limits": case_no_rate_limits,
     "окно_пропало": case_window_gone_after_reset,
     "битый_вход": case_broken_input,

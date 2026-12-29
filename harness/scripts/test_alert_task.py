@@ -877,6 +877,10 @@ def section_watcher_ceiling(tmp: Path) -> None:
     check("БОЛЬНОЙ: per_watcher=3, ALERT_TASKS_PER_WATCHER_MASTER_RED=8, шесть ключей "
           "master-red: → 6 карточек, событий «потолок» 0", ([0] * 6, 6, 0),
           (codes, born, ceilings))
+    dotted = [st.raise_alert(f"shop.watch-2:{name}", f"Беда shop {name}", ALERT_TASKS_PER_WATCHER_SHOP_WATCH_2="4")[0]
+              for name in "abcd"]
+    check("БОЛЬНОЙ sample-29 27.12: точка в имени сторожа — в ключе подчёркивание, четвёртая заводится",
+          [0] * 4, dotted)
     codes = [st.raise_alert(f"cap:{name}", f"Беда cap {name}", **own)[0] for name in "abcd"]
     check("чужой сторож cap:a..d на том же стенде — четвёртый получает код 5 (общий потолок жив)",
           [0, 0, 0, 5], codes)
@@ -2047,6 +2051,8 @@ def k8_count(root: Path, gate: Path) -> tuple[int, int, str]:
     """
     spec = importlib.util.spec_from_file_location("senders_gate_under_test", gate)
     module = importlib.util.module_from_spec(spec)
+    # Части выводятся из дерева, где лежит demon_parts: оставшийся в памяти от стенда не знает частей root.
+    sys.modules.pop("demon_parts", None)
     spec.loader.exec_module(module)
     senders = [n for n, text in module._тексты(root).items()
                if module.ЗОВ_ДВЕРИ.search(text)

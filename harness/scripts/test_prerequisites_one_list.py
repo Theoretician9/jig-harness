@@ -196,6 +196,16 @@ APT_UPDATE=apt-update DRY=0 HARNESS_SRC=/нет SCRIPT_DIR=/нет DONE_LIST=() 
         out = run(["bash", "-c", stand + "шаг_12"], PREREQUISITES_LIST=str(work / listed), **conf).stdout
         case(f"шаг 12, список {listed}: на повторе доставляет недостающее",
              "СТОП" in out and (PACKAGE in out) == expected, out)
+        # Шаг целиком: службы, права и порт подставные, итог недостающего — настоящий.
+        whole = """package_check_ids() { echo служба; }; свои_юниты() { echo юнит; }; проверка() { :; }
+выдать_sudoers() { :; }; корневые_копии_панели() { :; }; закрыть_ssh_из_docker() { :; }; делай() { :; }
+шаг_12; printf 'НЕ СДЕЛАНО: %s\\n' "${FAILED_LIST[@]}"
+"""
+        done = run(["bash", "-c", stand + whole], PREREQUISITES_LIST=str(work / listed), TMPDIR=str(work),
+                   PROJECT_DIR=str(work), **conf)
+        failed = [line for line in done.stdout.splitlines() if line.startswith("НЕ СДЕЛАНО") and PROGRAM in line]
+        case(f"шаг 12, список {listed}: недостающее {'названо' if expected else 'не выдумано'} в итоге установки",
+             done.returncode == 0 and bool(failed) == expected, done.stdout + done.stderr)
 
 
 def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
@@ -224,7 +234,7 @@ def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
         done = run(["bash", "-c", resumed], PREREQUISITES_LIST=str(work / "повтор"), **conf,
                    PATH=f"{stubs}:{os.environ['PATH']}")
         case(f"--resume, {title}: node и браузер {'ставятся снова' if expected else 'не трогаются'}",
-             done.returncode == 0 and ("nodesource" in done.stdout and "install-deps" in done.stdout) == expected,
+             done.returncode == 0 and ("deb.nodesource.com" in done.stdout and "install-deps" in done.stdout) == expected,
              done.stdout + done.stderr)
 
     # Весь установщик вхолостую: пакет без судьи, с негодным списком и целый.

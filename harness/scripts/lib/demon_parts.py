@@ -12,25 +12,87 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 from pathlib import Path
 
-PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
-         "scripts/tg-dispatcher.sh": "scripts/lib/dispatcher_*.sh",
-         "scripts/publish.sh": "scripts/lib/publish_*.sh"}
-# Части Python исполняются exec в пространстве имён точки входа по её кортежу PARTS. Гейтам оболочки
-# (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
-PY_PARTS = {"scripts/update.py": "scripts/lib/updater_*.py",
-            "scripts/merge-queue.py": "scripts/lib/merge_queue_*.py",
-            "scripts/hooks/guard_bash.py": "scripts/lib/guard_*.py"}
+LIB = "scripts/lib/"
+# Прежние точки входа идут в этом порядке, новая встаёт следом по имени: дописывать её сюда не нужно.
+ORDER = ("harness/demons/session-warden.sh", "scripts/tg-dispatcher.sh", "scripts/publish.sh",
+         "scripts/update.py", "scripts/merge-queue.py", "scripts/hooks/guard_bash.py", "scripts/acceptance.py")
+ENTRY_DIRS = ("harness/demons", "scripts", "scripts/hooks")
 # Раскладчик живёт только в пакете, а его части — в scripts/lib проекта и пакета. Корень для него — каталог
 # harness пакета; в проекте файла нет, поэтому гейты, обходящие PARTS, его точку входа не ищут,
 # а пробы его частей названы в release-train.yaml, «входы_проб».
 PACKAGE_PARTS = {"razlozhit-harnes.sh": "scripts/lib/layout_*.sh"}
 PACKAGE_LOADER = "layout_parts.sh"   # точка входа зовёт его одного, а он — все прочие части
+# Дешёвые признаки: разбирается только файл, где они есть, — модуль грузят хуки и гейты, а файлов сотни.
+SHELL_MARKS = (b"$HARNESS_SCRIPTS/lib/", b"$SCRIPTS_REAL/lib/")
+PY_MARKS = (b"\nPARTS = (", b" in PARTS", b"exec(")
 # Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
 PY_LOADER = re.compile(r"^for _part\b[^\n]*:\n.*?^del _part\b[^\n]*\n", re.M | re.S)
 SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
+
+
+def shell_mask(entry: str, text: str) -> str | None:
+    """Маска частей оболочки: точка входа сама зовёт source файлов, названных её именем или его хвостом.
+
+    session-warden.sh → warden_*.sh. Библиотека (config.sh, release_mark.sh) чужого имени — не часть."""
+    words = Path(entry).stem.replace("-", "_").split("_")
+    names = [called.group(1) for line in text.splitlines() if (called := SOURCE_LINE.match(line))]
+    tails = ("_".join(words[i:]) + "_" for i in range(len(words)))
+    return next((f"{LIB}{tail}*.sh" for tail in tails if any(name.startswith(tail) for name in names)), None)
+
+
+def python_mask(tree: ast.Module) -> str | None:
+    """Маска частей Python: f"<начало>{имя}.py", где имя перебирает кортеж PARTS, и exec рядом.
+
+    Кортеж без такой сборки пути и без exec — просто список слов: частей у файла нет.
+    Загрузчик стоит на верхнем уровне: тела функций и классов не смотрим."""
+    nodes = [n for top in tree.body if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+             for n in ast.walk(top)]
+    if not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "exec" for n in nodes):
+        return None
+    over_parts = {n.target.id for n in nodes if isinstance(n, (ast.For, ast.comprehension))
+                  and isinstance(n.target, ast.Name) and isinstance(n.iter, ast.Name) and n.iter.id == "PARTS"}
+    for node in nodes:
+        match node:
+            case ast.JoinedStr(values=[ast.Constant(value=head), ast.FormattedValue(value=ast.Name(id=name)),
+                                       ast.Constant(value=".py")]) if name in over_parts:
+                return f"{LIB}{head}*.py"
+    return None
+
+
+def discover(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """({точка входа оболочки: маска частей}, {точка входа Python: маска}) — из кода самих точек входа.
+
+    Пробы (test_*) не читаются: это две трети кода, а на части они не режутся."""
+    shell, python = {}, {}
+    names = (f"{folder}/{name}" for folder in ENTRY_DIRS if (root / folder).is_dir() for name in os.listdir(root / folder))
+    for entry in names:
+        if "/test_" in entry or not entry.endswith((".sh", ".py")) or not os.path.isfile(path := f"{root}/{entry}"):
+            continue
+        with open(path, "rb") as file:
+            source = file.read()
+        if entry.endswith(".sh") and any(mark in source for mark in SHELL_MARKS):
+            shell[entry] = shell_mask(entry, source.decode("utf-8", errors="replace"))
+        elif entry.endswith(".py") and all(mark in source for mark in PY_MARKS):
+            try:
+                python[entry] = python_mask(ast.parse(source))
+            except SyntaxError:   # о битом файле говорит проверка синтаксиса, прочие гейты обязаны дойти
+                continue
+
+    def ordered(found: dict) -> dict[str, str]:
+        rank = {entry: number for number, entry in enumerate(ORDER)}
+        return {entry: found[entry] for entry in sorted(found, key=lambda e: (rank.get(e, len(ORDER)), e)) if found[entry]}
+
+    return ordered(shell), ordered(python)
+
+
+# Дерево — то, где лежит этот файл: суд версией master узнаёт части, которых в master ещё нет.
+# Части Python исполняются exec в пространстве имён точки входа по её кортежу PARTS. Гейтам оболочки
+# (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
+PARTS, PY_PARTS = discover(Path(__file__).resolve().parent.parent.parent)
 
 
 def parts_of(root: Path, entry: str) -> list[Path]:

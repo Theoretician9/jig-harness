@@ -20,7 +20,7 @@ owner_word.ЗАПРОС_КНОПКИ — обёрткой ask-consent с тем 
     python3 scripts/test_consent_buttons.py [--случай <имя>]...
 Случаи: запрос да чужой группа группа-текст группа-без-ключа собеседник-судья группа-собеседник
 собеседник-вложение собеседник-да собеседник-перезапуск собеседник-отказ-записи
-собеседник-без-ключа собеседник-дверь собеседник-нет собеседник-команды повтор срок битый дверь носитель охрана; виды-1 … виды-11 —
+собеседник-без-ключа собеседник-дверь собеседник-нет собеседник-команды полные-права повтор срок битый дверь носитель охрана; виды-1 … виды-11 —
 пробы 1-11 задачи hr.consent-buttons-for-every-yes (виды согласия «удаление» и «пуш»,
 .tasks/hr.consent-buttons-for-every-yes/spec.md §7).
 Код возврата: 0 — «падений 0», 1 — красная (или отказ фикстуры: строка «ФИКСТУРА»).
@@ -103,7 +103,7 @@ runpy.run_path(ask, run_name="__main__")
 KIND_CASES = tuple(f"виды-{n}" for n in range(1, 13))
 CASE_NAMES = ("запрос", "да", "чужой", "группа", "группа-текст", "группа-без-ключа", "собеседник-судья",
               "группа-собеседник", "собеседник-вложение", "собеседник-да", "собеседник-перезапуск", "собеседник-отказ-записи",
-              "собеседник-без-ключа", "собеседник-дверь", "собеседник-нет", "собеседник-команды", "повтор", "срок", "битый", "дверь", "носитель", "охрана",
+              "собеседник-без-ключа", "собеседник-дверь", "собеседник-нет", "собеседник-команды", "полные-права", "повтор", "срок", "битый", "дверь", "носитель", "охрана",
               *KIND_CASES)
 
 cases = Cases()
@@ -2278,6 +2278,74 @@ def probe_kind_train(yard: Yard) -> None:
           True, bool(row) and row.get("отказ") in (True, False, "да", "нет") and caught)
 
 
+def probe_full_rights(yard: Yard) -> None:
+    """Партнёр с пометкой может всё, как владелец: согласие — только кнопкой, в журнале — кто сказал.
+    Пометку ставит и снимает кнопка владельца; без неё собеседник, как прежде, ничего не открывает."""
+    print("— 3к. собеседник с полными правами: кнопка владельца, автор в журнале, дверь")
+    st = Stand(yard, "rights", chat_id=GROUP, owner_id=OWNER, speakers=f"{SPEAKER},{STRANGER}")
+
+    def ask_rights(switch: str) -> tuple:
+        done = carrier_run(st.carrier, [str(ASK), "--вид", "полные-права", "--предмет", f"{SPEAKER} {switch}",
+                                        "--почему", "проба прав"], st.env, timeout=30)
+        nonce = (done.stdout.strip().splitlines() or [""])[-1].strip() if done.returncode == 0 else None
+        if nonce:
+            wait_for(lambda: st.sent_id(nonce) is not None)
+        return nonce, st.sent_id(nonce)
+
+    def door(target: Path) -> tuple:
+        done = carrier_run(st.carrier, [str(DELETE), str(target)], st.env)
+        return done.returncode == 0, target.exists()
+
+    first = st.secret(f"r-{secrets.token_hex(3)}.txt")
+    nonce, mid = st.ask_sent(first)
+    st.press(yes_data(nonce), mid, from_id=SPEAKER)
+    check("к1) по умолчанию прав нет: «Да» собеседника не записано", [], st.records(nonce))
+    grant, grant_mid = ask_rights("вкл")
+    check("к2) вопрос о правах дошёл до владельца", True, grant_mid is not None)
+    st.press(yes_data(grant), grant_mid, from_id=SPEAKER)
+    check("к3) сам себе права собеседник не выдал", [], st.records(grant))
+    st.press(yes_data(grant), grant_mid)
+    check("к4) «Да» владельца о правах записано", [OWNER], [data_of(r).get("from_id") for r in st.records(grant)])
+    st.press(yes_data(nonce), mid, from_id=STRANGER)
+    check("к5) другой собеседник, без пометки: «Да» не записано", [], st.records(nonce))
+    st.press(yes_data(nonce), mid, from_id=SPEAKER, chat_id=SPEAKER)
+    check("к6) партнёр из лички, не из канала: «Да» не записано", [], st.records(nonce))
+    st.press(yes_data(nonce), mid, from_id=SPEAKER)
+    check("к7) «Да» партнёра записано, автор назван", [(SPEAKER, "партнёр")],
+          [(data_of(r).get("from_id"), data_of(r).get("кто")) for r in st.records(nonce)])
+    check("к8) дверь удаления приняла «Да» партнёра", (True, False), door(first))
+    check("к9) у «Да» владельца автор — владелец", ["владелец"], [data_of(r).get("кто") for r in st.records(grant)])
+    acts = [subprocess.run(["python3", str(LIB / "consent_buttons.py"), "actor", str(st.log), str(GROUP), str(OWNER)],
+                           input=json.dumps({"from": {"id": who}, "message": {"chat": {"id": chat}}}),
+                           capture_output=True, text=True, timeout=30).stdout.strip()
+            for who, chat in ((SPEAKER, GROUP), (STRANGER, GROUP), (SPEAKER, SPEAKER))]
+    check("к15) кнопки аккаунта и виджета: от своего имени — только партнёр и только в канале",
+          [str(SPEAKER), str(OWNER), str(OWNER)], acts)
+    st.say_in("собери отчёт", from_id=SPEAKER, name="Партнёр")
+    check("к10) смене сказано, что поручение партнёра выполняется, а текст остался подписан", (True, 1),
+          (wait_for(lambda: "полными правами: поручение" in st.text("tmux-calls")),
+           len(speaker_files(st, SPEAKER, "Партнёр"))))
+    second = st.secret(f"r-{secrets.token_hex(3)}.txt")
+    late, late_mid = st.ask_sent(second)
+    st.press(yes_data(late), late_mid, from_id=SPEAKER)
+    off, off_mid = ask_rights("выкл")
+    st.press(yes_data(off), off_mid, from_id=SPEAKER)
+    check("к11) снять права может только владелец", [], st.records(off))
+    st.press(yes_data(off), off_mid)
+    check("к12) права сняты: прежнее «Да» партнёра дверь не открывает", (False, True), door(second))
+    third, third_mid = st.ask_sent(st.secret(f"r-{secrets.token_hex(3)}.txt"))
+    st.press(yes_data(third), third_mid, from_id=SPEAKER)
+    check("к13) права сняты: новое «Да» не записано", [], st.records(third))
+    # Строка о правах, вписанная в журнал без просьбы ask-consent, прав не даёт.
+    with open(st.buttons, "a", encoding="utf-8") as fh:
+        fh.write(envelope("проба", YES, now_iso(), {"nonce": "Z" * 22, "вид": "полные-права", "message_id": 1,
+                                                    "цель": f"{STRANGER} вкл", "from_id": OWNER}) + "\n")
+    st.press(yes_data(third), third_mid, from_id=STRANGER)
+    check("к14) строка о правах без парной просьбы прав не даёт", [], st.records(third))
+    if not cases.ok:
+        st.show()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--случай", dest="only", action="append", choices=CASE_NAMES)
@@ -2298,6 +2366,7 @@ def main() -> int:
                                    ("собеседник-дверь", False, probe_speaker_door),
                                    ("собеседник-нет", False, probe_speaker_no),
                                    ("собеседник-команды", False, probe_speaker_commands),
+                                   ("полные-права", False, probe_full_rights),
                                    ("повтор", True, probe_repeat),
                                    ("срок", True, probe_ttl), ("битый", True, probe_broken),
                                    ("дверь", False, probe_door), ("носитель", False, probe_carrier),

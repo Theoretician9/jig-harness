@@ -118,9 +118,12 @@ stand_git commit -qm "стенд выборки ворот"
 
 GATES_OUT=""
 GATES_RC=""
+# Без автовходов кэша и без уборки чужих стендов машины: выборку они не меняют, а разбор автовходов
+# всех проверок ворот шёл минуту с лишним на каждый прогон. Зелёная здесь всегда прогнана, не из кэша.
 run_gates() {  # $1 = HARNESS_DEV_GATES, далее доводы gates.sh; код — в GATES_RC
     local dev=$1; shift
     GATES_OUT=$(cd "$TREE" && LOG_DIR="$LOGS" GATES_TIMING_DIR="$LOGS" HARNESS_DEV_GATES="$dev" \
+                GATES_AUTO_INPUTS=0 GATES_NO_CACHE=1 GATES_STAND_PREFIX="$STAND/proba-" \
                 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 \
                 timeout 400 bash "$TREE/scripts/gates.sh" "$@" 2>&1)
     GATES_RC=$?

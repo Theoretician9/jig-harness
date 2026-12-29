@@ -232,6 +232,10 @@ def judge(project: Path, package: Path, ref: str, head: str, commit: str) -> lis
 
 def judged(project: Path, package: Path, args: argparse.Namespace) -> tuple[str, str, list[str]]:
     """(HEAD пакета, проверенный коммит поверх него, файлы заплаты)."""
+    index_lock = Path(git(package, "rev-parse", "--path-format=absolute", "--git-path", "index.lock").decode().strip())
+    if index_lock.exists():
+        raise Refusal(f"индекс пакета занят: {index_lock} — git пакета работает или был оборван; "
+                      "процесса git нет — убрать этот файл и повторить")
     head = head_of(package)
     if not args.moved and (stale := changed_since(package, head, args.patch)):
         raise Refusal("файл сменился с тех пор, как снята заплата; снять её заново или --на-сменившийся: "

@@ -284,8 +284,8 @@ kesh_progon "$YARD" 7
 kesh_sluchaj "кэш: первый прогон зовёт пробу дважды (чистая и испорченная копии)" 2 0 0
 kesh_progon "$YARD" 7
 kesh_sluchaj "БОЛЬНОЙ СЛУЧАЙ: ничего не менялось — проба не позвана, итог из кэша" 0 1 0
-if printf '%s' "$OUT" | grep -q "покраснели как надо 1, дыр 0" \
-   && printf '%s' "$OUT" | grep -q "^  ок    из кэша.*случай кэша"; then
+if grep -q "покраснели как надо 1, дыр 0" <<< "$OUT" \
+   && grep -q "^  ок    из кэша.*случай кэша" <<< "$OUT"; then
     sluchaj "кэш: попадание названо поимённо и засчитано в «покраснели»" 0 ""
 else
     sluchaj "кэш: попадание названо поимённо и засчитано в «покраснели»" 1 "вывод: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
@@ -385,7 +385,7 @@ kesh_sluchaj "кэш: старая строка из трёх полей — з�
 ROOTS=$(mktemp -d "${TMPDIR:-/tmp}/мутации-выборка-XXXXXX")
 mkdir -p "$ROOTS/scripts/lib" "$ROOTS/harness/config"
 cp "${HARNESS_TEST_MUTPROBE_TOOL:-$TOOL}" "$ROOTS/scripts/mutation-probe.sh"
-cp scripts/lib/config.sh "$ROOTS/scripts/lib/config.sh"
+cp scripts/lib/config.sh scripts/lib/mutation_records.py scripts/lib/mutation_probe_*.sh "$ROOTS/scripts/lib/"
 printf 'ZNACH=1\n' > "$ROOTS/harness/config/flag.conf"
 printf 'PRIZNAK=1\n' > "$ROOTS/scripts/mehanizm.sh"
 cat > "$ROOTS/scripts/proba.sh" <<'PROBA'
@@ -584,7 +584,28 @@ if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q "покраснели как н
 else
     sluchaj "отбор: непарная ЧУЖАЯ запись не судится и не роняет выбранный прогон" 1 "код $RC, вывод: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
 fi
+# Непарная запись: у сверки текстов и у прогона одно правило — запись названа, код не ноль.
+for rezhim in "--сверить-тексты" ""; do
+    spisok_progon ${rezhim:+"$rezhim"}
+    if [ "$RC" != 0 ] && grep -q "chuzhaja.sh: мутаций 2, названных случаев 1 — данные не парны" <<< "$OUT" \
+       && ! grep -q "случай не назван\|файла нет" <<< "$OUT"; then
+        sluchaj "непарная запись названа (${rezhim:-прогон})" 0 ""
+    else
+        sluchaj "непарная запись названа (${rezhim:-прогон})" 1 "код $RC, вывод: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
+    fi
+done
 cp "$SPISOK/chistaja.yaml" "$SPISOK/probe-mutations.yaml"
+# Нет файла инвариантов: оба режима отказывают, а не судят одну вторую таблицу.
+mv "$SPISOK/invariants.yaml" "$SPISOK/ubrano.yaml"
+for rezhim in "--сверить-тексты" ""; do
+    spisok_progon ${rezhim:+"$rezhim"}
+    if [ "$RC" != 0 ] && grep -q "No such file.*invariants.yaml" <<< "$OUT"; then
+        sluchaj "нет файла инвариантов — отказ (${rezhim:-прогон})" 0 ""
+    else
+        sluchaj "нет файла инвариантов — отказ (${rezhim:-прогон})" 1 "код $RC, вывод: $(printf '%s' "$OUT" | tr '\n' '|' | cut -c1-300)"
+    fi
+done
+mv "$SPISOK/ubrano.yaml" "$SPISOK/invariants.yaml"
 spisok_progon --сверить-тексты
 if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q "мутаций 2, не встало: 0"; then
     sluchaj "механизм списком: сверка текстов находит текст во втором файле" 0 ""

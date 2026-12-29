@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from code_debt import (  # noqa: E402
     HARNESS_PATHS, MARKS, Limits, dump_marks, functions, lowered, measured, parse_marks, sizes)
+import layout_manifest  # noqa: E402
 from stand import git, git_run  # noqa: E402
 
 STAND = "scripts/lib/stand.py (git, git_run, git_with)"
@@ -30,11 +31,12 @@ CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 
 
 class Change:
-    """Файл кода до и после. returned — отметки того коммита, где это содержимое уже лежало; None — не возврат."""
+    """Файл кода до и после. returned — отметки того коммита, где это содержимое уже лежало; None — не возврат.
+    laid — содержимое HEAD положило обновление копии."""
 
-    def __init__(self, old_path, old_text, new_path, new_text, new_blob):
+    def __init__(self, old_path, old_text, new_path, new_text, new_blob, laid):
         self.old_path, self.new_path, self.new_blob = old_path, new_path, new_blob
-        self.returned = None
+        self.returned, self.laid = None, laid
         self.old_functions = functions(old_path, old_text)
         self.new_functions = functions(new_path, new_text)
         self.old = sizes(old_path, old_text, self.old_functions)
@@ -57,6 +59,18 @@ def blobs(ids):
     return result
 
 
+def laid_blobs():
+    """{путь: содержимое} из описи раскладки, она лежит в главном дереве проекта; None — описи нет."""
+    common = Path(git(None, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    try:
+        manifest = layout_manifest.parse_bytes((common.parent / layout_manifest.MANIFEST_NAME).read_bytes())
+    except OSError:
+        return None
+    if isinstance(manifest, layout_manifest.ManifestBroken):
+        return None
+    return {path: blob for path, (blob, _) in manifest.body.items()}
+
+
 def read_changes(is_code):
     fields = git(None, "diff", "--cached", "--raw", "-z", "-M", "--no-abbrev", "HEAD", strip=False).split("\0")
     rows, at = [], 0
@@ -68,7 +82,9 @@ def read_changes(is_code):
         if is_code(first) or is_code(last):
             rows.append((first, old, last, new))
     texts = blobs(blob for _, old, _, new in rows for blob in (old, new))
-    return [Change(first, texts.get(old, ""), last, texts.get(new, ""), new) for first, old, last, new in rows]
+    laid = laid_blobs()      # без описи (коробка runner) укладку от роста не отличить: верим длине HEAD
+    return [Change(first, texts.get(old, ""), last, texts.get(new, ""), new, laid is None or laid.get(first) == old)
+            for first, old, last, new in rows]
 
 
 def index_files(is_code):
@@ -103,8 +119,9 @@ def judge_sizes(changes, marks, limits):
         for key, before in change.old.items():
             if key in marks or before > limits.of(key):
                 mark = marks.get(key, before)
-                if before > mark + limits.reserve(mark):
-                    mark = before      # мимо гейта такое кладёт только укладка обновления: длину решил пакет
+                # Длину решил пакет. Ветку после rebase на выросший master очередь судит по отметке master.
+                if change.laid and before > mark + limits.reserve(mark):
+                    mark = before
                 debts[key] = (lowered(mark, before, key, limits), before)
                 name = key[len(change.old_path):]
                 if name and change.new_path + name not in change.new:

@@ -72,7 +72,7 @@ checklist_train_status() { # $1=непроверенные
     case $? in
         0) say "замок 3 · поезд: непроверенных $(printf '%s\n' "$1" | grep -c .) — огласятся по согласию поезда; done не ставится"
            return ;;
-        1) why=$(printf '%s\n' "$CHECKLIST_CONSENT_OUT" | sed -n 's/^(согласие поезда не годно: \(.*\) — решает кнопка на срез)$/\1/p' | head -1)
+        1) why=$(printf '%s\n' "$CHECKLIST_CONSENT_OUT" | sed -n 's/^(поезд не допущен: \(.*\) — дальше как обычная публикация)$/\1/p' | head -1)
            [ -n "$why" ] || why=$(printf '%s\n' "$CHECKLIST_CONSENT_OUT" | grep -v '^[[:space:]]*$' | grep -v '^предмет: ' | tail -1)
            checklist_add "замок 3" "поезд без согласия поезда (${why:-судья причины не назвал}) — замок 3 откажет после ворот; задачи без проверки владельца $(pending_brief "$1")
 $(printf '%s\n' "$1" | sed 's/^/  • /')" ;;

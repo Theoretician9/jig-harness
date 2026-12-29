@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import functools
 import glob
+import itertools
 import json
+import math
 import os
 import re
 import signal
@@ -46,9 +48,9 @@ WALKERS = secret_read.RECURSIVE_VERBS | {"find", "ls", "tree", "du"}
 MAGIC = re.compile(r"[*?\[]")
 # Предел хука в claude-demon.sh больше на запуск Python: под нагрузкой он сам идёт секунды.
 JUDGE_SECONDS = 6
-# Присваивание или подстановка переменной — одним проходом, чтобы видеть их по порядку.
-VARIABLE = re.compile(r"""(?<![\w$./-])(?P<set>[A-Za-z_]\w*)=(?P<value>"[^"]*"|'[^']*'|[^\s;&|()]*)"""
-                      r"""|\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?[-=?][^{}]*)?\})""")
+MAX_READINGS = 200   # прочтений одной команды; больше — отказ: непрочитанное не доказано
+USE = re.compile(r"\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?[-=?][^{}]*)?\})")
+ASSIGNMENT = re.compile(r"""(?<![\w$./-])(?P<set>[A-Za-z_]\w*)=(?P<value>"[^"]*"|'[^']*'|[^\s;&|()]*)""")
 BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
 
@@ -81,20 +83,19 @@ def deny_rules(closed: list[str]) -> list[str]:
     return [f"Read(/{path}{tail})" for path in closed for tail in ("", "/**")]
 
 
-def expand_variables(command: str, known: dict) -> str:
-    """Подставляет известные переменные и присвоенные в самой команде; чужая остаётся как есть."""
-    names = dict(known)
+def readings(command: str, values: dict[str, list[str]]) -> list[str]:
+    """Прочтения команды: каждое даёт каждой переменной одно из её значений; чужая остаётся как есть.
 
-    def put(match: re.Match) -> str:
-        if not match["set"]:
-            return names.get(match["plain"] or match["braced"], match[0])
-        value = VARIABLE.sub(put, match["value"])
-        # Место из паспорта команда не переназначает: «HOME=/x cat $HOME/…» читает прежний дом.
-        if match["set"] not in known:
-            names[match["set"]] = value.strip("\"'")
-        return f"{match['set']}={value}"
-
-    return VARIABLE.sub(put, command)
+    Прежнее значение не вытесняется присвоенным: «HOME=/x cat $HOME/…» читает прежний дом, «HOME=/x; cat …» —
+    новый, а порядок и условия текст не доказывает. `values` пополняется присвоенным в команде."""
+    for match in ASSIGNMENT.finditer(command):
+        found = [value.strip("\"'") for value in readings(match["value"], values)]
+        values[match["set"]] = list(dict.fromkeys(values.get(match["set"], []) + found))
+    names = sorted({m["plain"] or m["braced"] for m in USE.finditer(command)} & values.keys())
+    if math.prod(len(values[name]) for name in names) > MAX_READINGS:
+        raise ValueError("у переменных команды слишком много значений")
+    return [USE.sub(lambda m: chosen.get(m["plain"] or m["braced"], m[0]), command)
+            for chosen in (dict(zip(names, picked)) for picked in itertools.product(*(values[n] for n in names)))]
 
 
 def expand_braces(word: str) -> list[str]:
@@ -157,8 +158,12 @@ class Judge:
         return any(self.inside(p) or self.above(p) for p in found)
 
     def bash(self, command: str, cwd: str) -> bool:
-        command = expand_variables(command, {name: os.environ.get(name) or self.values.get(name) or ""
-                                             for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR")})
+        known = {name: [os.environ.get(name) or self.values.get(name) or ""]
+                 for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR")}
+        return any(self.reading(text, cwd) for text in readings(command, known))
+
+    def reading(self, command: str, cwd: str) -> bool:
+        """Команда с подставленными переменными."""
         outer, inner = secret_read.split_substitutions(command)
         if any(self.bash(part, cwd) for part in inner):
             return True

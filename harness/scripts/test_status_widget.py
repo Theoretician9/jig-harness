@@ -29,6 +29,8 @@ import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import demon_parts  # noqa: E402
@@ -54,6 +56,7 @@ SHORT = "Статус владельцу картинкой"
 SUMMARY = ("Статус приходит одной карточкой вместо лапши, чтобы владелец за секунды видел, "
            "что делается. Подробности в спеке hr.demo-fixture-card.")
 LINE_TITLE = "Канал владельца"
+SPEC = "docs/specs/demo-widget.md"
 DIRECTION_NAME = "Разговор с владельцем"
 
 
@@ -152,6 +155,8 @@ class Stand:
                "-c", "core.hooksPath=/dev/null"]
         subprocess.run(["git", "init", "-q", str(self.papers)], check=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "стенд"], check=True)
+        (self.papers / SPEC).parent.mkdir(parents=True)
+        (self.papers / SPEC).write_text("# Спека виджета\n", encoding="utf-8")
         (self.root / "harness.conf").write_text(
             f'STATUS_STRUCT_MAX_CHARS="{CEILING}"\nSTATUS_MODEL_LABELS="{LABELS}"\n', encoding="utf-8")
         (self.root / "dev-map.yaml").write_text(
@@ -166,6 +171,7 @@ class Stand:
             f"    коротко: {SHORT}\n"
             f"    summary: {json.dumps(SUMMARY, ensure_ascii=False)}\n"
             "    глубина: {уровень: крупная, характер: разработка}\n"
+            f"    spec: {SPEC}\n"
             "  - id: hr.demo-next-zadacha\n"
             "    status: plan\n"
             "    title: Следующая задача очереди\n", encoding="utf-8")
@@ -224,32 +230,6 @@ class Stand:
 SCHEMA_KEYS = {"version", "built_at", "text", "doing", "doing_more", "delivered", "delivered_more",
                "other", "waiting_owner", "waiting_total", "next", "account"}
 TASK_KEYS = {"id", "title", "what", "part", "status", "stages", "who"}
-
-
-def expected_stages(stand: Stand, card_id: str) -> list:
-    """Полоса стадий суждением гейта — в окружении стенда, тем путём, что велит спека."""
-    snippet = (
-        "import importlib.util, json, yaml\n"
-        f"spec = importlib.util.spec_from_file_location('build_board', {str(HERE / 'build-board.py')!r})\n"
-        "board = importlib.util.module_from_spec(spec); spec.loader.exec_module(board)\n"
-        f"data = yaml.safe_load(open({str(stand.root / 'dev-map.yaml')!r}, encoding='utf-8'))\n"
-        f"card = next(c for l in data['lines'] for c in l['tasks'] if c['id'] == {card_id!r})\n"
-        "steps = board.column(card, board.load_gate())[2]\n"
-        "print(json.dumps([[s['шаг'], s['есть'], s['почему']] for s in steps], ensure_ascii=False))\n")
-    done = run([sys.executable, "-c", snippet], env=stand.env())
-    if done.returncode != 0:
-        raise AssertionError(f"суждение гейта не получено: {done.stderr[-400:]}")
-    steps = [s for s in json.loads(done.stdout) if not str(s[2]).startswith("не положен")]
-    out, current_given = [], False
-    for name, present, _why in steps:
-        if present is True:
-            out.append({"step": name, "state": "passed"})
-        elif not current_given:
-            out.append({"step": name, "state": "current"})
-            current_given = True
-        else:
-            out.append({"step": name, "state": "left"})
-    return out
 
 
 # ── заглушка Bot API ────────────────────────────────────────────────────────
@@ -406,12 +386,14 @@ class ReportJson(unittest.TestCase):
         self.assertFalse([i for i in ids if i.startswith("дело:")], f"помощники отдельными задачами: {ids}")
 
     def test_k4_stages_by_gate(self):
-        """К-4. Полоса = суждение гейта без «не положен»; своя копия правил разойдётся на уровне."""
-        entry = self.doing_task(self.stand.report_json())
-        expected = expected_stages(self.stand, TASK_ID)
-        self.assertTrue(expected, "условие стенда: гейт дал шаги крупной задаче")
-        self.assertEqual(entry["stages"], expected)
-        self.assertEqual(sum(s["state"] == "current" for s in entry["stages"]), 1)
+        """К-4. Полоса карточки стенда вшита: спека написана, текущий шаг — её ревью. Ожидание,
+        посчитанное тем же гейтом, повторило бы ошибку status-report.py и осталось зелёным.
+        Из настройки берётся одно: какие из оставшихся шагов владелец выключил."""
+        config = HERE.parent / "harness" / "config" / "pipeline.yaml"
+        enabled = ["код", *yaml.safe_load(config.read_text(encoding="utf-8"))["шаги"]["крупная"]]
+        left = [step for step in ("план", "контракт", "тесты", "код", "ревью_кода", "безопасность") if step in enabled]
+        self.assertEqual(self.doing_task(self.stand.report_json())["stages"],
+                         stage_list(["спека"], "ревью_спеки", left))
 
     def test_k5_part_falls_back_to_map_line(self):
         """К-5 (откат). Конфига направлений нет → часть = название линии карты, не её id."""

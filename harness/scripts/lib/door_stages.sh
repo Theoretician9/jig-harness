@@ -9,7 +9,7 @@
 #   STACK_REMOTE, STACK_BRANCH), HARNESS_CONF, TREE_DIRTY и BACKUP_DIR, BACKUP_DBS, DB_ADMIN_USER, DEPLOY_HEALTH_WAIT_SEC.
 # Что ставит ГЛОБАЛЬНО (не local — по ним идут следующие этапы и итоговая строка):
 #   TAG (tag_and_release), ROLLBACK_READY (snapshot_images), NOCACHE и NOCACHE_SERVICES (need_nocache),
-#   DB_DUMP (dump_before_migrations; его видит name_db_restore), IMAGE_SHA12 (stage_build;
+#   DB_DUMPS (dump_before_migrations: массив путей; его видит name_db_restore), IMAGE_SHA12 (stage_build;
 #   его видит promote_images), IMAGE_IDS (stage_build: id собранных образов, их пишет
 #   record_result), SUBJ_TIP и SUBJ_MAIN (door_subject; SUBJ_MAIN видят door_ff_ok,
 #   door_unmoved и door_push), TREE_ORIG (door_subject: куда вернуть дерево продукта),
@@ -33,6 +33,7 @@
 # Тестовый этап (door_checks_cached, door_checks_noted) живёт в соседней библиотеке.
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/door_checks.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/db_dumps.sh"
 
 # Порог «дамп состоялся» замерен, а не придуман (02.09.2026): pg_dump -Fc прода —
 # 38 363 428 байт, только схема стенда — 92 657, дамп без единой таблицы — 0.
@@ -48,18 +49,28 @@ snapshot_db() {
         say "STACK_DB_DUMP_CMD пуст — дампа базы нет; заполни в harness.conf (И-1)"
         return 2
     fi
-    # Дамп несёт данные покупателей: читать его вправе только владелец файла.
-    if ! (umask 077; mkdir -p "$(dirname "$dst")" && bash -c "$STACK_DB_DUMP_CMD" > "$dst" 2>>"$DEPLOY_LOG"); then
+    # Дамп несёт данные покупателей: читать его вправе только владелец файла. pipefail: иначе код
+    # трубы «дамп | gzip» — код gzip, и упавший дамп сошёл бы за снятый.
+    if ! (umask 077; mkdir -p "$(dirname "$dst")" && bash -o pipefail -c "$STACK_DB_DUMP_CMD" > "$dst" 2>>"$DEPLOY_LOG"); then
         say "команда дампа упала — файл $dst негоден"
         return 1
     fi
-    local size
+    local size kind
     size=$(stat -c %s "$dst" 2>/dev/null || echo 0)
     if [ "$size" -lt "$DUMP_MIN" ]; then
         say "дамп мал: $size байт при пороге $DUMP_MIN — считаю несостоявшимся"
         return 1
     fi
-    say "дамп базы снят: $dst ($size байт)"
+    kind=$(dump_kind "$dst")
+    if [ -z "$kind" ]; then
+        say "дамп базы снят: $dst ($size байт; вид не опознан — судился только размер, конец дампа не проверен)"
+        return 0
+    fi
+    if ! dump_complete "$dst"; then
+        say "дамп оборван: вид $kind, $size байт, конца дампа нет — файл $dst негоден"
+        return 1
+    fi
+    say "дамп базы снят: $dst ($size байт, вид $kind, конец на месте)"
     return 0
 }
 
@@ -201,7 +212,7 @@ door_unmoved() {
     now_main=$(remote_tip "${STACK_BRANCH:-main}" || echo "не ответило")
     now_head=$(tree_head)
     if [ "$now_main" != "$SUBJ_MAIN" ] || [ "$now_head" != "$DEPLOY_SHA" ]; then
-        say "ОШИБКА: до пуша сдвинулось (${STACK_BRANCH:-main} ${SUBJ_MAIN:0:8} → ${now_main:0:8}, HEAD ${DEPLOY_SHA:0:8} → ${now_head:0:8}) — тега в хранилище нет, дамп остаётся: ${DB_DUMP:-<дампа нет>}"
+        say "ОШИБКА: до пуша сдвинулось (${STACK_BRANCH:-main} ${SUBJ_MAIN:0:8} → ${now_main:0:8}, HEAD ${DEPLOY_SHA:0:8} → ${now_head:0:8}) — тега в хранилище нет, дамп остаётся: ${DB_DUMPS[*]:-<дампа нет>}"
         return 1
     fi
 }
@@ -214,7 +225,7 @@ door_push() {
     local out branch="${STACK_BRANCH:-main}"
     if ! out=$(git push "$STACK_REMOTE" "refs/tags/$TAG" 2>&1); then
         printf '%s\n' "$out" | tee -a "$DEPLOY_LOG"
-        say "ОШИБКА: хранилище $STACK_REMOTE отказало в теге $TAG — тег стоит локально на ${DEPLOY_SHA:0:8}, в хранилище его нет; дамп остаётся: ${DB_DUMP:-<дампа нет>}; ветка не отправлена, миграции и службы не тронуты"
+        say "ОШИБКА: хранилище $STACK_REMOTE отказало в теге $TAG — тег стоит локально на ${DEPLOY_SHA:0:8}, в хранилище его нет; дамп остаётся: ${DB_DUMPS[*]:-<дампа нет>}; ветка не отправлена, миграции и службы не тронуты"
         return 1
     fi
     printf '%s\n' "$out" >> "$DEPLOY_LOG"
@@ -222,7 +233,7 @@ door_push() {
     [ "$DEPLOY_SHA" != "$SUBJ_MAIN" ] || { say "ветка $branch в $STACK_REMOTE уже на ${DEPLOY_SHA:0:8}"; return 0; }
     if ! out=$(git push "$STACK_REMOTE" "$DEPLOY_SHA:refs/heads/$branch" 2>&1); then
         printf '%s\n' "$out" | tee -a "$DEPLOY_LOG"
-        say "ОШИБКА: хранилище $STACK_REMOTE не приняло ветку $branch (тег $TAG в нём уже есть); дамп остаётся: ${DB_DUMP:-<дампа нет>}; миграции и службы не тронуты"
+        say "ОШИБКА: хранилище $STACK_REMOTE не приняло ветку $branch (тег $TAG в нём уже есть); дамп остаётся: ${DB_DUMPS[*]:-<дампа нет>}; миграции и службы не тронуты"
         return 1
     fi
     printf '%s\n' "$out" >> "$DEPLOY_LOG"
@@ -681,43 +692,61 @@ backup_script() {
     printf '%s\n' "$SCRIPT_DIR/../harness/demons/backup.sh"
 }
 
-# Дамп базы ПЕРЕД миграциями — точка отката схемы (И-1). Ключ пуст = продукт без базы;
-# это штатно и говорится вслух. Ключ задан, а дамп не снялся — выкат останавливается:
-# миграция без точки отката необратима.
+# Дампы баз ПЕРЕД миграциями — точка отката схемы (И-1). Базы называют два ключа, и снимается
+# каждая из обоих: база, названная только в одном, иначе шла бы в миграцию без копии. Оба пусты —
+# продукт без базы; это штатно и говорится вслух. Не снята хоть одна — выкат останавливается.
 dump_before_migrations() {
-    local db_count dump_lock lock_fd wait_sec="${BACKUP_LOCK_WAIT_SEC:-900}"
-    DB_DUMP=""
-    if [ -n "${STACK_DB_DUMP_CMD:-}" ]; then
-        DB_DUMP="${BACKUP_DIR:-/var/backups/harness}/перед-выкатом-$TAG/база.dump"
-        # Лок ночной копии: её уборка при полном диске не должна снять каталог, куда идёт этот дамп.
-        dump_lock="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/backup.lock"
-        mkdir -p "$(dirname "$dump_lock")"
-        exec {lock_fd}>> "$dump_lock"
-        flock -w "$wait_sec" "$lock_fd" || {
-            say "ночная копия идёт дольше $wait_sec с ($dump_lock) — дамп базы не снят, выкат остановлен до миграций; повтори, когда копия кончится"
-            exit 1
-        }
-        python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/copy_seal.py" start "$(dirname "$DB_DUMP")" || true
-        if ! snapshot_db "$DB_DUMP"; then
-            say "дамп базы не снят — выкат остановлен (И-1): миграции необратимы, откатывать схему было бы нечем"
-            exit 1
-        fi
-        python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/copy_seal.py" seal "$(dirname "$DB_DUMP")" \
-            || say "печать на дамп не поставлена — старых дампов он не заменит"
-        exec {lock_fd}>&-
-    elif [ -n "${BACKUP_DBS:-}" ]; then
-        # Баз несколько, а одна команда защищает одну: дампы всех снимает backup.sh
-        # (`--базы-в`). Код 0 без дампов — тоже отказ: «ноль без файлов» это выкат без копии.
-        DB_DUMP="${BACKUP_DIR:-/var/backups/harness}/перед-выкатом/${TAG#deploy-}-$(printf '%.8s' "${DEPLOY_SHA:-$(tree_head)}")"
-        db_count=$(printf '%s\n' "$BACKUP_DBS" | grep -c '[^[:space:]]' || true)
-        say "дампы всех баз: backup.sh --базы-в $DB_DUMP"
-        bash "$(backup_script)" --базы-в "$DB_DUMP" >> "$DEPLOY_LOG" 2>&1 \
-            && [ "$(find "$DB_DUMP" -maxdepth 1 -name 'db-*.dump' 2>/dev/null | wc -l)" -ge "$db_count" ] \
-            || { say "дампы баз не сняты (журнал: $DEPLOY_LOG) — выкат остановлен (И-1): миграции необратимы, откатывать схему было бы нечем"; exit 1; }
-        say "дампы баз сняты: $DB_DUMP"
-    else
-        say "STACK_DB_DUMP_CMD пуст — дампа базы перед миграциями нет; если у продукта есть база, заполни ключ в harness.conf"
+    DB_DUMPS=()
+    [ -z "${STACK_DB_DUMP_CMD:-}" ] || dump_by_command
+    [ -z "${BACKUP_DBS:-}" ] || dump_listed_dbs
+    [ "${#DB_DUMPS[@]}" -gt 0 ] \
+        || say "STACK_DB_DUMP_CMD и BACKUP_DBS пусты — дампа базы перед миграциями нет; если у продукта есть база, заполни ключ в harness.conf"
+}
+
+# База команды STACK_DB_DUMP_CMD. Вид её дампа любой: неопознанный судит порог размера, а
+# backup.sh от баз списка требует маркера конца всегда.
+dump_by_command() {
+    local dump dump_lock lock_fd why wait_sec="${BACKUP_LOCK_WAIT_SEC:-900}"
+    dump="${BACKUP_DIR:-/var/backups/harness}/перед-выкатом-$TAG/база.dump"
+    # Лок ночной копии: её уборка при полном диске не должна снять каталог, куда идёт этот дамп.
+    dump_lock="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/backup.lock"
+    mkdir -p "$(dirname "$dump_lock")"
+    exec {lock_fd}>> "$dump_lock"
+    flock -w "$wait_sec" "$lock_fd" || {
+        say "ночная копия идёт дольше $wait_sec с ($dump_lock) — дамп базы не снят, выкат остановлен до миграций; повтори, когда копия кончится"
+        exit 1
+    }
+    python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/copy_seal.py" start "$(dirname "$dump")" || true
+    if ! why=$(snapshot_db "$dump"); then
+        say "дамп базы не снят: база ключа STACK_DB_DUMP_CMD, причина: ${why#*  } — выкат остановлен (И-1): миграции необратимы, откатывать схему было бы нечем"
+        exit 1
     fi
+    printf '%s\n' "$why"
+    python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/copy_seal.py" seal "$(dirname "$dump")" \
+        || say "печать на дамп не поставлена — старых дампов он не заменит"
+    exec {lock_fd}>&-
+    DB_DUMPS+=("$dump")
+}
+
+# Базы списка BACKUP_DBS снимает backup.sh (`--базы-в`). Код 0 без дампов — тоже отказ:
+# «ноль без файлов» это выкат без копии.
+dump_listed_dbs() {
+    local dir out name why rc=0 db_count missing=""
+    dir="${BACKUP_DIR:-/var/backups/harness}/перед-выкатом/${TAG#deploy-}-$(printf '%.8s' "${DEPLOY_SHA:-$(tree_head)}")"
+    db_count=$(db_entries "$BACKUP_DBS" | wc -l)
+    say "дампы всех баз: backup.sh --базы-в $dir"
+    out=$(bash "$(backup_script)" --базы-в "$dir" 2>&1) || rc=$?
+    printf '%s\n' "$out" >> "$DEPLOY_LOG"
+    if [ "$rc" != 0 ] || [ "$(find "$dir" -maxdepth 1 -name 'db-*.dump' 2>/dev/null | wc -l)" -lt "$db_count" ]; then
+        while IFS=$'\t' read -r name _; do
+            [ -f "$dir/db-$name.dump" ] || missing="$missing $name"
+        done < <(db_entries "$BACKUP_DBS")
+        why=$(printf '%s\n' "$out" | grep -E 'НЕ бэкап|backup: ' | sed 's/^[0-9-]* [0-9:]*  //' | paste -sd';' || true)
+        say "дампы баз не сняты:${missing:- файлы есть, но набор не целый (повтор имени в списке или нет печати)}; причина: ${why:-backup.sh вышел кодом $rc без объяснения} (журнал: $DEPLOY_LOG) — выкат остановлен (И-1): миграции необратимы, откатывать схему было бы нечем"
+        exit 1
+    fi
+    say "дампы баз сняты: $dir"
+    DB_DUMPS+=("$dir")
 }
 
 # Адреса образов последнего живого выката — по одному на образ STACK_IMAGES: id из журнала
@@ -918,17 +947,23 @@ back_out_build() {
     name_db_restore
     exit 1
 }
+# Подсказка владельца написана про дамп команды: файлы списка называются всегда, каждый — своей
+# командой.
 name_db_restore() {
-    [ -n "$DB_DUMP" ] || return 0
-    say "схема базы НЕ откачена автоматически; дамп до миграций: $DB_DUMP"
-    if [ -n "${STACK_DB_RESTORE_HINT:-}" ]; then
-        say "восстановление руками (решение владельца): $STACK_DB_RESTORE_HINT"
-    elif [ -d "$DB_DUMP" ]; then
-        # Дампы всех баз (`--базы-в`): у каждой свой движок, одной команды на каталог нет.
-        say "восстановление руками (решение владельца): каждую базу — её дампом, командой её движка (psql или mysql): $(cd "$DB_DUMP" && ls db-*.dump 2>/dev/null | tr '\n' ' ')"
-    else
-        say "восстановление руками (решение владельца): pg_restore -U ${DB_ADMIN_USER:-<DB_ADMIN_USER не задан>} -d ${DB_ADMIN_USER:-<DB_ADMIN_USER не задан>} --clean $DB_DUMP"
-    fi
+    local dump file name admin="${DB_ADMIN_USER:-<DB_ADMIN_USER не задан>}" prefix="восстановление руками (решение владельца)"
+    [ -n "${DB_DUMPS[*]:-}" ] || return 0
+    say "схема базы НЕ откачена автоматически; дамп до миграций: ${DB_DUMPS[*]}"
+    [ -z "${STACK_DB_RESTORE_HINT:-}" ] || say "$prefix: $STACK_DB_RESTORE_HINT"
+    for dump in "${DB_DUMPS[@]}"; do
+        if [ -d "$dump" ]; then
+            for file in "$dump"/db-*.dump; do
+                name=$(basename "$file" .dump)
+                say "$prefix: $(restore_command "$file" "<пользователь ${name#db-}>" "<база ${name#db-}>")"
+            done
+        elif [ -z "${STACK_DB_RESTORE_HINT:-}" ]; then
+            say "$prefix: $(restore_command "$dump" "$admin" "$admin")"
+        fi
+    done
 }
 
 # Health циклом: попытка каждые 2 с, пока не выйдет потолок DEPLOY_HEALTH_WAIT_SEC (по умолчанию
@@ -1013,13 +1048,15 @@ install_product_cron() {
 # п. 7 с кодом 0, как у фронта и смоука: журнал итогов считает такой выкат живым (от него идут
 # откат и диапазон секретов), и код выхода не должен с ним спорить.
 reload_proxy() {
-    if [ -n "${STACK_PROXY_RELOAD_CMD:-}" ]; then
-        door_step proxy "$STACK_PROXY_RELOAD_CMD" && say "прокси перечитал конфиг" \
-            || { door_show_out; say "reload прокси упал ($DOOR_WHY) — сайт может отдавать старое"
-                 DEPLOY_CAVEATS="${DEPLOY_CAVEATS:+$DEPLOY_CAVEATS, }reload прокси упал"; }
-    else
+    if [ -z "${STACK_PROXY_RELOAD_CMD:-}" ]; then
         say "STACK_PROXY_RELOAD_CMD пуст — прокси не задан (честно пропущено)"
+        return 0
     fi
+    door_step proxy "$STACK_PROXY_RELOAD_CMD" && say "прокси перечитал конфиг" \
+        || { door_show_out; say "reload прокси упал ($DOOR_WHY) — сайт может отдавать старое"
+             DEPLOY_CAVEATS="${DEPLOY_CAVEATS:+$DEPLOY_CAVEATS, }reload прокси упал"; }
+    # Прежний ответ живости дан до смены прокси и о стеке за новым прокси не говорит.
+    health_ok optional || { say "после reload прокси стек не отвечает — иду в откат"; rollback_flow; }
 }
 
 # ── Предусловия, исполнитель шагов, тестовый этап, шаги прода (фаза 3б) ──────
@@ -1322,7 +1359,7 @@ door_preflight() { door_numbers_ok && door_build_keeps_prod_ok && door_limits_pa
 DOOR_STEP_PID=""   # шаг, идущий сейчас; его снимает door_on_exit
 DOOR_STEP_OUT=""   # файл вывода этого шага
 door_run_limited() {  # $1 имя шага, $2 каталог, $3 пользователь|пусто, $4 команда → код шага
-    local limit rc=0 runner=()
+    local limit rc=0 runner=() started=$SECONDS
     limit=$(door_limit_of "$1")
     DOOR_STEP_OUT=$(mktemp)
     [ -z "$3" ] || runner=(sudo -n -u "$3")
@@ -1334,9 +1371,12 @@ door_run_limited() {  # $1 имя шага, $2 каталог, $3 пользов
     cat "$DOOR_STEP_OUT" >> "$DEPLOY_LOG"
     DOOR_OUT=$(tail -n 20 "$DOOR_STEP_OUT")
     rm -f "$DOOR_STEP_OUT"
+    # 137 — KILL чей угодно: потолком он назван, только если шаг до потолка дожил.
+    [ "$rc" != 137 ] || [ "$((SECONDS - started))" -lt "$limit" ] || rc=124
     case "$rc" in
         0) DOOR_WHY="" ;;
-        124|137) DOOR_WHY="потолок $limit с" ;;
+        124) DOOR_WHY="потолок $limit с" ;;
+        137) DOOR_WHY="снят KILL до потолка $limit с (нехватка памяти или чужой сигнал)" ;;
         *) DOOR_WHY="код $rc: $(tail -n 1 <<<"$DOOR_OUT" | cut -c1-200)" ;;
     esac
     return "$rc"
@@ -1390,7 +1430,7 @@ prod_dirt_gate() {
     dirt=$(prod_dirt) || { say "ОШИБКА: не выкачено: репозиторий прода $PRODUCT_PATH не ответил при сверке правок — выкат отменён до пуша"; refuse_after_tag "репозиторий прода не ответил"; }
     [ -n "$dirt" ] || return 0
     say "ОШИБКА: не выкачено: на проде правки в $(paste -sd' ' <<<"$dirt") — ветка меняет те же файлы, pull упал бы после пуша; убери правки на проде"
-    [ -z "${DB_DUMP:-}" ] || say "пуша и тега в хранилище нет, дамп остаётся: $DB_DUMP"
+    [ -z "${DB_DUMPS[*]:-}" ] || say "пуша и тега в хранилище нет, дамп остаётся: ${DB_DUMPS[*]}"
     refuse_after_tag "на проде правки в файлах выката"
 }
 

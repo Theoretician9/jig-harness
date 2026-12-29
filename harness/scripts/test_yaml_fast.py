@@ -23,6 +23,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "scripts" / "lib"
 sys.path.insert(0, str(LIB))
+import demon_parts  # noqa: E402
+
 SMALL_FILES = 10
 SLOW = re.compile(r"\byaml\.safe_load\(|Loader=yaml\.SafeLoader\b")
 cases, failures = 0, 0
@@ -122,7 +124,7 @@ def test_renew_reads_map_once() -> None:
 
 
 def slow_readers(*names: str) -> list:
-    return [name for name in names if SLOW.search((ROOT / name).read_text(encoding="utf-8"))]
+    return [name for name in names if SLOW.search(demon_parts.text_at(ROOT / name))]
 
 
 def test_hot_readers() -> None:

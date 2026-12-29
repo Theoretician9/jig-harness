@@ -419,10 +419,11 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
 }
 
 # Вопрос Claude Code в окне доживающей смены не видит никто: новая смена ждала бы её работу часами.
-# Весть — новой смене и один раз на вопрос; в окно доживающей не уходит ничего. Метка окна
-# снимается, когда вопроса в нём нет.
+# Нетронутый запрос разрешения получает отказ, как в окне работающей: на нём доживающая держит
+# ротацию и ворота выката. О прочем — весть новой смене, один раз на вопрос и без клавиш. Метка
+# окна снимается, когда вопроса в нём нет.
 finishing_question_step() {
-    local found window print text mark
+    local found window print text mark rc
     if ! found=$(python3 "$HARNESS_SCRIPTS/lib/pane_question.py" finishing "$ROTATION_MAIN_SESSION" 2>&1); then
         say "окна доживающих на вопрос не проверены: ${found##*$'\n'}"
         return 0
@@ -433,8 +434,27 @@ finishing_question_step() {
     done
     while IFS=$'\t' read -r window print text <&3; do
         [ -n "$window" ] || continue
+        # Человек закроет вопрос сам; ушёл, не ответив, — без метки вопрос судит следующий обход.
+        if TMUX_SESSION="$window" person_at_window; then
+            say "к окну «$window» подключён человек, вопрос в нём — жду его"
+            continue
+        fi
         mark="$LOG_DIR/finishing-question.$window.told"
         [ "$(cat "$mark" 2>/dev/null || true)" != "$print" ] || continue
+        rc=0
+        PANE_REFUSAL=""
+        TMUX_SESSION="$window" pane_lock_run own_question_decline "$print" || rc=$?
+        case "$rc" in
+            0)  text="Прежняя смена «$window» стояла на запросе разрешения в своём окне — отклонил (Escape), она работает дальше."
+                say "$text"
+                jlog "finishing_question_declined" "${SESSION_ID:-?}" "$text"
+                TMUX_SESSION="$window" agent_prompt "$DECLINED_WORDS" || say "весть прежней смене об отклонённом запросе не дошла"
+                agent_prompt "[сторож сессий] $text" || say "весть новой смене об отклонённом запросе не дошла"
+                continue ;;
+            2|3) ;;  # не запрос разрешения, его касался человек, пауза либо Escape не помог
+            *)  say "вопрос в окне «$window»: Escape не подан (${PANE_REFUSAL:-окно не ответило}) — повторю на следующем прогоне"
+                continue ;;
+        esac
         say "$text"
         if agent_prompt "[сторож сессий] $text"; then
             printf '%s\n' "$print" > "$mark"
@@ -444,6 +464,8 @@ finishing_question_step() {
         fi
     done 3<<< "$found"
 }
+
+DECLINED_WORDS="[сторож сессий] Запрос разрешения в твоём окне отклонён: подтвердить его за человека нельзя, а ждать некому. Не повторяй ту же команду — сделай иначе или запиши блокер и бери другую работу."
 
 own_question_now() {
     PANE_QUESTION_SETTLE_SEC=0 python3 "$HARNESS_SCRIPTS/lib/pane_question.py" own "$TMUX_SESSION" 2>/dev/null
@@ -504,7 +526,7 @@ main_question_step() {
         case "$rc" in
             0)  say "смена стояла на $words — отклонил (Escape)"
                 jlog "main_question_declined" "${SESSION_ID:-?}" "смена стояла на $words — отклонён Escape"
-                agent_prompt "[сторож сессий] Запрос разрешения в твоём окне отклонён: подтвердить его за человека нельзя, а ждать некому. Не повторяй ту же команду — сделай иначе или запиши блокер и бери другую работу." \
+                agent_prompt "$DECLINED_WORDS" \
                     || say "весть смене об отклонённом запросе не дошла"
                 return 0 ;;
             2)  return 0 ;;

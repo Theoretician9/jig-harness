@@ -366,7 +366,8 @@ HEREDOC_OFFERS = ("#!/bin/bash\nset -euo pipefail\n"
 def rollback_archive(tmp: Path, returned: str, name: str = "стенд-20261225-081624-7-откат",
                      mode: str = "откат") -> str:
     """Архив отката стенда, чей журнал вернул реестр журналов с blob `returned`."""
-    archive = Path(tempfile.mkdtemp(prefix="копии-", dir=tmp)) / name
+    archive = tmp / "копии" / "раскладка" / name
+    write(tmp / "копии.conf", f'BACKUP_DIR="{tmp / "копии"}"\n')
     rel = "harness/config/journals.yaml"
     write(archive / "journal.tsv", f"# прогон 7 {mode} план=1 перекрыть=0\n"
           f"перекрыт\t{'b' * 40}\t{returned}\t{rel}\nготово\t-\t-\t{rel}\nитог\t-\t-\t1\n")
@@ -384,18 +385,22 @@ def case_g1_rollback(tmp: Path) -> None:
         t.add("scripts/legacy.sh", LEGACY + OTHER_LINE)
         return t, git(t.root, "hash-object", "harness/config/journals.yaml")
 
+    def judged(tree_: Tree, archive: str) -> tuple:
+        # Архив признаётся только из каталога копий, а его гейт берёт из конфига.
+        return tree_.gate("--rollback", archive, HARNESS_CONF=str(tmp / "копии.conf"))
+
     t, blob = tree()
     green("G1·долг вернул откат укладки (blob реестра — из журнала отката) → зелёный, сказано словами",
-          t.gate("--rollback", rollback_archive(tmp, blob)), "рост долга не судится")
+          judged(t, rollback_archive(tmp, blob)), "рост долга не судится")
     red_naming("G1·реестр правлен после отката (blob не из журнала) → рост долга красный",
-               t.gate("--rollback", rollback_archive(tmp, "c" * 40)), "вырос против HEAD")
+               judged(t, rollback_archive(tmp, "c" * 40)), "вырос против HEAD")
     red_naming("G1·архив не отката по имени → рост долга красный",
-               t.gate("--rollback", rollback_archive(tmp, blob, name="стенд-20261225-081624-7")), "вырос против HEAD")
+               judged(t, rollback_archive(tmp, blob, name="стенд-20261225-081624-7")), "вырос против HEAD")
     red_naming("G1·журнал архива — обновление, не откат → рост долга красный",
-               t.gate("--rollback", rollback_archive(tmp, blob, mode="обновление")), "вырос против HEAD")
+               judged(t, rollback_archive(tmp, blob, mode="обновление")), "вырос против HEAD")
     n = t.add("scripts/stray.sh", LEGACY + "# x\n" + OTHER_LINE)
     red_naming("G1·откат подтверждён, но писатель вне долга → красный с файлом:строкой",
-               t.gate("--rollback", rollback_archive(tmp, blob)), f"scripts/stray.sh:{n}")
+               judged(t, rollback_archive(tmp, blob)), f"scripts/stray.sh:{n}")
 
 
 def case_demon_parts(tmp: Path) -> None:

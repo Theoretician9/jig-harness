@@ -196,6 +196,12 @@ def case_unfit(root: Path) -> None:
     with s.lock(QUEUE_LOCK):
         refused(s, "файл-правят", patch, ("правят", INSTALLER), "--ждать-мин", "0")
     (s.pkg / INSTALLER).write_text(BASE, encoding="utf-8")
+    # Обрыв git оставил свой замок: git merge отказал бы лишь после ожидания очереди.
+    index_lock = s.pkg / ".git" / "index.lock"
+    index_lock.touch()
+    with s.lock(QUEUE_LOCK):
+        refused(s, "замок-индекса", patch, ("index.lock", "оборван"), "--ждать-мин", "0")
+    index_lock.unlink()
     # Файл сменился в другом месте: заплата легла бы со сдвигом строк, молча.
     commit(s.pkg, {INSTALLER: BASE.replace("bash\n", "bash\n# новая версия\n")})
     refused(s, "сменился", patch, ("сменился", INSTALLER, "--на-сменившийся"))

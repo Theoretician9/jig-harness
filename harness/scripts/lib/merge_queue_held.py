@@ -42,6 +42,41 @@ def return_unblocked(ctx: Context) -> None:
         unheld(request["ветка"], "помеха ушла")
 
 
+MAP_DISPUTE_KEY = "merge-queue:map-dispute"
+
+
+def told_dispute_file(ctx: Context) -> Path:
+    """Отказ, о котором тревога уже поднята: одна на спор, а не на каждую пачку."""
+    return ctx.queue_dir / "карта-спорит.json"
+
+
+def hold_map_branches(ctx: Context, refusal: str | None, entries: list, info: dict) -> list:
+    """До ворот: ff ветки, что правит карту, застрявшая карта основного не пропустит, и круг пропал бы.
+    Такие лежат, пока карту не закоммитят (return_unblocked). → остальные, спор им не мешает."""
+    if not isinstance(refusal, StuckMap):
+        return entries
+    stuck = [entry for entry in entries if set(branch_paths(ctx, entry)) & set(cards.MAP_FILES)]
+    told = told_dispute_file(ctx)
+    if stuck and not (told.exists() and json.loads(told.read_text(encoding="utf-8"))["отказ"] == refusal):
+        write_alarm(ctx, MAP_DISPUTE_KEY, "Очередь слияния: карта основного дерева не коммитится, ветки с картой лежат",
+                    f"{refusal}\nПоправить карту основного дерева: ветки встанут сами.")
+        write_json_atomic(told, {"отказ": refusal})
+    for entry in stuck:
+        refuse_green(ctx, entry, Stop(4, refusal, cards.dirty_map_files(ctx.project)), info)
+    return [entry for entry in entries if entry not in stuck]
+
+
+def watch_map_dispute(ctx: Context) -> None:
+    """Дежурный: карта закоммичена — тревога о споре гасится."""
+    told = told_dispute_file(ctx)
+    if (not told.exists() or cards.dirty_map_files(ctx.project)
+            or not (ctx.project / "scripts" / "alert-task.py").is_file()):
+        return
+    alarm_file(ctx, MAP_DISPUTE_KEY).unlink(missing_ok=True)
+    if call_alert(ctx, [f"--resolve={MAP_DISPUTE_KEY}"]) in (0, None):
+        told.unlink(missing_ok=True)
+
+
 def rebased_name(branch: str) -> str:
     return REBASED_PREFIX + branch.removeprefix(LEGACY_BRANCH_PREFIX)
 

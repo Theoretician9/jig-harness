@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -3546,6 +3547,8 @@ def case_d68() -> None:
 
 
 GUARD = "scripts/hooks/guard_bash.py"
+IMPACT = "scripts/update_impact.py"
+DISPATCHER = "scripts/tg-dispatcher.sh"
 
 
 def guard_release(split: bool) -> dict:
@@ -3609,6 +3612,66 @@ def case_d69() -> None:
                         len(said) == 1 and any(f.read_text(encoding="utf-8") == edit for f in saved), r.brief())
 
 
+def split_release(entry: str) -> tuple:
+    """Точка входа двумя выпусками: цельная, какой была до разреза, и с частями."""
+    parts = {str(p.relative_to(HERE.parent)): p.read_text(encoding="utf-8") for p in demon_parts.parts_of(HERE.parent, entry)}
+    if len(parts) < 2:
+        raise RuntimeError(f"{entry}: частей {len(parts)} — проба судит пустое")
+    return ({entry: demon_parts.text_at(HERE.parent / entry)},
+            {entry: (HERE.parent / entry).read_text(encoding="utf-8"), **parts})
+
+
+def impact_starts(s: Stand) -> tuple:
+    run = execute([sys.executable, str(s.proj / IMPACT), "--help"], s.env())
+    return run.rc == 0, run.brief()
+
+
+def dispatcher_starts(s: Stand) -> tuple:
+    """Диспетчер прочёл все части и дошёл до настроек; чата на стенде нет, поэтому в Telegram он не идёт."""
+    run = execute(["bash", str(s.proj / DISPATCHER)], s.env(TG_CHAT_ID=None, TG_TOKEN_FILE=None))
+    return "пуст TG_CHAT_ID" in run.err and "раскладка не закончена" not in run.err, run.brief()
+
+
+def case_d70() -> None:
+    """Разрез доезжает до копии: при обрыве на любой записи диспетчер канала и разбор обновлений
+    запускаются — прежние цельные либо новые со всеми частями; удержанная правка копии в цельном
+    файле работает без частей. Прочие разрезанные точки входа судит порядок укладки.
+    Ловит: точка входа легла раньше частей, и копия осталась без канала."""
+    for entry, starts in ((DISPATCHER, dispatcher_starts), (IMPACT, impact_starts)):
+        whole, split = split_release(entry)
+        neighbours = [HERE / "stack_freshness.py", *(p for p in (HERE / "lib").iterdir() if p.suffix in (".py", ".sh"))]
+
+        def copy_with_whole(s: Stand) -> bool:
+            for path in neighbours:
+                rel = str(path.relative_to(HERE.parent))
+                if rel not in split:
+                    put_file(s, rel, path.read_text(encoding="utf-8"))
+            return s.run(updater_plan(s, "а", whole)).rc == 0
+
+        for kill in range(1, len(split) + 1):
+            with Stand() as s:
+                first = copy_with_whole(s)
+                r = s.run(updater_plan(s, "б", split), HARNESS_LAYOUT_ARCHIVE=fwd_path(s), HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
+                alive, said = starts(s)
+                PROBE.check("D70", f"{entry}: обрыв после записи {kill} из {len(split)} — запускается",
+                            first and r.rc == -9 and alive, f"{r.rc}; {said}")
+        with Stand() as s:
+            copy_with_whole(s)
+            edit = whole[entry] + "\n# правка копии\n"
+            put_file(s, entry, edit)
+            r = s.run(updater_plan(s, "б", split))
+            alive, said = starts(s)
+            PROBE.check("D70", f"{entry}: правка копии в цельном файле удержана, и он запускается",
+                        r.rc == 0 and (s.proj / entry).read_text(encoding="utf-8") == edit and alive, said)
+    spec = importlib.util.spec_from_file_location("layout_door", DOOR)
+    door = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(door)
+    for entry in {**demon_parts.PARTS, **demon_parts.PY_PARTS}:
+        parts = [str(p.relative_to(HERE.parent)) for p in demon_parts.parts_of(HERE.parent, entry)]
+        laid = [e.rel for e in door.laying_order([types.SimpleNamespace(rel=rel) for rel in (entry, *parts)])]
+        PROBE.check("D70", f"{entry}: ложится после своих частей", bool(parts) and laid[-1] == entry, str(laid))
+
+
 def guard_plan(s: Stand, name: str, release: dict) -> list:
     return [("hooks" if rel == GUARD else group, src, rel) for group, src, rel in updater_plan(s, name, release)]
 
@@ -3641,7 +3704,7 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_d70, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 

@@ -59,9 +59,9 @@ RED124
 # Запускает демона фоном на стенде. $1 = предел в минутах (в harness.conf
 # стенда), $2 = подставной прогон. Печатает pid.
 start_daemon() {
-    printf 'NIGHTLY_GATES_MAX_MIN=%s\n' "$1" > "$T/harness.conf"
+    printf 'NIGHTLY_GATES_MAX_MIN=%s\n%s\n' "$1" "${SLOT_CONF:-}" > "$T/harness.conf"
     : > "$T/install.conf"; : > "$T/tg.log"; rm -f "$T/log"/nightly-gates-*.log
-    env -u NIGHTLY_GATES_MAX_MIN -u HARNESS_HOME \
+    env -u NIGHTLY_GATES_MAX_MIN -u HEAVY_SLOT_MAX_MIN -u HEAVY_SLOT_MAX_S -u HARNESS_HOME \
         HEARTBEAT_DIR="$T/hb" LOG_DIR="$T/log" PROJECT_DIR="$T/proekt" \
         TG_LOG="$T/tg.log" NIGHTLY_GATES_CMD="bash $T/$2" \
         HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
@@ -146,6 +146,29 @@ check "6 итог с кодом 124: строка итога в журнале �
 check "6 итог с кодом 124: весть с ключом nightly-gates:red" "$(has 'nightly-gates:red' "$T/tg.log")" \
       "в вести: «$(tr '\n' ' ' < "$T/tg.log")»"
 check "6 итог с кодом 124: ключа nightly-gates:broken нет" "$(has 'nightly-gates:broken' "$T/tg.log" | tr 01 10)" \
+      "в вести: «$(tr '\n' ' ' < "$T/tg.log")»"
+
+# (7) Место пула держится столько же, сколько идёт ночь: предел печатает настоящая обёртка пула.
+printf 'bash "%s" --состояние\nprintf "=== итог: зелёных 1, красных 0 ===\\n"\n' "$HERE/heavy-slot.sh" > "$T/slot.sh"
+SLOT_CONF='HEAVY_SLOT_MAX_MIN=2' start_daemon 7 slot.sh
+wait_daemon "$LAST_PID" 20
+check "7 предел места пула равен пределу ночи (7 мин), а не дневному (2 мин)" \
+      "$(has 'предел прогона 420 с' "$T/log"/nightly-gates-*.log)" \
+      "в журнале прогона: «$(grep -h 'предел прогона' "$T/log"/nightly-gates-*.log)»"
+
+start_daemon 1.5 slot.sh
+wait_daemon "$LAST_PID" 20
+check "7 дробный предел ночи (1.5) пул принимает: 120 с" "$(has 'предел прогона 120 с' "$T/log"/nightly-gates-*.log)" \
+      "в журнале прогона: «$(tail -3 "$T/log"/nightly-gates-*.log | tr '\n' ' ')»"
+
+# (8) Погас по внутреннему пределу — весть называет его, а не предел ночи.
+cat > "$T/inner.sh" <<'INNER'
+printf '  ок · первый\nheavy-slot: прогон держал место 3 дольше 7200 с — убит со всей группой\n'
+exit 124
+INNER
+start_daemon 1200 inner.sh
+wait_daemon "$LAST_PID" 20
+check "8 внутренний предел: весть называет 120 мин" "$(has 'упёрся в предел 120 мин' "$T/tg.log")" \
       "в вести: «$(tr '\n' ' ' < "$T/tg.log")»"
 
 if [ "$failed" = 0 ]; then echo "ПРОБА ЗЕЛЁНАЯ: случаев $total"; exit 0; fi

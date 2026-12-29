@@ -204,7 +204,7 @@ Edit/Write — the refusal prints the steps. Never disable the hook or weaken a 
 ## What is watching (built from the registry)
 
 <!-- AUTO:mechanisms -->
-1109 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 1009, daemons — 46, skills — 19, hooks — 35). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
+1163 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 1063, daemons — 46, skills — 19, hooks — 35). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
 <!-- /AUTO -->
 
 ---

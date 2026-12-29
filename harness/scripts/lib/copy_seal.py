@@ -102,14 +102,19 @@ def being_written(copy: Path, now: datetime) -> bool:
 
 def leftovers(where: Path, mask: str, now: datetime, keep: int, tight: bool) -> list:
     """Имена брошенных копий, которые можно убрать. Всегда — та, у которой не меньше keep неполных новее
-    с тем же дампом (без дампа — с теми же файлами): неудачные ночи подряд не копятся. При тесном диске
-    ещё и та, чей дамп есть в целой новее, а без дампа — чьи файлы есть в готовой или в более новой.
+    с теми же файлами: неудачные ночи подряд не копятся. При тесном диске ещё и та, чей дамп есть в
+    целой новее, а без дампа — чьи файлы есть в более новой или в готовой с дампом: место нужнее новому
+    дампу. Где базы нет, старая готовая свежую неполную не заменяет: имена те же, а данные старые.
     Копия, которую сейчас пишут, не отдаётся никогда."""
     names = [e.name for e in where.iterdir() if e.is_dir() and not e.is_symlink()
              and fnmatch.fnmatchcase(e.name, mask) and taken_at(e.name)]
     names.sort(key=taken_at, reverse=True)
     content = {n: {path for path, size in files_of(where / n).items() if size} for n in names}
     ready = [n for n in names if not (where / n / STARTED).exists()]
+
+    def replacing(name: str) -> list:
+        return [content[n] for n in ready if taken_at(n) > taken_at(name) or any(map(is_dump, content[n]))]
+
     dead, whole, newer = [], [], []
     for name in names:
         files = content[name]
@@ -118,8 +123,8 @@ def leftovers(where: Path, mask: str, now: datetime, keep: int, tight: bool) -> 
             whole += [files] if is_whole(where / name) else []
             continue
         covered = any(dumps <= other for other in whole) if dumps else \
-            any(files <= other for other in [content[n] for n in ready] + newer)
-        crowd = sum((dumps or files) <= other for other in newer) >= keep
+            any(files <= other for other in replacing(name) + newer)
+        crowd = sum(files <= other for other in newer) >= keep
         if (crowd or tight and covered) and not being_written(where / name, now):
             dead.append(name)
         else:

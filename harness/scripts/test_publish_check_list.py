@@ -38,6 +38,7 @@
 Боевые данные не читаются. Дверь мутации — PUBLISH_UNDER_TEST (копия publish.sh).
 
 Прогон (только фоном, через пул): bash scripts/heavy-slot.sh -- python3 scripts/test_publish_check_list.py [префикс случая…]
+[--шард i/N] [--список]; ворота гонят частями (check-shards.yaml).
 Итог: «ЧЕК-ЛИСТ ВЫПУСКА: случаев N, неудач M», код 0/1.
 """
 import json
@@ -51,6 +52,9 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from case_shards import take_shard  # noqa: E402
+
 PUBLISH = Path(os.environ.get("PUBLISH_UNDER_TEST") or HERE / "publish.sh")
 # Судьи, которых чек-лист зовёт рядом с собой (SCRIPTS_REAL стенда): настоящие, ссылкой.
 LINKED = ("build-public.py", "version.py", "check-release-notes.py", "check-public-clean.py",
@@ -1283,11 +1287,25 @@ CASES = [
 ]
 
 
+# Секунды долгих случаев на втором сервере — веса деления на шарды; прочие весят USUAL_SEC.
+USUAL_SEC = 5
+SLOW_SEC = {
+    "case_train_notes_file_judged": 20, "case_train_stage_push": 17, "case_train_unlocked_pair_not_trusted": 17,
+    "case_train_pair_no_queue_lock": 16, "case_runner_killed_with_train": 15, "case_train_typical_parallel_local": 14,
+    "case_train_stage_events": 13, "case_train_consent_call_keeps_failing": 11, "case_runner_parallel": 10,
+    "case_train_consent_call_retried": 10, "case_typical_red": 9, "case_train_typical_red_stops_gates": 9,
+    "case_runner_parallel_typical_red": 9, "case_stale_build_rebuilt": 9}
+
+
 def main() -> int:
     failed = 0
-    only = sys.argv[1:]
-    cases = [c for c in CASES if not only or any(c[0].startswith(o) for o in only)]
+    only, cases, listing = take_shard(sys.argv[1:], CASES, [SLOW_SEC.get(c[1].__name__, USUAL_SEC) for c in CASES])
+    cases = [c for c in cases if not only or any(c[0].startswith(o) for o in only)]
+    if listing:
+        print("\n".join(title for title, _ in cases))
+        return 0
     for title, case in cases:
+        started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="publish-checklist-probe-") as tmp:
             try:
                 case(Path(tmp))
@@ -1295,6 +1313,7 @@ def main() -> int:
             except (AssertionError, subprocess.TimeoutExpired) as err:
                 failed += 1
                 print(f"  ПЛОХО {title}: {err}", flush=True)
+        print(f"  секунд {time.monotonic() - started:.1f} · {case.__name__}", flush=True)
     print(f"ЧЕК-ЛИСТ ВЫПУСКА: случаев {len(cases)}, неудач {failed}")
     return 1 if failed else 0
 

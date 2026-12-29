@@ -19,7 +19,9 @@
 #
 # Запуск:
 #   check-secrets.sh [каталог]     # все учтённые файлы (по умолчанию $PROJECT_DIR)
-#   check-secrets.sh --staged      # только staged-содержимое (для pre-commit)
+#   check-secrets.sh --staged [каталог]
+#                                  # только staged-содержимое (для pre-commit);
+#                                  # без каталога — дерево, из которого позван
 #   check-secrets.sh --range <база>..<голова> [каталог]
 #                                  # только строки, ДОБАВЛЕННЫЕ диффом диапазона
 #   check-secrets.sh --selftest    # больной + здоровый случай во временном репо
@@ -1362,6 +1364,41 @@ SHIM
         return "$ok"
     }
 
+    # Случай 37. Без каталога --staged судит дерево вызова, а не то, что в паспорте: иначе
+    # секрет рабочего дерева или соседнего репозитория получает «чисто» по чужому индексу.
+    # Окружение дерево не подменяет, вне репозитория судить нечего — отказ, а не «чисто».
+    sluchai_derevo_vyzova() {
+        local S X kod vyvod ok=0 otkuda
+        stend_novyj; X=$(mktemp -d); mkdir -p "$X/scripts/lib" "$X/config" "$X/net" "$S/repo/sub"
+        cp "${BASH_SOURCE[0]}" "$X/scripts/check-secrets.sh"
+        cp "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh" "$X/scripts/lib/"
+        cp "$KONF_PUSTOJ" "$X/config/secret-sources.yaml"
+        git init -q "$X/pasport"; printf 'PROJECT_DIR="%s"\n' "$X/pasport" > "$X/install.conf"
+        iz_dereva() {  # $1 = откуда зовут, дальше — окружение вызова
+            local gde="$1"; shift; kod=0
+            vyvod=$(cd "$gde" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE GIT_CEILING_DIRECTORIES="$X" \
+                HARNESS_INSTALL_CONF="$X/install.conf" HARNESS_CONF=/dev/null "$@" \
+                bash "$X/scripts/check-secrets.sh" --staged 2>&1) || kod=$?
+        }
+        echo 'api_key="AB12cd34ef56"' > "$S/repo/staged.py"; git -C "$S/repo" add staged.py  # не-секрет
+        for otkuda in "$S/repo" "$S/repo/sub"; do
+            iz_dereva "$otkuda"
+            { [ "$kod" = 1 ] && grep -qF 'staged.py:1' <<< "$vyvod"; } \
+                || { echo "  секрет дерева вызова не пойман (код $kod): $vyvod"; ok=1; }
+        done
+        iz_dereva "$S/repo" GIT_DIR="$X/pasport/.git" GIT_WORK_TREE="$X/pasport" PROJECT_DIR="$X/pasport"
+        [ "$kod" = 1 ] || { echo "  окружение увело суд на чужое дерево (код $kod): $vyvod"; ok=1; }
+        iz_dereva "$X/net"
+        { [ "$kod" = 1 ] && grep -qF 'НЕ проверены' <<< "$vyvod"; } \
+            || { echo "  вне репозитория не отказ (код $kod): $vyvod"; ok=1; }
+        mv "$S/repo/staged.py" "$X/pasport/"; git -C "$X/pasport" add staged.py
+        echo 'чисто' > "$S/repo/staged.py"; git -C "$S/repo" add staged.py
+        iz_dereva "$S/repo"
+        { [ "$kod" = 0 ] && grep -qF "$S/repo" <<< "$vyvod"; } \
+            || { echo "  чистое дерево покраснело или не названо (код $kod): $vyvod"; ok=1; }
+        rm -rf "$S" "$X"; return "$ok"
+    }
+
     # ТАБЛИЦА СЛУЧАЕВ. Число печатается из её длины: рукописное «N/7» уже
     # разъезжалось с действительностью, и заметить это было некому.
     SLUCHAI=(
@@ -1401,6 +1438,7 @@ SHIM
         "локаль вызывающего не меняет вердикт (4 знака = 8 байт):sluchai_lokal_vyzyvayushchego"
         "пароль приложения почты рядом со словом — красный:sluchai_parol_prilozheniya"
         "директивы sshd не пароль приложения, пароль рядом с ними — красный:sluchai_direktivy_sshd"
+        "без каталога --staged судит дерево вызова:sluchai_derevo_vyzova"
     )
 
     vsego=${#SLUCHAI[@]}
@@ -1439,7 +1477,15 @@ elif [ "${1:-}" = "--range" ]; then
     MODE=range; RANGE="$2"; shift 2
 fi
 REPO="${1:-}"
-if [ -z "$REPO" ]; then
+if [ -z "$REPO" ] && [ "$MODE" = staged ]; then
+    # Индекс у каждого рабочего дерева свой: паспорт назвал бы основное, и секрет соседнего
+    # получил бы «чисто». GIT_DIR вызывающего увёл бы суд так же; GIT_INDEX_FILE остаётся —
+    # при коммите по путям git кладёт туда то, что войдёт в коммит.
+    unset GIT_DIR GIT_WORK_TREE
+    REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+        echo "check-secrets: $PWD — не рабочее дерево git: секреты НЕ проверены"; exit 1; }
+    echo "check-secrets: сужу индекс $REPO"
+elif [ -z "$REPO" ]; then
     # Каталог сканирования — СТРОГО из паспорта установки, мимо окружения:
     # сторожу инварианта И-3 окружение не хозяин. Переменная с родовым именем
     # PROJECT_DIR увела бы проверку секретов на чужое дерево, и она молча

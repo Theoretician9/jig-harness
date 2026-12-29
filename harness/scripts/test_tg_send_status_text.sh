@@ -96,6 +96,10 @@ send() {  # $1 = паспорт, $2 = harness.conf, дальше доводы д
         bash "$STAND_PROJECT/scripts/tg_send.sh" "$@" > "$OUTPUT" 2>&1 || rc=$?
     printf '%s\n' "$rc"
 }
+sent_check() {  # case_check для кода двери; при провале — её вывод и отказ: без них разбор идёт вслепую
+    case_check "$@"
+    [ "$2" = "$3" ] || { cat "$OUTPUT"; tail -n 1 "$LOG/tg_failures.log"; } 2>/dev/null | sed 's/^/        дверь: /'
+}
 markup_of_call() { sed -n "${1}p" "$CURL_LOG"; }
 has_live_map() { grep -qF 'Живая карта' "$CURL_LOG" && echo да || echo нет; }
 
@@ -105,12 +109,12 @@ WORDS="Сделано: проба статуса словами зелёная, 
 PLAIN="Демон резервной копии жив, копия за 03:00 на месте."
 
 echo "── условие стенда: собранный статус несёт кнопку ──"
-case_check "контроль: --статус без текста доставлен, код 0" "0" "$(send "$MAIN" "$HTTPS" --статус)"
+sent_check "контроль: --статус без текста доставлен, код 0" "0" "$(send "$MAIN" "$HTTPS" --статус)"
 case_check "контроль: сборщик позван" "да" "$(grep -q -- '--json' "$BUILDER_LOG" && echo да || echo нет)"
 case_check "контроль: собранный статус несёт «Живая карта»" "да" "$(has_live_map)"
 
 echo "── (1) статус словами: доставлен с кнопкой, сборщик не позван ──"
-case_check "БОЛЬНОЙ СЛУЧАЙ: --статус «<текст>» доставлен, код 0" "0" "$(send "$MAIN" "$HTTPS" --статус "$WORDS")"
+sent_check "БОЛЬНОЙ СЛУЧАЙ: --статус «<текст>» доставлен, код 0" "0" "$(send "$MAIN" "$HTTPS" --статус "$WORDS")"
 case_check "curl позван один раз" "1" "$(lines_in "$CURL_LOG")"
 case_check "БОЛЬНОЙ СЛУЧАЙ: под статусом словами кнопка «Живая карта»" "да" "$(has_live_map)"
 case_check "кнопка ведёт на /puls панели" "да" \
@@ -129,28 +133,32 @@ send_with_slow_writer() (
     export -f printf
     send "$@"
 )
-case_check "БОЛЬНОЙ СЛУЧАЙ 23.12: статус тремя строками при медленном писателе доставлен, код 0" "0" \
+sent_check "БОЛЬНОЙ СЛУЧАЙ 23.12: статус тремя строками при медленном писателе доставлен, код 0" "0" \
     "$(send_with_slow_writer "$MAIN" "$HTTPS" --статус "${WORDS//. /.$'\n'}")"
 case_check "curl позван один раз" "1" "$(lines_in "$CURL_LOG")"
+# Под systemd SIGPIPE игнорируется, и писатель закрытой трубы не умирает, а жалуется.
+send_ignoring_sigpipe() ( trap '' PIPE; send_with_slow_writer "$@" )
+sent_check "БОЛЬНОЙ СЛУЧАЙ 26.12: то же при игнорируемом SIGPIPE — доставлен, код 0" "0" \
+    "$(send_ignoring_sigpipe "$MAIN" "$HTTPS" --статус "${WORDS//. /.$'\n'}")"
 
 echo "── (2) без кнопки: обычный текст, групповой чат, панель без https ──"
-case_check "контроль: обычный текст доставлен" "0" "$(send "$MAIN" "$HTTPS" "$PLAIN")"
+sent_check "контроль: обычный текст доставлен" "0" "$(send "$MAIN" "$HTTPS" "$PLAIN")"
 case_check "обычный текст — без кнопки" "-" "$(markup_of_call 1)"
-case_check "контроль: статус словами в групповой чат доставлен" "0" "$(send "$GROUP" "$HTTPS" --статус "$WORDS")"
+sent_check "контроль: статус словами в групповой чат доставлен" "0" "$(send "$GROUP" "$HTTPS" --статус "$WORDS")"
 case_check "групповой чат — без кнопки (web_app только в личном)" "-" "$(markup_of_call 1)"
-case_check "контроль: статус словами при http-панели доставлен" "0" "$(send "$MAIN" "$HTTP" --статус "$WORDS")"
+sent_check "контроль: статус словами при http-панели доставлен" "0" "$(send "$MAIN" "$HTTP" --статус "$WORDS")"
 case_check "панель без https — без кнопки" "-" "$(markup_of_call 1)"
 
 echo "── (3) смысл прежнего отказа: потолок статуса тексту не достаётся ──"
-case_check "статус без трёх частей — отказ" "4" "$(send "$MAIN" "$HTTPS" --статус "$PLAIN")"
+sent_check "статус без трёх частей — отказ" "4" "$(send "$MAIN" "$HTTPS" --статус "$PLAIN")"
 case_check "отказ назвал три части" "да" "$(grep -qF 'Сделано / Делается / Дальше' "$OUTPUT" && echo да || echo нет)"
 case_check "транспорт не позван" "0" "$(lines_in "$CURL_LOG")"
 # Каждая часть нужна сама по себе: двух из трёх мало.
-case_check "статус без «Сделано» — отказ" "4" \
+sent_check "статус без «Сделано» — отказ" "4" \
     "$(send "$MAIN" "$HTTPS" --статус "Делается: проба. Дальше: живая проверка.")"
-case_check "статус без «Делается» — отказ" "4" \
+sent_check "статус без «Делается» — отказ" "4" \
     "$(send "$MAIN" "$HTTPS" --статус "Сделано: проба зелёная. Дальше: живая проверка.")"
-case_check "статус без «Дальше» — отказ" "4" \
+sent_check "статус без «Дальше» — отказ" "4" \
     "$(send "$MAIN" "$HTTPS" --статус "Сделано: проба зелёная. Делается: живая проверка.")"
 HEADED=$(python3 -c "
 body = '\n'.join(f'строка {i}: сделано то и это, проверено числом' for i in range(60))
@@ -159,11 +167,11 @@ printf 'PANEL_URL="https://panel.stand.example"\nSTATUS_WIDGET="0"\nSTATUS_PICTU
     > "$STAND/harness-wide.conf"
 case_check "условие: текст ${#HEADED} зн. с тремя заголовками, выше 1800 и ниже потолка статуса 3000" "да" \
     "$([ "${#HEADED}" -gt 1800 ] && [ "${#HEADED}" -lt 3000 ] && echo да || echo нет)"
-case_check "БОЛЬНОЙ СЛУЧАЙ 03.11: ручной текст с заголовками судится потолком вести 1800 — отказ" "4" \
+sent_check "БОЛЬНОЙ СЛУЧАЙ 03.11: ручной текст с заголовками судится потолком вести 1800 — отказ" "4" \
     "$(send "$MAIN" "$STAND/harness-wide.conf" --статус "$HEADED")"
 case_check "в отказе потолок вести 1800" "да" "$(grep -qF 'потолке 1800' "$OUTPUT" && echo да || echo нет)"
 case_check "транспорт не позван" "0" "$(lines_in "$CURL_LOG")"
-case_check "два текста после --статус — отказ вызова" "1" "$(send "$MAIN" "$HTTPS" --статус "$WORDS" "$WORDS")"
+sent_check "два текста после --статус — отказ вызова" "1" "$(send "$MAIN" "$HTTPS" --статус "$WORDS" "$WORDS")"
 
 if [ "$CASES_FAILED" -eq 0 ]; then
     printf '\nПРОБА ЗЕЛЁНАЯ: случаев %d\n' "$CASES_PATHS"; exit 0

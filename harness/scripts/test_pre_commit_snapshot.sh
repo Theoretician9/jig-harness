@@ -182,6 +182,8 @@ g() { git -C "$S" -c user.name=proba -c user.email=proba@stend -c core.quotepath
 # HARNESS_CONF читают и хук стенда, и гейты, и сама проба.
 g show HEAD:harness/config/harness.conf | sed 's/^PRODUCT_ALIASES=.*/PRODUCT_ALIASES="probeprodukt"/' > "$T/harness.conf"
 grep -q '^PRODUCT_ALIASES="probeprodukt"$' "$T/harness.conf" || { echo "ПЛОХО: в шаблоне нет PRODUCT_ALIASES"; echo "ИТОГ: путей 1, неудач 1"; exit 1; }
+# Архив отката дверь берёт только из каталога копий.
+echo "BACKUP_DIR=\"$T/копии\"" >> "$T/harness.conf"
 export HARNESS_CONF="$T/harness.conf"
 cp "$GATE" "$S/scripts/pre-commit-gate.sh"
 cp "$WRITERS" "$S/scripts/check-event-writers.py"

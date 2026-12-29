@@ -66,11 +66,15 @@ for о in отрезки:
 '''
 # Режим «кэш» только смотрит, «скачать» качает, если в кэше нет.
 МОДЕЛЬ_В_КЭШЕ = r'''
-import sys
+import os, sys
 from faster_whisper import download_model
 имя, режим = sys.argv[1], sys.argv[2]
 try:
-    print(download_model(имя, local_files_only=True))
+    путь = download_model(имя, local_files_only=True)
+    # Без сети отдаётся и снимок оборванной закачки.
+    if not os.path.isfile(os.path.join(путь, "model.bin")):
+        raise FileNotFoundError(f"снимок {путь} не докачан: нет model.bin")
+    print(путь)
 except Exception:
     if режим != "скачать":
         raise

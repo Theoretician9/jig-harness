@@ -8,7 +8,8 @@
 #
 # Признак коммита укладки — архив прогона в HARNESS_LAYOUT_COMMIT, и каждый путь коммита
 # — blob описи копии (.layout-manifest) или «снят» журнала архива. Чужой путь, правленный
-# путь описи или голое имя переменной режим снимают: полные гейты идут.
+# путь описи или голое имя переменной режим снимают: полные гейты идут. Так же судится коммит
+# отката (HARNESS_LAYOUT_ROLLBACK): каждый путь — ровно то, что вернул журнал отката.
 #
 # Стенд — свой каталог: репозиторий с одним хуком, его библиотекой и дверью секретов;
 # первый гейт полного пути (гигиена контекста) подменён медленной заглушкой с меткой.
@@ -41,7 +42,9 @@ LOG_DIR="$T/log"
 STATE_DIR="$T/state"
 EOF
 export HARNESS_INSTALL_CONF="$T/install.conf"
-unset PROJECT_DIR LOG_DIR STATE_DIR INSTALL_CONF GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE \
+echo "BACKUP_DIR=\"$T/копии\"" > "$T/harness.conf"
+export HARNESS_CONF="$T/harness.conf"
+unset BACKUP_DIR PROJECT_DIR LOG_DIR STATE_DIR INSTALL_CONF GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE \
       HARNESS_LAYOUT_COMMIT HARNESS_LAYOUT_ROLLBACK HARNESS_COMMIT_MAP_ONLY HEAVY_SLOT_HELD
 
 cp -r "$HERE/lib/." "$S/scripts/lib/"
@@ -141,6 +144,44 @@ case_check "полные гейты не званы" "$(! full_gates_called; ech
 case_check "в коммите $LAID путей и снятие old.txt" \
     "$([ "$(g show --name-only --format= HEAD | grep -c .)" = $((LAID + 1)) ]; echo $?)"
 case_check "own.txt остался грязным" "$([ -n "$(g status --porcelain -- own.txt)" ]; echo $?)"
+
+echo "── 6. коммит отката: чужой и правленный после отката путь — полные гейты"
+unset HARNESS_LAYOUT_COMMIT
+echo 0 > "$T/slow"
+LAYOUT_REV="$(g rev-parse HEAD)"
+BACK="$ARCH-откат"
+mkdir -p "$BACK"
+echo "уйдёт" > "$S/old.txt"
+{ echo "# прогон 1 откат план=$((LAID + 1)) перекрыть=0"
+  printf 'возвращён\t-\t%s\told.txt\nготово\t-\t-\told.txt\n' "$(git hash-object "$S/old.txt")"
+  for p in "${LAID_PATHS[@]}"; do
+      printf 'снят\t%s\t-\t%s\nготово\t-\t-\t%s\n' "$(g rev-parse "HEAD:$p")" "$p" "$p"
+  done
+  printf 'итог\t-\t-\t%s\n' "$((LAID + 1))"; } > "$BACK/journal.tsv"
+( cd "$S" && rm -- "${LAID_PATHS[@]}" )
+export HARNESS_LAYOUT_ROLLBACK="$BACK"
+back_to_layout() { g reset -q --soft "$LAYOUT_REV"; g reset -q; }
+commit_paths old.txt own.txt
+case_check "чужой own.txt в коммите отката — полные гейты званы" "$(full_gates_called; echo $?)"
+back_to_layout
+echo "правка после отката" > "$S/old.txt"
+commit_paths old.txt "${LAID_PATHS[0]}"
+case_check "путь правлен после отката — полные гейты званы" "$(full_gates_called; echo $?)"
+back_to_layout
+echo "уйдёт" > "$S/old.txt"
+mkdir -p "$T/чужое" && cp -r "$BACK" "$T/чужое/"
+HARNESS_LAYOUT_ROLLBACK="$T/чужое/${BACK##*/}"
+commit_paths old.txt "${LAID_PATHS[@]}"
+case_check "журнал отката вне каталога копий — полные гейты званы" "$(full_gates_called; echo $?)"
+back_to_layout
+HARNESS_LAYOUT_ROLLBACK="$BACK"
+
+echo "── 7. коммит отката целиком — только секреты, в пределе $LIMIT_SEC с"
+echo "$SLOW_SEC" > "$T/slow"
+commit_paths old.txt "${LAID_PATHS[@]}"
+case_check "коммит отката удался (код 0, не 124)" "$([ "$RC" = 0 ]; echo $?)"
+case_check "коммит отката: полные гейты не званы" "$(! full_gates_called; echo $?)"
+case_check "история вернулась к виду до укладки" "$(g diff --quiet "$BASE" HEAD; echo $?)"
 
 echo "ИТОГ: путей $total, неудач $fails"
 [ "$fails" = 0 ]

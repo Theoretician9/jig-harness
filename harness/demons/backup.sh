@@ -38,6 +38,8 @@ umask 077
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
+# shellcheck disable=SC1091
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/db_dumps.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 [ -r "$INSTALL_CONF" ] || { echo "backup: нет $INSTALL_CONF — установка не завершена (01-SPEC §0)"; exit 1; }
@@ -48,51 +50,8 @@ konf_zagruzit
 : "${PROJECT_DIR:?пуст PROJECT_DIR}" "${HEARTBEAT_DIR:?пуст HEARTBEAT_DIR}" "${LOG_DIR:?пуст LOG_DIR}"
 : "${BACKUP_DIR:?пуст BACKUP_DIR}" "${BACKUP_KEEP_DAYS:?пуст BACKUP_KEEP_DAYS}"
 
-# Дамп ДОЧИТАН до конца? Каждый дампер завершает текстовый вывод своей строкой
-# (pg_dump — «PostgreSQL database dump complete», mysqldump — «-- Dump completed
-# on …»); её отсутствие значит обрыв — кончилось место, упал контейнер, порвалась
-# труба. Обрыв даёт файл, который «не пуст» и потому проходил проверку `[ -s ]`.
-# Вид дампа узнаётся по шапке, а не по команде из BACKUP_DBS: команда бывает
-# любой обёрткой. Новый движок — строка в таблице. Таблица: шапка<TAB>маркер конца.
-# Шапка не опознана (или дамп из одних переводов строк) — маркер PostgreSQL, как
-# было до таблицы: пустой маркер совпал бы с любым файлом и объявил обрыв целым.
-# Улика 10.09.2026 (ревизия харнеса): у git-бэкапа рядом стоит настоящий
-# `bundle verify`, у tar — `tar -tzf`, а у базы — только «файл не пустой».
-# Улика 09.11.2026: дамп MySQL всегда считался оборванным — маркер знал один движок.
-DEFAULT_END_MARKER='PostgreSQL database dump complete'
-DUMP_END_MARKERS=$'^-- PostgreSQL database dump$\tPostgreSQL database dump complete
-^-- (MySQL|MariaDB) dump\t-- Dump completed on'
-
-dump_end_marker() { # $1 = файл дампа → печатает маркер конца для его вида
-    local head_re marker head_txt
-    head_txt=$(head -c 4096 "$1" 2>/dev/null)
-    while IFS=$'\t' read -r head_re marker; do
-        if [ -n "$marker" ] && grep -qE "$head_re" <<< "$head_txt"; then
-            printf '%s\n' "$marker"; return 0
-        fi
-    done <<< "$DUMP_END_MARKERS"
-    printf '%s\n' "$DEFAULT_END_MARKER"
-}
-
-# Двоичный дамп pg_dump -Fc (шапка «PGDMP») текстового маркера конца не несёт.
-# Каждый его блок данных pg_dump закрывает куском нулевой длины — WriteInt(0):
-# байт знака и четыре байта нуля; последний элемент оглавления без данных тоже
-# кончается нулями смещения. Целый файл кончается пятью нулевыми байтами, обрыв
-# посреди куска данных — почти никогда.
-binary_dump_complete() { # $1 = файл дампа -Fc → rc 0, если конец на месте
-    [ "$(tail -c 5 "$1" | od -An -tx1 | tr -d ' \n')" = 0000000000 ]
-}
-
-дамп_дочитан() { # $1 = файл дампа → rc 0, если конец на месте
-    [ -s "$1" ] || return 1
-    if [ "$(head -c 5 "$1")" = PGDMP ]; then binary_dump_complete "$1"; return; fi
-    # Хвоста довольно: маркер стоит последней строкой, а дамп бывает в гигабайты.
-    # Без трубы в grep -q: он выходит на первом совпадении, писатель ловит SIGPIPE, и под
-    # pipefail целый дамп объявлялся бы оборванным.
-    local tail_txt
-    tail_txt=$(tail -c 4096 "$1" 2>/dev/null)
-    [[ "$tail_txt" == *"$(dump_end_marker "$1")"* ]]
-}
+# Судья конца дампа — общий с дверью выката.
+дамп_дочитан() { dump_complete "$1"; }
 
 # Ручные копии, положенные файлами рядом с каталогами ночных копий («до-выката»,
 # «перед-уборкой»): ротация их НЕ УБИРАЕТ — файл с таким именем клали руками
@@ -198,7 +157,7 @@ done <<< "$PRE_DEPLOY_ROWS"
     [ "$ne_smog" = 0 ]
 }
 
-# Неполных копий — не больше трёх новейших: ночи, где отказывает посторонний шаг, забили бы диск,
+# Неполных копий одного состава — не больше трёх новейших: ночи, где отказывает посторонний шаг, забили бы диск,
 # на котором стоит и база. При занятом диске они ещё и освобождают место новой; что можно отдать,
 # решает copy_seal.py: дамп базы — только когда есть целая копия новее. Дамп выката идёт под тем
 # же локом, что и ночь, поэтому пишущихся каталогов рядом нет.
@@ -556,27 +515,26 @@ fi
 # (см. шаг 5). Число неудач — в DB_FAILURES.
 дампы_баз() { # $1 = каталог, куда класть db-<имя>.dump
     DB_FAILURES=0
-    local entry db_name db_cmd
-    while IFS= read -r entry; do
-        entry=$(printf '%s' "$entry" | sed 's/^ *//;s/ *$//')
-        [ -n "$entry" ] || continue
-        db_name="${entry%%=*}"; db_cmd="${entry#*=}"
+    local db_name db_cmd draft
+    while IFS=$'\t' read -r db_name db_cmd; do
+        # Имя дампа получает только дочитанный: убитый посреди дампа прогон иначе оставил бы обрывок,
+        # который уборка сочла бы заменой прежнему полному.
+        draft="$1/db-$db_name.dump.НЕПОЛНЫЙ"
         # </dev/null: иначе команда дампа съела бы остальные строки списка.
-        if bash -c "$db_cmd" > "$1/db-$db_name.dump" 2>/dev/null </dev/null \
-           && дамп_дочитан "$1/db-$db_name.dump"; then
+        if bash -c "$db_cmd" > "$draft" 2>/dev/null </dev/null && дамп_дочитан "$draft" \
+           && mv "$draft" "$1/db-$db_name.dump"; then
             say "5. база $db_name: $(du -h "$1/db-$db_name.dump" | cut -f1) (маркер конца дампа на месте)"
-        elif [ -s "$1/db-$db_name.dump" ]; then
+        elif [ -s "$draft" ]; then
             # Не удаляем: обрывок иногда всё, что осталось, — но имя обязано
             # кричать, что восстанавливаться из него нельзя.
-            mv "$1/db-$db_name.dump" "$1/db-$db_name.dump.НЕПОЛНЫЙ"
             say "5. база $db_name: дамп ОБОРВАН (нет маркера конца) — сохранён как .НЕПОЛНЫЙ, это НЕ бэкап"
             DB_FAILURES=$((DB_FAILURES + 1))
         else
             say "5. база $db_name: дамп ПУСТ или команда упала — это НЕ бэкап"
-            rm -f "$1/db-$db_name.dump"
+            rm -f "$draft"
             DB_FAILURES=$((DB_FAILURES + 1))
         fi
-    done <<< "$BACKUP_DBS"
+    done < <(db_entries "$BACKUP_DBS")
 }
 
 # База продукта по данным установки, когда BACKUP_DBS пуст. Продукт с базой

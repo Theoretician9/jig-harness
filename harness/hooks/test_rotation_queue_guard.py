@@ -539,9 +539,9 @@ def main() -> int:
 
     print("── справка сторожей каталога ──")
     # Ввод открыт и пуст: без ветки справки хук ждёт его до предела вызова.
-    # guard_bash.py судит своя проба.
+    # guard_bash.py судит своя проба; *_cases.py — случаи проб, их хуком не зовут.
     made = stand()
-    hooks = {p.name: p for p in sorted(HERE.glob("*.py")) if not p.name.startswith("test_") and p.name != "guard_bash.py"}
+    hooks = {p.name: p for p in sorted(HERE.glob("*.py")) if not p.name.startswith("test_") and not p.name.endswith("_cases.py") and p.name != "guard_bash.py"}
     hooks["rotation_queue_guard.py"] = GUARD
     check("список сторожей собран", True, len(hooks) > 1)
     started = {name: subprocess.Popen([sys.executable, str(path), "--help"], env=made["env"], text=True,

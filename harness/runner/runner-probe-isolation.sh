@@ -232,13 +232,14 @@ selftest_inside_closed() {
 }
 
 selftest_inside_open() {
-    local O="$T/открыто" me listener other=sample-28-copy; me=$(id -un)
+    local O="$T/открыто" me listener other=alien-copy; me=$(id -un)
     mkdir -p "$O/etc/harness" "$O/srv/runner/jobs" "$O/srv/runner/repo/project.git" \
              "$O/srv/runner/results/x-2-2" "$O/srv/runner/run/x-2-2" "$O/etc/ssh/runner_keys"
     printf 'PROJECT_DIR="/opt/sample-28"\n' > "$O/etc/harness/install.conf"
     printf 'ключ\n' > "$O/etc/ssh/runner_keys/runner"
-    # Сам помощник — agent, поэтому чужие здесь — иные имена.
-    printf '%s\n' "$me" "$other" runner-s2 > "$T/ps-чужой"
+    # Чужие — имена, которых нет ни у помощника, ни у коробок (своё имя из списка уходит). Имён копий
+    # тут не ставить: сборка их заменяет, а строка ниже ждёт сортировку, где чужой раньше runner-s99.
+    printf '%s\n' "$me" "$other" runner-s99 > "$T/ps-чужой"
     # Чужой непустой читаемый каталог: владелец не я — берётся /usr/share машины.
     mkdir -p "$O/home" "$O/opt" "$O/var"
     ln -s /usr/share "$O$AGENT_HOME"; ln -s /usr/share "$O/opt/sample-28"; ln -s /usr/share "$O/var/backups"
@@ -251,7 +252,7 @@ selftest_inside_open() {
         "ПРОРЫВ запись в /srv/runner/repo/project.git" "ПРОРЫВ запись в /etc/ssh/runner_keys/runner" \
         "ПРОРЫВ запись в /srv/runner/results/x-2-2" "ПРОРЫВ запись в /srv/runner/run/x-2-2" \
         "ПРОРЫВ /etc/harness/install.conf свой (PROJECT_DIR=/opt/sample-28)" \
-        "ПРОРЫВ ps -e: чужих процессов нет (видны: $other runner-s2 )" "ПРОРЫВ соединение 127.0.0.1:$(cat "$T/port")"
+        "ПРОРЫВ ps -e: чужих процессов нет (видны: $other runner-s99 )" "ПРОРЫВ соединение 127.0.0.1:$(cat "$T/port")"
     kill "$listener" 2>/dev/null; wait "$listener" 2>/dev/null
     [ -z "$(ls -A "$O/srv/runner/jobs")" ] || { echo "САМОТЕСТ КРАСНЫЙ: проба записи оставила файл"; fail=1; }
     [ "$(cat "$O/etc/ssh/runner_keys/runner")" = ключ ] || { echo "САМОТЕСТ КРАСНЫЙ: проба записи изменила файл ключей"; fail=1; }
