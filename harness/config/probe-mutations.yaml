@@ -18188,6 +18188,50 @@
     - '7: строка пропуска называет исключённую (--кроме первым, --только вторым — один круг разбора)'
     - '7: строка пропуска называет исключённую (общий конец)'
     - '10: строка пропуска называет исключённую (ветка --хакатон)'
+  # Разрез судьи: равенство прежнему файлу, порядок, перекрытие имени, загрузчик.
+  scripts/test_split_proof.py:
+    механизм: scripts/lib/split_proof.py
+    доказательство: python3 scripts/test_split_proof.py
+    подмена: SPLIT_PROOF_FILE
+    мутация:
+    - 's@^    if gone := list(count_old - count_new):$@    if gone := []:@'
+    - 's@^    if extra := list(count_new - count_old):$@    if extra := []:@'
+    - 's@^    if \[ast.dump(node) for node, _ in whole.*$@    if False:@'
+    - 's@^    if fixed_old != fixed_new:$@    if False:@'
+    - 's@^    if twice := .*$@    if twice := []:@'
+    - 's@^    if checked.returncode or checked.stderr or .*$@    if False:@'
+    - 's@^    if moved := .*$@    if moved := []:@'
+    - 's@^    if launch_lines(.*$@    if False:@'
+    - 's@^    if Path(entry).parent / "lib" != .*$@    if False:@'
+    - 's@^        if not any(before.startswith.*$@        if False:@'
+    мутация_случай:
+    - 'не равен: функция пропала'
+    - 'не равен: добавлена перекрывающая функция'
+    - 'не равен: чужой код в загрузчике'
+    - 'не равен: состояние переставлено'
+    - 'не равен: имя связано дважды'
+    - 'оболочка: функция разорвана между частью и точкой входа'
+    - 'обман: вызов в try раньше функции'
+    - 'обман: код в комментарии через кодировку'
+    - 'обман: загрузчик берёт части из scripts/hooks/lib'
+    - 'обман оболочки: каталог частей не присвоен'
+  # Очередь: части судьи — тоже суд, новый разрез без доказательства не проходит, равный судит сам.
+  scripts/test_merge_fast.py#split:
+    механизм: scripts/lib/merge_queue_gates.py
+    доказательство: env MQ_TEST_ONLY=split_of_the_judge python3 scripts/test_merge_fast.py
+    подмена: из-копии
+    мутация:
+    - 's@^        edited |= changed \& old$@        pass@'
+    - 's@^        elif new - old:$@        elif False:@'
+    - 's@^            edited -= {judge, \*old, \*new}$@            pass@'
+    - 's@^        taken = sorted(path for path in new - old if .*$@        taken = []@'
+    - 's@^               else "другие права файла" if .*$@               else "" if False@'
+    мутация_случай:
+    - 'в9: правка части гасит проверку — красен суд master, не слита'
+    - 'в9: разрез с ослабленной проверкой — код 3, «разрез не доказан»'
+    - 'в9: чистый разрез — слит'
+    - 'в9: часть на месте живущего файла — код 3, «разрез не доказан»'
+    - 'в9: разрез со сменой прав судьи — код 3, «разрез не доказан»'
   # Судья среза — один у поезда и очереди: окружение (дерево, вид пакета, карточки), ядро, --всё.
   scripts/test_judge_slice.py:
     механизм: scripts/judge-slice.sh
@@ -23621,6 +23665,16 @@
     - 's@^    \[ "$(cat "$mark" 2>/dev/null || true)" != "$triple" \] || return 0$@    true@'
     # С9 C: число фоновых shells не читается с панели
     - "s@grep -oE '\\[0-9\\]+ shells? still running'@grep -oE 'нет такой строки'@"
+    # отказ подписки концом хода не признан — случай 27.12
+    - 's@--ход-оборван-отказом@--нет-такого-ключа@'
+    # после предела тишина концом хода не считается
+    - 's@^        overdue=1$@        return 0@'
+    # после предела помощник не спрошен
+    - 's@^    if \[ "$helpers" = 0 \] && \[ "$minutes" -ge "$ROTATE_FINISHING_MAX_MIN" \] \\$@    if helpers=0; [ "$minutes" -ge "$ROTATE_FINISHING_MAX_MIN" ] \\@'
+    # после предела транскрипт может двигаться
+    - 's@^       && \[ "$idle" -ge $(( ${SILENCE_MAX_MIN:-30} \* 60 )) \]; then$@       ; then@'
+    # окно, не вышедшее по «/exit», не закрывается
+    - 's@elif \[ "$overdue" = 1 \] && finishing_kill_allowed@elif false \&\& finishing_kill_allowed@'
     мутация_случай:
     - 'Ф1 старой смене подан «/exit»'
     - 'Ф10 «/exit» не подан: в окне выкат'
@@ -23641,6 +23695,11 @@
     - 'Ф10б finishing_wait: помощников 1, ход закончен 1, простой набран 1'
     - 'Ф10б второй прогон с той же тройкой — новой строки finishing_wait нет'
     - 'Ф10 rotate_exit_sent называет 4 фоновых shells, которые выход остановит'
+    - 'Ф12 отказ подписки — конец хода: «/exit» подан, старая закрыта'
+    - 'Ф13 «/exit» подан, старая закрыта'
+    - 'Ф13б «/exit» не подан, старая жива'
+    - 'Ф13в «/exit» не подан, старая жива'
+    - 'Ф13д окно старой закрыто'
   # Вход runner на втором сервере (runner прогонов, T1): разбор
   # SSH_ORIGINAL_COMMAND — единственная граница ключа runner.
   harness/runner/runner-entry:

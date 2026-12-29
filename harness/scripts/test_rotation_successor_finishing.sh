@@ -28,6 +28,12 @@
 #      Ф9г: последняя запись — свежий assistant, не turn_duration → не подан;
 #      Ф9д: после turn_duration только уведомление помощника → подан;
 #      Ф9е: за уведомлением ответ модели → не подан).
+#   Ф12 последний ход кончился отказом подписки (403), метки хода нет → «/exit»
+#      (Ф12б: помощник идёт → не подан);
+#   Ф13 предел вышел, помощников нет, транскрипт молчит SILENCE_MAX_MIN, а конца хода
+#      не видит ни один признак → старая закрыта (Ф13б: помощник идёт → жива;
+#      Ф13в: транскрипт движется → жива; Ф13г: предел не вышел → жива;
+#      Ф13д: на «/exit» не выходит → её окно закрывает сторож).
 #   Ф6 отставная ещё доводит помощника, sid во флаге — мёртвой, а её транскрипт
 #      свежайший (простаивающий Claude трогает mtime), преемник молчит дольше
 #      SILENCE_MAX_MIN: смена прогона — преемник из реестра, толчок тишины пишется
@@ -99,7 +105,7 @@ REDRAW=""
 [ -s "$T/redraw" ] && { ( while :; do printf '4 shells still running\\n'; sleep 2; done ) & REDRAW=\$!; }
 while IFS= read -r line; do
     printf '%s\n' "\$line" >> "$T/pane-old.txt"
-    if [ "\$line" = /exit ]; then
+    if [ "\$line" = /exit ] && [ ! -e "$T/deaf" ]; then
         [ -z "\$REDRAW" ] || kill "\$REDRAW"
         [ -s "$T/write-on-exit" ] && printf '%s\n' '{"type":"queue-operation","operation":"enqueue"}' >> "\$(cat "$T/write-on-exit")"
         exit 0
@@ -547,6 +553,62 @@ stand done 30; shell_tail 30
 RUN_CONF="$COPY_CONF" run
 case_check "Ф10в «/exit» не подан: транскрипт писал 30 с назад" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
 case_check "Ф10в finishing_wait: помощников 0, ход закончен 1, простой набран 0" "0|1|0" "$(wait_triple)"
+
+# Хвост $SESSION без метки Stop: refused — отказ подписки, поля записи сняты с транскрипта
+# смены, державшей этим ротацию; open — слово смене, на которое нет ответа.
+unanswered_tail() {  # $1 = refused | open, $2 = сек назад
+    rm -f "$T/log/turn-end.$SESSION.stamp"
+    python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" "$1" "$2" <<'PY12'
+import datetime, json, sys, time
+path, sid, kind, ago = sys.argv[1:5]
+ts = datetime.datetime.fromtimestamp(time.time() - int(ago), datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+base = {"timestamp": ts, "sessionId": sid, "entrypoint": "cli", "cwd": "/stand"}
+tail = [{**base, "type": "user", "message": {"role": "user", "content": "[сторож сессий] Ты дорабатываешь."}}]
+if kind == "refused":
+    tail.append({**base, "type": "assistant", "error": "oauth_org_not_allowed", "isApiErrorMessage": True,
+                 "apiErrorStatus": 403, "apiErrorType": "permission_error",
+                 "message": {"role": "assistant", "model": "<synthetic>", "content": [
+                     {"type": "text", "text": "Claude Code can't use your Claude subscription"}]}})
+    tail.append({**base, "type": "queue-operation", "operation": "enqueue", "content": "<task-notification>"})
+with open(path, "a", encoding="utf-8") as f:
+    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in tail)
+PY12
+}
+exits_alive() { echo "$(grep -cx '/exit' "$T/pane-old.txt") $(old_alive)"; }
+
+echo "Ф12. БОЛЬНОЙ СЛУЧАЙ 27.12: ход старой кончился отказом подписки — «/exit»"
+stand done 30; unanswered_tail refused 150; run
+case_check "Ф12 отказ подписки — конец хода: «/exit» подан, старая закрыта" "1 нет" "$(exits_alive)"
+case_check "Ф12 флаг снят: ротация больше не ждёт" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+
+echo "Ф12б. то же, но помощник старой идёт — ждать"
+stand live 30; unanswered_tail refused 150; run
+case_check "Ф12б «/exit» не подан, старая жива" "0 жива" "$(exits_alive)"
+
+echo "Ф13. предел вышел, помощников нет, транскрипт молчит, конца хода не видно — закрыть"
+stand done 400; unanswered_tail open 2400; run
+case_check "Ф13 «/exit» подан, старая закрыта" "1 нет" "$(exits_alive)"
+case_check "Ф13 флаг снят" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+
+echo "Ф13б. то же, но помощник идёт — ждать"
+stand live 400; unanswered_tail open 2400; run
+case_check "Ф13б «/exit» не подан, старая жива" "0 жива" "$(exits_alive)"
+
+echo "Ф13в. предел вышел, но транскрипт движется — ждать"
+stand done 400; unanswered_tail open 60; run
+case_check "Ф13в «/exit» не подан, старая жива" "0 жива" "$(exits_alive)"
+
+echo "Ф13г. транскрипт молчит, но предел не вышел — ждать"
+stand done 100; unanswered_tail open 2400; run
+case_check "Ф13г «/exit» не подан, старая жива" "0 жива" "$(exits_alive)"
+
+echo "Ф13д. предел вышел, а на «/exit» старая не выходит — её окно закрывает сторож"
+stand done 400; unanswered_tail open 2400; touch "$T/deaf"; run
+rm -f "$T/deaf"
+case_check "Ф13д окно старой закрыто" "1 нет" "$(exits_alive)"
+case_check "Ф13д событие finishing_killed, флаг снят" "1 нет" \
+    "$(grep -c '"event":"finishing_killed"' "$T/log/rotation.jsonl") $([ -e "$FLAG" ] && echo есть || echo нет)"
+case_check "Ф13д преемник цел: тот же процесс" "$NEW_PID" "$(tmux display-message -p -t "=$PANE:" '#{pane_pid}' 2>/dev/null || echo нет)"
 
 # Последним: ротация Ф8 идёт по-настоящему и оставляет на сервере стенда свои сессии.
 echo "Ф8. смена аккаунта при живой дорабатывающей — переход её не ждёт"

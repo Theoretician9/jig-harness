@@ -29,6 +29,7 @@ import datetime as dt
 import difflib
 import fcntl
 import fnmatch
+import functools
 import importlib.util
 import io
 import itertools
@@ -81,6 +82,7 @@ def _load(name: str, path: Path):
 events = _load("events_lib", LIB_DIR / "events.py")
 cards = _load("cards_lib", LIB_DIR / "cards.py")
 record_merge = _load("record_merge_lib", LIB_DIR / "record_merge.py")
+split_proof = _load("split_proof_lib", LIB_DIR / "split_proof.py")
 abandoned = _load("abandoned_branches", LIB_DIR / "abandoned_branches.py")
 # Что тяжёлое, знает один источник — разбор gates.sh в select-checks.py (второго списка нет).
 select_checks = _load("select_checks_lib", HERE / "select-checks.py")

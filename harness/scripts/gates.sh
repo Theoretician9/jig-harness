@@ -366,6 +366,7 @@ done
 проверка "коммит на runner при нагрузке" python3 scripts/test_pre_commit_runner.py
 проверка "коммит в ветке помощника" bash scripts/pre-commit-gate.sh --selftest-draft
 проверка "файлы суда ветки" python3 scripts/test_judge_files.py
+проверка "разрез судьи равен прежнему файлу" python3 scripts/test_split_proof.py
 проверка "известный отказ хоста" bash scripts/test_session_known_failed.sh
 проверка "повтор квитанции" bash scripts/test_ack_retry.sh
 проверка "глубина автоматом" python3 scripts/test_depth_automatic.py

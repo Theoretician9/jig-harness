@@ -96,9 +96,9 @@ PY
     if { [ "$stamp" -gt 0 ] && [ "$stamp" -ge "$ordered" ] && [ "$stamp" -ge $(( mtime - 10 )) ]; } \
         || { [ "$td" -gt 0 ] && [ "$td" -ge "$ordered" ]; }; then
         printf '1'
-    # Ход, оборванный отказом лимита, хук Stop не метит: без этого дорабатывающая в
-    # лимите «не кончила ход» и держит каждую ротацию, переход аккаунта тоже.
-    elif python3 "$HARNESS_SCRIPTS/limit-in-log.py" --ход-оборван-лимитом "$3" >/dev/null 2>&1; then
+    # Ход, оборванный отказом лимита или подписки (403), хук Stop не метит: без этого
+    # дорабатывающая «не кончила ход» и держит каждую ротацию, переход аккаунта тоже.
+    elif python3 "$HARNESS_SCRIPTS/limit-in-log.py" --ход-оборван-отказом "$3" >/dev/null 2>&1; then
         printf '1'
     else
         printf '0'
@@ -301,12 +301,21 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
             '{"помощников":$h, "ход_закончен":$t, "простой_сек":$i, "простой_набран":$ok}')"
 }
 
+# Можно ли закрыть окно, не вышедшее по «/exit»: за время ожидания выхода могли ожить помощник,
+# фоновая работа или выкат, к окну мог сесть человек.
+finishing_kill_allowed() {  # $1=tmux-сессия $2=sid → 0 можно
+    judge_work
+    [ "$JUDGE_HELPERS" = 0 ] && [ "$(helpers_of_kind_in_limit зависший)" = 0 ] || return 1
+    ! exit_waits_work "$1" "$2" && [ "$EXIT_DEPLOY_LIVE" = 0 ] || return 1
+    ! TMUX_SESSION="$1" person_at_window
+}
+
 # Один шаг ветки доработки для флага ROTATION_FLAG («дорабатывает», спека 14.6).
 # Зовётся через доработка_шаг — в подоболочке: судья помощников здесь меряет ЕЁ
 # транскрипт, и это не должно подменить замер смены у вызывающего. Преемника ветка
 # не трогает никогда: все её команды tmux — с точным именем старой сессии.
 доработка_шаг_тело() {
-    local live_sid old_name old_sid ordered since role role_tmux now minutes tr pane helpers killed turn_done idle told successor successor_tr shells
+    local live_sid old_name old_sid ordered since role role_tmux now minutes tr pane helpers killed turn_done idle told successor successor_tr shells overdue=0
     old_name=$(rotation_flag_read tmux); old_sid=$(rotation_flag_read сессия)
     ordered=$(rotation_flag_read поручено); since=$(rotation_flag_read с_доработки)
     role=$(rotation_flag_read роль); role_tmux=$(rotation_flag_read tmux_роли)
@@ -359,6 +368,14 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
     esac
     turn_done=$(ход_завершён_сессии "$old_sid" "$ordered" "$tr")
     idle=$(finishing_transcript_idle "$tr")
+    # Чем кончился ход, может не знать ни один признак. После предела конец хода — сама тишина:
+    # помощников нет, транскрипт молчит SILENCE_MAX_MIN.
+    if [ "$helpers" = 0 ] && [ "$minutes" -ge "$ROTATE_FINISHING_MAX_MIN" ] \
+       && [ "$idle" -ge $(( ${SILENCE_MAX_MIN:-30} * 60 )) ]; then
+        overdue=1
+        [ "$turn_done" = 1 ] || say "дорабатывающая '$old_name': предел ${ROTATE_FINISHING_MAX_MIN} мин вышел, помощников нет, транскрипт молчит ${idle}с — считаю ход законченным"
+        turn_done=1
+    fi
     if [ "$helpers" = 0 ] && [ "$turn_done" = 1 ] && [ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" ] \
        && ! exit_waits_work "$old_name" "$old_sid"; then
         shells=$(background_shell_count)
@@ -372,6 +389,12 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
             событие_доработки finishing_done "$old_sid" "$role" "$role_tmux" "$minutes" "$killed"
             say "дорабатывающая '$old_name' закрыта через ${minutes} мин"
             rotation_flag_clear "дорабатывающая закрыта"
+            return 0
+        elif [ "$overdue" = 1 ] && finishing_kill_allowed "$old_name" "$old_sid"; then
+            say "дорабатывающая '$old_name' на «/exit» не вышла, предел вышел — закрываю её окно"
+            tmux kill-session -t "=$old_name" 2>/dev/null || true
+            событие_доработки finishing_killed "$old_sid" "$role" "$role_tmux" "$minutes" "$killed"
+            rotation_flag_clear "дорабатывающая закрыта по пределу"
             return 0
         else
             say "дорабатывающая '$old_name' не вышла за ${ROTATE_EXIT_WAIT_SEC:-180}с после «/exit» — повторю на следующем прогоне"

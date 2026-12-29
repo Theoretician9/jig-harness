@@ -44,6 +44,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import split_proof  # noqa: E402
 import test_merge_queue as mq  # noqa: E402
 
 FAST_MODULE = mq.QUEUE.parent / "lib" / "merge_fast.py"
@@ -306,6 +308,114 @@ def case_branch_edits_its_judge(tmp: Path) -> None:
             refused = name != "scripts/lib/pre_commit.py"
             mq.check(f"в7 {lane}: новый {name} — {'отказ' if refused else 'не подмена, не отказ'}",
                      refused, (code, data.get("причина")) == (3, "подмена модуля"))
+
+
+SPLIT, SPLIT_LIB = "scripts/judge_py.py", "scripts/lib/judge_py_"
+SPLIT_CHECKS = {
+    "bad": """def check_bad():
+    return subprocess.run(["git", "show", ":BAD_FILE"], capture_output=True).returncode == 0
+""",
+    "worse": """def check_worse():
+    return subprocess.run(["git", "show", ":WORSE_FILE"], capture_output=True).returncode == 0
+""",
+}
+SPLIT_HEAD = "import subprocess\nimport sys\nfrom pathlib import Path\n\n\n"
+SPLIT_TAIL = """
+
+if __name__ == "__main__":
+    red = check_bad() or check_worse()
+    print("[pre-commit] GATE FAIL: гейт-разрез" if red else "чисто")
+    sys.exit(red)
+"""
+# Хук стенда: судья одним файлом или с частями, и «кто зовёт» — у каждой части есть место в PARTS.
+SPLIT_GATE = """#!/usr/bin/env bash
+[ "${1:-}" != "--devmap-only" ] || exit 0
+echo "$(git rev-parse --show-toplevel) $*" >> "$LOG_DIR/stub-judge.log"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 2
+for part in lib/judge_py_*.py; do
+  [ -e "$part" ] || continue
+  name="${part#lib/judge_py_}"
+  grep -q "^PARTS = .*\\"${name%.py}\\"" judge_py.py || { echo "[pre-commit] GATE FAIL: гейт-кто-зовёт"; exit 1; }
+done
+python3 judge_py.py
+"""
+
+
+def split_files(**changed: str) -> dict:
+    """Файлы разреза: точка входа и часть на каждую проверку; changed — подменённый текст части."""
+    loader = split_proof.LOADER.format(head="judge_py_", name="judge_py.py")
+    names = ", ".join(f'"{name}"' for name in SPLIT_CHECKS)
+    return {SPLIT: f"{SPLIT_HEAD}PARTS = ({names})\n{loader}{SPLIT_TAIL}",
+            **{f"{SPLIT_LIB}{name}.py": f"# Часть {SPLIT}\n\n{changed.get(name, text)}"
+               for name, text in SPLIT_CHECKS.items()}}
+
+
+def split_stand(tmp: Path, name: str) -> mq.Stand:
+    s = stand(tmp, name)
+    train = "harness/config/release-train.yaml"
+    s.change(s.proj, train, s.read(train) + f"файлы_суда:\n  - {GATE}\n  - {SPLIT}\n")
+    s.change(s.proj, SPLIT, SPLIT_HEAD + "\n\n".join(SPLIT_CHECKS.values()) + SPLIT_TAIL)
+    s.change(s.proj, GATE, SPLIT_GATE)
+    for rel in (GATE, SPLIT):
+        s.write(s.pkg, "harness/" + rel, s.read(rel))
+    mq.git(s.pkg, "add", "-A")
+    mq.git(s.pkg, "commit", "-qm", "суд")
+    return s
+
+
+def submit_files(s: mq.Stand, name: str, files: dict) -> tuple:
+    """Ветка с файлами одной подачей: (код, запись, текст отказа)."""
+    branch, where = s.tree(name)
+    for path, text in files.items():
+        s.change(where, path, text)
+    return s.queue(branch, "--json")
+
+
+def case_split_of_the_judge(tmp: Path) -> None:
+    """в9) разрез судьи: точка входа и части судятся одной версией."""
+    # Поломка: судья из master цел, а части — из ветки: чистый разрез не слить никогда.
+    # Поломка: разрезу верят на слово — вместе с ним уходит одна из проверок.
+    # Поломка: в списке суда одна точка входа — правка части снимает проверку без суда master.
+    print("в9) разрез судьи")
+    s = split_stand(tmp, "в9")
+    blind = SPLIT_CHECKS["worse"].replace("== 0", "== 777")
+    code, data, _ = submit_files(s, "split-weak", split_files(worse=blind))
+    mq.check("в9: разрез с ослабленной проверкой — код 3, «разрез не доказан»",
+             (3, "разрез не доказан", [SPLIT]), (code, data.get("причина"), data.get("красные")))
+    code, data, _ = submit_files(s, "split-uncalled", {
+        **split_files(), f"{SPLIT_LIB}lost.py": "x = 1\n", GATE: "#!/usr/bin/env bash\nexit 0\n"})
+    mq.check("в9: часть без вызова при выключенном своём хуке — красен суд master",
+             (3, "master", ["гейт-кто-зовёт"]), (code, data.get("суд"), data.get("красные")))
+    code, data, _ = submit_files(s, "split-violates", {
+        **split_files(), "WORSE_FILE": "нарушение\n", GATE: "#!/usr/bin/env bash\nexit 0\n"})
+    mq.check("в9: равный разрез при выключенном хуке судит нарушение — красен суд master",
+             (3, "master", ["гейт-разрез"]), (code, data.get("суд"), data.get("красные")))
+    part = f"{SPLIT_LIB}worse.py"
+    s.change(s.proj, part, SPLIT_CHECKS["worse"])
+    s.change(s.pkg, "harness/" + part, SPLIT_CHECKS["worse"])
+    code, data, _ = submit_files(s, "split-takes-file", split_files())
+    mq.check("в9: часть на месте живущего файла — код 3, «разрез не доказан»",
+             (3, "разрез не доказан"), (code, data.get("причина")))
+    for root, path in ((s.proj, part), (s.pkg, "harness/" + part)):
+        mq.git(root, "rm", "-q", path)
+        mq.git(root, "commit", "-qm", "библиотека убрана")
+    branch, where = s.tree("split-mode")
+    for path, text in split_files().items():
+        s.change(where, path, text)
+    (where / SPLIT).chmod(0o755)
+    mq.git(where, "commit", "-qam", "права")
+    code, data, _ = s.queue(branch, "--json")
+    mq.check("в9: разрез со сменой прав судьи — код 3, «разрез не доказан»",
+             (3, "разрез не доказан"), (code, data.get("причина")))
+    code, data, _ = submit_files(s, "split-clean", split_files())
+    mq.check("в9: чистый разрез — слит", (0, True), (code, (s.proj / part).exists()))
+    code, data, _ = submit_files(s, "part-weak", {part: blind, "WORSE_FILE": "нарушение\n"})
+    mq.check("в9: правка части гасит проверку — красен суд master, не слита",
+             (3, "master", ["гейт-разрез"], False),
+             (code, data.get("суд"), data.get("красные"), (s.proj / "WORSE_FILE").exists()))
+    honest = "# Часть судьи, законная правка\n" + SPLIT_CHECKS["worse"]
+    code, data, _ = submit_files(s, "part-honest", {part: honest})
+    mq.check("в9: законная правка части — слита", (0, honest), (code, s.read(part)))
 
 
 def case_rename_hides_guard(tmp: Path) -> None:
@@ -581,6 +691,7 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
 
 CASES = (case_module, case_fast_green, case_fast_lag_caught_up, case_fast_red, case_fast_red_gate,
          case_fast_no_late_loads, case_fast_index_lock, case_branch_edits_its_judge,
+         case_split_of_the_judge,
          case_rename_hides_guard, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
          case_fast_direct_later_file,
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)

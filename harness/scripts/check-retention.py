@@ -22,6 +22,7 @@
         python3 scripts/check-retention.py --маски "<уборщик>" [--данные <файл>]
         python3 scripts/check-retention.py --срок "<маска>" [--данные <файл>]   # срок_дней или пусто
 """
+import functools
 import os
 import re
 import sys
@@ -33,19 +34,23 @@ import yaml
 ДАННЫЕ = os.path.join(КОРЕНЬ, "harness", "config", "retention.yaml")
 
 
-def подходит(отн: str, маска: str) -> bool:
+@functools.lru_cache(maxsize=None)
+def mask_pattern(mask: str) -> re.Pattern:
     """Маска — список через «|»; «*» НЕ переходит через «/».
 
     fnmatch считает «*» всеядной, и маска «inbox/*» съедала вложения из
     «inbox/файлы/» вместе с их собственной политикой — 60 МБ при потолке 5,
     отказ на ровном месте. Разделитель каталогов обязан оставаться границей.
+
+    Собирается один раз на маску: пара «путь × маска» спрашивается миллионами.
     """
-    for m in маска.split("|"):
-        шаблон = "".join("[^/]*" if c == "*" else
-                         "[^/]" if c == "?" else re.escape(c) for c in m)
-        if re.fullmatch(шаблон, отн):
-            return True
-    return False
+    return re.compile("|".join(
+        "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part)
+        for part in mask.split("|")))
+
+
+def подходит(отн: str, маска: str) -> bool:
+    return mask_pattern(маска).fullmatch(отн) is not None
 
 
 def обход(корень: str):
@@ -184,7 +189,14 @@ def самотест() -> int:
         красных = проверить(tmp, без_уборщика, False)
         ok = ok and красных == 0
         print(f"  {'ок   ' if красных == 0 else 'ПЛОХО'} БОЛЬНОЙ СЛУЧАЙ: потолок без уборщика — тесно, но не отказ")
-    print("SELFTEST: зелёный (5 путей, два больных: пропавший каталог и потолок без уборщика)"
+    # Маска собирается один раз и отвечает как прежде: «*» не выходит за каталог, «|» — любая из частей целиком.
+    answers = [подходит(path, mask) for path, mask in (
+        ("inbox/a.md", "inbox/*"), ("inbox/files/a.md", "inbox/*"), ("b.gz", "*.log|*.gz"),
+        ("b.log.1", "*.log|*.gz"), ("bxlog", "*.log"))]
+    masks_ok = answers == [True, False, True, False, False] and mask_pattern("*.log") is mask_pattern("*.log")
+    ok = ok and masks_ok
+    print(f"  {'ок   ' if masks_ok else 'ПЛОХО'} маска: граница каталога, список через «|», один сбор на маску")
+    print("SELFTEST: зелёный (6 путей, два больных: пропавший каталог и потолок без уборщика)"
           if ok else "SELFTEST: КРАСНЫЙ")
     return 0 if ok else 1
 

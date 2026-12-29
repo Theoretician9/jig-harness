@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(ЗДЕСЬ / "lib"))
 import architecture  # noqa: E402
 import config  # noqa: E402
+import demon_parts  # noqa: E402
 
 ДЕРЕВО = config.корень_дерева(__file__)
 ЧИТАТЕЛИ = ("map-from-message.py", "check-pipeline.py")
@@ -212,7 +213,7 @@ def претензии_читателей() -> tuple:
             итог.append(f"читателя нет: {имя}")
             continue
         найдено += 1
-        if ИМЯ_РЕЕСТРА in файл.read_text(encoding="utf-8", errors="replace"):
+        if ИМЯ_РЕЕСТРА in demon_parts.text_at(файл):
             итог.append(f"читатель {имя} открывает {ИМЯ_РЕЕСТРА} мимо библиотеки")
     return итог, найдено
 

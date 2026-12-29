@@ -155,13 +155,44 @@ def judge_edits(ctx: Context, base: str, tip: str, report: Report) -> list[str]:
             if name.split(".")[0] in taken and (inside or name.endswith((".py", ".pyc", ".so"))):
                 report.fields.update(причина="подмена модуля", ступень="pre-commit", красные=[path])
                 raise Stop(3, f"новый файл {path} перекрывает модуль «{name.split('.')[0]}» — назови иначе")
-    return [path for _, path in changes if path in listed]
+    return edits_of_whole_judges(ctx, base, tip, {path for _, path in changes}, listed, report)
+
+
+def file_mode(ctx: Context, ref: str, path: str) -> str:
+    return git_out(ctx.project, "ls-tree", ref, "--", path).partition(" ")[0]
+
+
+def edits_of_whole_judges(ctx: Context, base: str, tip: str, changed: set, listed: set, report: Report) -> list[str]:
+    """Правленные файлы суда, где судья с его частями — одно целое: часть судьи тоже файл суда.
+    Новый разрез к судье из base не приложить, поэтому он обязан быть доказан (split_proof.py): равный
+    остаётся судить сам — это и есть судья из base; неравный — отказ."""
+    edited = changed & listed
+    if not any(path in listed or path.startswith(split_proof.demon_parts.LIB) for path in changed):
+        return []
+    before, after = (functools.partial(blob, ctx.project, ref) for ref in (base, tip))
+    for judge in sorted(listed):
+        old = set(split_proof.loaded(judge, before(judge)))
+        new = set(split_proof.loaded(judge, after(judge))) if judge in changed else old
+        edited |= changed & old
+        if new == old:
+            continue
+        taken = sorted(path for path in new - old if before(path) is not None)
+        why = (f"часть {taken[0]} — уже живущий файл, назови её иначе" if taken
+               else "другие права файла" if file_mode(ctx, base, judge) != file_mode(ctx, tip, judge)
+               else split_proof.difference(judge, before, after))
+        if not why:
+            edited -= {judge, *old, *new}
+        elif new - old:
+            report.fields.update(причина="разрез не доказан", ступень="pre-commit", красные=[judge])
+            raise Stop(3, f"разрез {judge} не равен прежнему файлу: {why}. Разрез судьи — отдельной веткой без "
+                          f"правок; сверить: python3 scripts/lib/split_proof.py master <ветка> {judge}")
+    return sorted(edited)
 
 
 def judge_commit(ctx: Context, base: str, tip: str, edited: list[str]) -> str:
     """Дерево ветки, где правленные ею файлы суда — из base: хук исполняет и проверки берёт оттуда же."""
     return package_commit(ctx.project, tip, {
-        path: (git_out(ctx.project, "ls-tree", base, "--", path).startswith("100755"), blob(ctx.project, base, path))
+        path: (file_mode(ctx, base, path) == "100755", blob(ctx.project, base, path))
         for path in edited})
 
 
