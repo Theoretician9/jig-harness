@@ -5071,6 +5071,37 @@
     мутация_случай:
     - 'хук зовёт гейт на полном пути и на пути черновика'
     - 'отказ: номер сообщения'
+  scripts/test_docker_calls.py:
+    # Гейт прямых вызовов docker: записи вызова, храповик отметок, свой сценарий копии.
+    механизм: scripts/check-docker-calls.py
+    доказательство: python3 scripts/test_docker_calls.py
+    подмена: DOCKER_CALLS_GATE
+    мутация:
+    - 's@^    code = COMMENT.sub("", text)$@    code = text@'
+    - 's@^        if len(places) > mark and .*:$@        if False:@'
+    - 's@^        elif len(places) < mark and laid is None:$@        elif False:@'
+    - 's@(laid is None or path in laid)@True@'
+    - 's@^            found = any(map(is_docker, node.values))$@            found = False@'
+    - 's@^        return path.suffix == ".sh"$@        return False@'
+    - 's@^        raise ManifestUnreadable(manifest.reason)$@        return None@'
+    мутация_случай:
+    - 'оболочка: комментарий'
+    - 'отметка: место прибавилось — красный'
+    - 'отметка: мест меньше отметки — просит опустить'
+    - 'отметка: копия: свой сценарий вне описи не судится'
+    - 'python: имя умолчанием'
+    - 'обход: новый сценарий, часть и файл без суффикса видны, проба, сторож и дорога — нет'
+    - 'копия: опись битая — отказ называет опись, а не сценарий'
+  scripts/test_docker_calls.py#road:
+    механизм: scripts/lib/docker_road.sh
+    доказательство: python3 scripts/test_docker_calls.py
+    подмена: DOCKER_ROAD_FILE
+    мутация:
+    - 's@^exec docker "\$\@"$@exec docker $*@'
+    - 's@^exec docker@docker@'
+    мутация_случай:
+    - 'дорога: доводы дословно, вход дошёл'
+    - 'дорога: прямая — docker занимает её процесс, предел времени снимает его самого'
   scripts/test_code_debt.py:
     механизм: scripts/check-code-debt.py
     доказательство: python3 scripts/test_code_debt.py

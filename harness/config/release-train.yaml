@@ -283,6 +283,8 @@
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
   scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/mutation_probe_*.sh", scripts/lib/demon_parts.py]
+  # Судит прямые вызовы docker во всех сценариях обходом. Идёт около 5 с.
+  scripts/check-docker-calls.py: [harness/config/docker-calls.yaml, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py", "scripts/hooks/*.sh", "harness/demons/*.py", "harness/demons/*.sh", "harness/panel/*.py", "harness/panel/*.sh", "harness/runner/*.sh"]
   # Судит создателей временных каталогов во всём коде харнеса: список собирает обходом. Идёт 2 с.
   scripts/test_tmp_registry.py: [harness/config/tmp-sweep.yaml, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py", "scripts/hooks/*.sh", "harness/panel/*.py", "harness/panel/*.sh"]
   # Обе судят вызовы модели во всех демонах и их частях: список собирают обходом, путей в коде нет.

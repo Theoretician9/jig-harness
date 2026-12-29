@@ -272,6 +272,8 @@
     класс: C1
   "scripts/check-external-surface.py":
     класс: C1
+  "scripts/check-docker-calls.py":
+    класс: C1
   "scripts/check-failure-under-set-e.py":
     класс: C1
   "scripts/check-file-names.py":

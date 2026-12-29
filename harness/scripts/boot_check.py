@@ -41,6 +41,7 @@ ANSWER_WAIT_DEFAULT_SEC = 300
 LATE_MIN_DEFAULT = 15
 SAFETY_MARGIN_SEC = 30
 POLICIES_UP = ("always", "unless-stopped")
+DOCKER = ("/bin/sh", str(HERE / "lib" / "docker_road.sh"))
 
 
 class BrokenList(Exception):
@@ -144,13 +145,13 @@ def check_tmux(entry, mark):
 
 
 def check_docker(entry, mark):
-    code, out = run(["docker", "ps", "-aq"], STEP_SEC)
+    code, out = run([*DOCKER, "ps", "-aq"], STEP_SEC)
     if code != 0:
         return "red", f"docker ps вернул {code}"
     ids = out.split()
     rows = []
     if ids:
-        code, out = run(["docker", "inspect", "--format",
+        code, out = run([*DOCKER, "inspect", "--format",
                          "{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.State.Running}}", *ids], STEP_SEC)
         if code != 0:
             return "red", f"docker inspect вернул {code}"
