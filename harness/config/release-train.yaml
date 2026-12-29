@@ -311,6 +311,9 @@
 # пробы трёх узлов: путь к ним собран в Python сегментами, и ни одно правило его не видит. Без четырёх
 # проб стенда update_stand.py (они уже в `входы_проб`) и тяжёлых дольше 60 с или без замера.
 входы_проб_очереди:
+  # Эти две пробы отстали от слитого 29.12, очередь их не выбрала, поезд встал в 19:36.
+  scripts/hooks/test_guard_entry.py: [scripts/hooks/guard_bash.py, scripts/hooks/guard_entry.py, scripts/hooks/guard_repair.py, "scripts/lib/guard_*.py"]
+  scripts/test_report_digest.sh: [harness/config/channel-kinds.yaml]
   scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/test_update_self_seal.py: [scripts/update.py]
@@ -377,6 +380,7 @@
   - кириллица
   - реестр /tmp
   - файлы суда ветки
+  - один судья
 
 # Сверки реестра, которые предпроверка зовёт, только когда их берут дешёвые правила выбора по ветке:
 # файл проверки, самотест, входы механизма, `входы_проб:`, новый файл (`новые_файлы_судят:`). Ветка с
