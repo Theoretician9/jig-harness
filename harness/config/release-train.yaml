@@ -338,6 +338,12 @@
   scripts/test_update_etalon_text.py: [scripts/update.py]
   scripts/test_update_finding_door.py: [scripts/update.py]
   scripts/test_update_config_keys.py: [scripts/update.py]
+  # Судит хук коммита и каждый гейт, который он зовёт на снимке индекса, по разделу на гейт; журнал
+  # укладки — дверь коммита отката.
+  scripts/test_pre_commit_snapshot.sh: [scripts/test_pre_commit_snapshot.sh, scripts/pre-commit-gate.sh, scripts/lib/layout_journal.py,
+    scripts/check-event-writers.py, scripts/check-external-callers.py, scripts/weed-the-map.py, scripts/check-map-writers.py,
+    scripts/check-config-loading.py, scripts/check-function-before-definition.py, scripts/check-seed-templates.py,
+    scripts/check-context-hygiene.py, scripts/check-imports.py, scripts/check-harness-clean.py, scripts/check-owner-waits.py]
   scripts/test_tg_send_door_codes.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_route.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_status_text.sh: [scripts/tg_send.sh]

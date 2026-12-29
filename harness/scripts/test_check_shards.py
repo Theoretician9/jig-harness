@@ -17,17 +17,23 @@ scripts/test_update_stale_question.py) и «очередь слияния» (scr
   г) обёртка ворот (scripts/lib/gates_check.sh): `проверка "<имя>" <команда>` при шардах
      в данных гонит N проверок с именами шардов и командой «<команда> --шард i/N»;
      ONLY_CHECKS с целым именем берёт все шарды, с именем шарда — один.
+  д) шард тяжёлой проверки (раздел `--всё`) тоже тяжёлый: очередь слияния зовёт его с --всё.
+  е) у пробы коммита каждая функция section_* стоит в списке разделов, узкие и полные вместе — все
+     разделы, gates.sh зовёт обе половины, и правка хука выбирает обе.
 
-Двери (мутации КОПИИ): SHARDS_SUITE_UPDATE, SHARDS_SUITE_QUEUE — наборы; SHARDS_SELECT —
-select-checks.py; GATES_CHECK_LIB — обёртка ворот; HARNESS_CHECK_SHARDS — путь данных, его
-читают выбор и обёртка (проба подставляет свои данные стенда).
+Двери (мутации КОПИИ): SHARDS_SUITE_UPDATE, SHARDS_SUITE_QUEUE, SHARDS_SUITE_TRAIN,
+SHARDS_SUITE_SNAPSHOT — наборы; SHARDS_SELECT — select-checks.py; SHARDS_GATES — gates.sh;
+GATES_CHECK_LIB — обёртка ворот; HARNESS_CHECK_SHARDS — путь данных, его читают выбор и обёртка
+(проба подставляет свои данные стенда).
 
     python3 scripts/test_check_shards.py
 Код 0 — договор держится; 1 — нет.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +48,8 @@ QUESTION = "обновление: вопрос о прежних файлах"
 TRAIN = "поезд выпусков"
 CHECKLIST = "чек-лист выпуска"
 HACKATHON = "хакатон"
+SNAPSHOT = "коммит судит снимок индекса"
+SNAPSHOT_FULL = f"{SNAPSHOT}: полный набор"
 SUITES = {
     ROLLBACK: os.environ.get("SHARDS_SUITE_UPDATE") or str(ROOT / "scripts/test_update_layout_rollback.py"),
     QUESTION: str(ROOT / "scripts/test_update_stale_question.py"),
@@ -49,8 +57,13 @@ SUITES = {
     TRAIN: os.environ.get("SHARDS_SUITE_TRAIN") or str(ROOT / "scripts/test_release_train.py"),
     CHECKLIST: str(ROOT / "scripts/test_publish_check_list.py"),
     HACKATHON: str(ROOT / "scripts/test_hackathon.py"),
+    SNAPSHOT: os.environ.get("SHARDS_SUITE_SNAPSHOT") or str(ROOT / "scripts/test_pre_commit_snapshot.sh"),
 }
+SUITES[SNAPSHOT_FULL] = SUITES[SNAPSHOT]
+# Доводы, с которыми набор зовут ворота (gates.sh): делится то, что под ними, а не весь файл.
+SUITE_ARGS = {SNAPSHOT: ("--узкие",), SNAPSHOT_FULL: ("--полные",)}
 SELECT = os.environ.get("SHARDS_SELECT") or str(ROOT / "scripts/select-checks.py")
+GATES = Path(os.environ.get("SHARDS_GATES") or ROOT / "scripts/gates.sh")
 LIB = os.environ.get("GATES_CHECK_LIB") or str(ROOT / "scripts/lib/gates_check.sh")
 
 passed: list[str] = []
@@ -64,8 +77,9 @@ def case(name: str, ok: bool, detail: str = "") -> None:
 
 def listing(suite: str, *shard: str) -> tuple[int, list[str]]:
     """Имена случаев набора; предел 120 с — список не гоняет случаи (полный прогон идёт 25 мин)."""
+    program = "bash" if suite.endswith(".sh") else sys.executable
     try:
-        proc = subprocess.run([sys.executable, suite, *shard, "--список"], capture_output=True,
+        proc = subprocess.run([program, suite, *shard, "--список"], capture_output=True,
                               text=True, timeout=120, cwd=ROOT)
     except subprocess.TimeoutExpired:
         return 124, []
@@ -83,14 +97,15 @@ def judge_suite(check: str, suite: str, count: int) -> None:
     if "--список" not in text or "--шард" not in text:
         case(f"{check}: набор знает --шард и --список", False, f"{suite}: доводов нет")
         return
-    code, full = listing(suite)
+    args = SUITE_ARGS.get(check, ())
+    code, full = listing(suite, *args)
     case(f"{check}: полный список случаев непуст, код 0", code == 0 and bool(full),
          f"код {code}, случаев {len(full)}")
     case(f"{check}: имена случаев не повторяются", len(full) == len(set(full)),
          f"повторов {len(full) - len(set(full))}")
     parts = []
     for i in range(1, count + 1):
-        code_i, part = listing(suite, "--шард", f"{i}/{count}")
+        code_i, part = listing(suite, *args, "--шард", f"{i}/{count}")
         case(f"{check}: шард {i}/{count} — код 0, непуст", code_i == 0 and bool(part),
              f"код {code_i}, случаев {len(part)}")
         parts.append(part)
@@ -101,14 +116,53 @@ def judge_suite(check: str, suite: str, count: int) -> None:
          f"потеряны {sorted(set(full) - set(union))[:5]}, лишние {sorted(set(union) - set(full))[:5]}")
     overlap = {n for a in range(count) for b in range(a + 1, count) for n in set(parts[a]) & set(parts[b])}
     case(f"{check}: шарды не пересекаются", not overlap, f"общие {sorted(overlap)[:5]}")
-    again = [listing(suite, "--шард", f"{i}/{count}")[1] for i in range(1, count + 1)]
+    again = [listing(suite, *args, "--шард", f"{i}/{count}")[1] for i in range(1, count + 1)]
     case(f"{check}: деление детерминировано (второй вызов тот же)", again == parts, "списки разошлись")
-    code_one, one = listing(suite, "--шард", "1/1")
+    code_one, one = listing(suite, *args, "--шард", "1/1")
     case(f"{check}: --шард 1/1 = полный список (откат)", code_one == 0 and one == full and bool(full),
          f"код {code_one}, случаев {len(one)} из {len(full)}")
     for bad in ("0/4", "5/4", "4", "x/y"):
-        code_bad, _ = listing(suite, "--шард", bad)
+        code_bad, _ = listing(suite, *args, "--шард", bad)
         case(f"{check}: --шард {bad} — отказ кодом 2", code_bad == 2, f"код {code_bad}")
+
+
+def judge_snapshot_halves(suite: str) -> None:
+    """Ворота зовут пробу коммита двумя строками: раздел вне обеих не судил бы никто."""
+    everything, narrow, full = (listing(suite, *args)[1]
+                                for args in ((), SUITE_ARGS[SNAPSHOT], SUITE_ARGS[SNAPSHOT_FULL]))
+    case(f"{SNAPSHOT}: узкие и полные вместе — все разделы, без общих ({len(everything)})",
+         bool(narrow) and bool(full) and sorted(narrow + full) == sorted(everything),
+         f"узких {len(narrow)}, полных {len(full)}, всего {len(everything)}")
+    # Списки разделов ведут руками: функцию вне списка и имя без функции не гонит никто, а проба зелёная.
+    written = re.findall(r"^section_(\w+)\(\)", Path(suite).read_text(encoding="utf-8"), re.M)
+    case(f"{SNAPSHOT}: каждая функция раздела стоит в списке, каждое имя списка — функция ({len(written)})",
+         bool(written) and sorted(written) == sorted(everything), f"расходятся {set(written) ^ set(everything)}")
+    called = dict(re.findall(r'^\s*проверка "([^"]+)" bash scripts/test_pre_commit_snapshot\.sh (.*)$',
+                             GATES.read_text(encoding="utf-8"), re.M))
+    want = {check: " ".join(SUITE_ARGS[check]) for check in (SNAPSHOT, SNAPSHOT_FULL)}
+    case(f"{SNAPSHOT}: gates.sh зовёт обе половины", called == want, f"зовёт {called}")
+
+
+def load(name: str, path: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module    # dataclass ищет свой модуль по имени
+    spec.loader.exec_module(module)
+    return module
+
+
+def judge_heavy(data: dict) -> None:
+    """Шард, не признанный тяжёлым, ушёл бы в gates.sh без --всё: «выбрано, не прогнано» и отказ ветке."""
+    sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/lib")]
+    queue = load("merge_queue_under_test", str(ROOT / "scripts/merge-queue.py"))
+    queue.select_checks = load("select_checks_under_test", SELECT)
+    heavy = {c.name for c in queue.select_checks.parse_checks(GATES.read_text(encoding="utf-8")) if c.heavy}
+    for check in (SNAPSHOT, SNAPSHOT_FULL):
+        count = next(s["число"] for s in data["шарды"] if s["проверка"] == check)
+        shard = shard_names(data, check, count)[0]
+        command, _ = queue.slot_command(ROOT, [shard], Path("место"), Path("вывод"), None)
+        case(f"очередь: «{shard}» из раздела --всё — gates.sh получает --всё",
+             check in heavy and command[-1] == "--всё", f"тяжёлая: {check in heavy}, хвост команды {command[-2:]}")
 
 
 def select(files: list[str], data_path: Path) -> list[str]:
@@ -128,7 +182,8 @@ def write_data(tmp: Path, data: dict, count: int) -> Path:
 def judge_selection(data: dict, tmp: Path) -> None:
     files = {ROLLBACK: "scripts/test_update_layout_rollback.py", QUESTION: "scripts/test_update_stale_question.py",
              "очередь слияния": "scripts/test_merge_queue.py", TRAIN: "scripts/test_release_train.py",
-             CHECKLIST: "scripts/test_publish_check_list.py", HACKATHON: "scripts/test_hackathon.py"}
+             CHECKLIST: "scripts/test_publish_check_list.py", HACKATHON: "scripts/test_hackathon.py",
+             SNAPSHOT: "scripts/pre-commit-gate.sh", SNAPSHOT_FULL: "scripts/pre-commit-gate.sh"}
     for count in (4, 3):
         data_path = write_data(tmp, data, count)
         for check, path in files.items():
@@ -200,7 +255,8 @@ def judge_gates(data: dict, tmp: Path) -> None:
 def main() -> int:
     data = yaml.safe_load(DATA.read_text(encoding="utf-8")) or {}
     entries = {s.get("проверка"): s.get("число") for s in data.get("шарды") or []}
-    want = {ROLLBACK: 5, QUESTION: 2, "очередь слияния": 4, TRAIN: 6, CHECKLIST: 4, HACKATHON: 2}
+    want = {ROLLBACK: 5, QUESTION: 2, "очередь слияния": 4, TRAIN: 6, CHECKLIST: 4, HACKATHON: 2,
+            SNAPSHOT: 3, SNAPSHOT_FULL: 4}
     case(f"данные: шарды {want}, образец имени есть", entries == want
          and "{i}" in str(data.get("имя", "")) and "{проверка}" in str(data.get("имя", "")),
          f"{DATA}: {data}")
@@ -211,6 +267,8 @@ def main() -> int:
     for check, suite in SUITES.items():
         if entries[check] > 1:
             judge_suite(check, suite, entries[check])
+    judge_snapshot_halves(SUITES[SNAPSHOT])
+    judge_heavy(data)
     with tempfile.TemporaryDirectory(prefix="check-shards-") as raw:
         judge_selection(data, Path(raw))
         judge_gates(data, Path(raw))

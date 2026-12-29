@@ -10,7 +10,8 @@ must-create-model-task/spec.md (ред. 2), состояния зова — §3.
     alert-task.py --resolve K        # сторож видит зелёное
     alert-task.py --settle P --red K…  # красны сейчас только K: прочие ключи под приставкой P зеленеют
     alert-task.py --drain            # донести отложенное, погасить тревоги снятых сторожей,
-                                     # карточки погашенных тревог — из plan в «принято»
+                                     # карточки погашенных тревог — из plan в «принято»,
+                                     # открытой карточке без строк журнала — вернуть тревогу
     alert-task.py --is-green K       # приёмка: 0 и «ЗЕЛЁНОЕ K», иначе 1
     alert-task.py --open             # открытые ключи
     alert-task.py --sweep-orphans    # после отката: погасить тревоги сторожей вне описи раскладки
@@ -762,6 +763,23 @@ def command_sweep_orphans(paths: Paths) -> int:
     return 0
 
 
+def restore_births(paths: Paths) -> int:
+    """Открытая карточка тревоги, о которой журнал молчит, — свидетель её рождения: писателя сняли
+    между записью карты и журналом. Без строки тревогу не видит --open и не гасит никто (находка sample-35).
+    «Повтор» с id читается рождением (cards.fold_journal). Возвращает число восстановленных."""
+    cards_open = {}
+    for card_id, body, _, _ in cards.блоки(paths.map.read_text(encoding="utf-8")):
+        source = cards.поле(body, "источник") or ""
+        if source.startswith(cards.ALERT_SOURCE_PREFIX) and cards.поле(body, "status") not in cards.CLOSED_STATUSES:
+            cards_open[source.removeprefix(cards.ALERT_SOURCE_PREFIX)] = card_id
+    states = alert_states(cards.parse_journal(journal_lines(paths)))
+    lost = {key: card_id for key, card_id in cards_open.items()
+            if valid_key(key) and (key not in states or states[key]["state"] == "нет")}
+    for key, card_id in lost.items():
+        log_event(paths, "повтор", key, card_id, why="строки рождения нет, карточка открыта")
+    return len(lost)
+
+
 def accept_card(text: str, card_id: str) -> str:
     """Текст карты с карточкой в «принято» — как пишет acceptance.py; карточки нет — текст прежний."""
     found = cards.блок(text, card_id)
@@ -831,6 +849,9 @@ def command_drain(paths: Paths) -> int:
     if stats["left"]:
         print(f"в очереди {stats['left']}: {stats['reason']}")
     try:
+        restored = restore_births(paths)
+        if restored:
+            print(f"тревог восстановлено по карточкам: {restored}")
         accepted = accept_green_cards(paths)
     except (cards.LockBusy, yaml.YAMLError, OSError, cards.MapRefused) as error:
         print(f"карточки погашенных тревог ждут следующего доноса: {error}", file=sys.stderr)

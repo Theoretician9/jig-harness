@@ -9,12 +9,14 @@ Live cases of 22.12.2026:
   cost     — one call parsed the map once per queued row (a parse is 17 s of CPU);
   compact  — 33 thousand «потолок»/«отложено» rows were never merged (7.8 MB journal);
   lonely   — «повтор» without a birth is open for the weight judge too, not only for
-             the writer.
+             the writer;
+  orphan   — an open card whose birth row never reached the journal: no watcher could
+             turn it green, --is-green answered «НЕТ» forever.
 
 Every case plays on its own stand (Stand of test_alert_task.py): own LOG_DIR, map,
 passport. The live map is compared by sha1 before and after.
 
-    python3 scripts/test_alert_settle.py [--section settle|cards|cost|compact|lonely]
+    python3 scripts/test_alert_settle.py [--section settle|cards|cost|compact|lonely|orphan]
 Door for mutation runs: HARNESS_ALERT_TASK (path of alert-task.py under test).
 Last line: `alert settle: случаев N, падений F`.
 """
@@ -227,6 +229,32 @@ def section_lonely(tmp: Path) -> None:
           lib.alert_weights(str(path), base.map_with(("hr.alert-l-x", "plan", "тревога:l:x"))))
 
 
+def section_orphan(tmp: Path) -> None:
+    print("── карточка есть, строки рождения в журнале нет ──")
+    st = Stand(tmp / "orphan", per_watcher="9")
+    for key in ("o:lost", "o:closed", "o:green", "o:open"):
+        st.raise_alert(key)
+    st.run("--resolve", "o:green")
+    st.set_status(st.by_source("o:green")[0]["id"], "wip")      # из plan донос увёл бы её в «принято»
+    st.set_status(st.by_source("o:closed")[0]["id"], "принято")
+    kept = [row for row in st.events() if row["ключ"] not in ("o:lost", "o:closed")]
+    st.journal.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept), encoding="utf-8")
+    check("OR стенд: карточка открыта, а тревоги нет", (["plan"], "НЕТ o:lost"),
+          (status_of(st, "o:lost"), first(st.run("--is-green", "o:lost")[1])))
+    rc, out, _ = st.run("--drain")
+    check("OR1 донос возвращает тревогу по открытой карточке", (0, True, ["o:lost", "o:open"]),
+          (rc, "восстановлено по карточкам: 1" in out, st.open_keys()))
+    check("OR2 закрытая карточка тревоги не рождает, зелёная остаётся зелёной", ([], True),
+          (st.kinds("o:closed"), green(st, "o:green")))
+    before = len(st.events())
+    st.run("--drain")
+    check("OR3 повторный донос журнала не растит", before, len(st.events()))
+    st.run("--resolve", "o:lost")
+    st.run("--drain")
+    check("OR4 сторож гасит её, как любую: ЗЕЛЁНОЕ, карточка принята", (True, ["принято"]),
+          (green(st, "o:lost"), status_of(st, "o:lost")))
+
+
 def section_builder(tmp: Path) -> None:
     print("── тревога о коде харнеса у копии — работа строителя, а не смены копии ──")
     def executors(role: str) -> list:
@@ -246,7 +274,7 @@ def section_builder(tmp: Path) -> None:
 
 
 PARTS = {"builder": section_builder, "settle": section_settle, "cards": section_cards, "cost": section_cost,
-         "compact": section_compact, "lonely": section_lonely}
+         "compact": section_compact, "lonely": section_lonely, "orphan": section_orphan}
 
 
 def main(argv: list) -> int:

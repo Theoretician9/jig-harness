@@ -28,21 +28,29 @@
 # хука — ключом PRE_COMMIT_HERE_ONLY паспорта СТЕНДА; у живого коммита паспорт свой, и дверь его не
 # касается. Полным набором идут контроль, свалка чужого мусора и оба прошедших коммита отката.
 #
-#   bash scripts/test_pre_commit_snapshot.sh [--шард i/N | --раздел имя] [--список]
-# Шарды — для ворот, раздел — для записи мутации. Каждый раздел
-# начинает с базового коммита стенда и от соседей не зависит.
+#   bash scripts/test_pre_commit_snapshot.sh [--узкие | --полные] [--шард i/N | --раздел имя] [--список]
+# Обе половины шардами гонит очередь слияния, когда задет сам хук или его гейты; врозь они потому, что
+# полный раздел идёт минуты и занимает шард один. Раздел — для записи мутации. Каждый начинает с
+# базового коммита стенда и от соседей не зависит.
 #
 # Двери мутаций: PRE_COMMIT_GATE_UNDER_TEST — хук, EVENT_WRITERS_UNDER_TEST и
 # EXTERNAL_CALLERS_UNDER_TEST — гейты; копии кладутся в стенд вместо боевых.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
-# Порядок — это деление: раздел номер k идёт в шард k % N + 1. Разделы с полным набором разнесены.
-SECTIONS=(control litter rollback_clean rollback_registry
-          stray journals callers debt
-          map map_writers config_loading function_order
-          seeds hygiene imports product_name
-          owner_waits snapshot_failure)
+# Порядок — это деление: раздел номер k идёт в шард k % N + 1. Узкие стоят тройками, чтобы три шарда
+# вышли равными по времени: самые долгие — stray, imports и journals.
+FULL_SECTIONS=(control litter rollback_clean rollback_registry)
+NARROW_SECTIONS=(stray imports journals
+                 map callers map_writers
+                 function_order config_loading product_name
+                 hygiene debt seeds
+                 snapshot_failure owner_waits)
+SECTIONS=("${FULL_SECTIONS[@]}" "${NARROW_SECTIONS[@]}")
+case "${1:-}" in
+    --узкие) SECTIONS=("${NARROW_SECTIONS[@]}"); shift ;;
+    --полные) SECTIONS=("${FULL_SECTIONS[@]}"); shift ;;
+esac
 RUN=("${SECTIONS[@]}")
 case "${1:-}" in
     --шард)
@@ -59,6 +67,7 @@ case "${1:-}" in
         RUN=("$2"); shift 2 ;;
 esac
 [ "${#RUN[@]}" -gt 0 ] || { echo "в этом шарде нет ни одного раздела" >&2; exit 2; }
+case "${1:-}" in ''|--список) ;; *) echo "довод $1 неизвестен или стоит не на месте" >&2; exit 2 ;; esac
 [ "${1:-}" != --список ] || { printf '%s\n' "${RUN[@]}"; exit 0; }
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -174,7 +183,9 @@ assert cron and units and hooks, "библиотека клона не дала 
 PY
 }
 
-git -c advice.detachedHead=false clone -q "$SRC" "$S" || { echo "ПЛОХО: клон не создан"; echo "ИТОГ: путей 1, неудач 1"; exit 1; }
+# Клон несёт десятки тысяч неупакованных объектов проекта, а его gc.auto=0 не несёт: без ключа каждый
+# коммит стенда пускал бы фоном полную переупаковку — она забирает ядра у шардов и пишет в уже удаляемый стенд.
+git -c advice.detachedHead=false clone -q -c gc.auto=0 "$SRC" "$S" || { echo "ПЛОХО: клон не создан"; echo "ИТОГ: путей 1, неудач 1"; exit 1; }
 g() { git -C "$S" -c user.name=proba -c user.email=proba@stend -c core.quotepath=false "$@"; }
 # Свой harness.conf стенда: копия шаблона из клона с выдуманным именем продукта.
 # Живой /etc/harness/harness.conf пробу не судит: на свежей копии у шаблона

@@ -183,9 +183,10 @@ def parse_checks(gates_text: str) -> list:
 HEAVY_LOOP = re.compile(r"^[ \t]*for (\w+) in ((?:[^;\n]|\\\n)+?);\s*do\s*\n(.*?)^[ \t]*done\b", re.S | re.M)
 
 
-def heavy_names(gates_text: str) -> set:
-    """Имена тяжёлых проверок: объявленные в разделе `--всё` и порождённые циклом по файлам
-    с `basename`. Единственный источник «что тяжёлое» для очереди слияния."""
+def heavy_names(gates_text: str, root: Path = ROOT) -> set:
+    """Имена тяжёлых проверок: объявленные в разделе `--всё`, порождённые циклом по файлам
+    с `basename` и шарды тех и других — выбор называет проверку шардами. Единственный источник
+    «что тяжёлое» для очереди слияния. root — дерево, чьи шарды."""
     names = {c.name for c in parse_checks(gates_text) if c.heavy}
     section = re.search(r'^if \[ "\$\{1:-\}" = "--всё" \]; then\s*$(.*?)^fi\b', gates_text, re.S | re.M)
     for var, files, body in HEAVY_LOOP.findall(section.group(1) if section else ""):
@@ -195,7 +196,7 @@ def heavy_names(gates_text: str) -> set:
             for word in files.replace("\\\n", " ").split():
                 base = Path(word).name
                 names.add(base[:-len(suffix)] if suffix and base.endswith(suffix) else base)
-    return names
+    return names | {shard for name in names for shard in shard_names(name, root)}
 
 
 @functools.cache

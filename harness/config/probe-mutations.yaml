@@ -307,9 +307,19 @@
     мутация:
     - 's@    if count <= 1:@    if count <= 0:@'
     - 's@for i in range(1, count + 1)\]@for i in range(1, count)]@'
+    - 's@^    return names | {shard for name in names .*$@    return names@'
     мутация_случай:
     - 'выбор: число 1 — прежнее целое имя «обновление: откат укладки» (откат)'
     - 'выбор: все N шардов — последний шард потерян'
+    - 'очередь: шард из раздела --всё — gates.sh получает --всё'
+  scripts/test_check_shards.py#snapshot:
+    механизм: scripts/test_pre_commit_snapshot.sh
+    доказательство: python3 scripts/test_check_shards.py
+    подмена: SHARDS_SUITE_SNAPSHOT
+    мутация:
+    - 's@^\( *hygiene\) debt seeds$@\1 seeds@'
+    мутация_случай:
+    - 'коммит судит снимок индекса: каждая функция раздела стоит в списке — раздел debt не гонит никто'
   # Общий кэш ворот: ключ по содержимому, не по пути; окружение среза в ключе.
   scripts/test_gates_shared_cache.py:
     механизм: scripts/gates_cache.py
@@ -11889,14 +11899,6 @@
     подмена: HARNESS_EVENT_WRITERS
     мутация: 's@^        returned = bool(args.rollback) and layout_journal.rollback_returned($@        returned = bool(args.rollback) or layout_journal.rollback_returned(@'
     мутация_случай: 'реестр правлен после отката — рост долга проходит под именем отката'
-  scripts/test_pre_commit_snapshot.sh#rollback:
-    механизм: scripts/pre-commit-gate.sh
-    доказательство: bash scripts/test_pre_commit_snapshot.sh
-    подмена: PRE_COMMIT_GATE_UNDER_TEST
-    мутация:
-    - 's@^        WRITERS_ARGS=(--rollback "$HARNESS_LAYOUT_ROLLBACK")$@        :@'
-    мутация_случай:
-    - 'подтверждённый откат не назван судье журналов — коммит отката красный'
   scripts/test_install_new.py#env-prefix:
     механизм: scripts/install-new.py
     доказательство: python3 scripts/test_install_new.py
@@ -11905,23 +11907,155 @@
     - 's@ENV_PREFIX.sub("", разбор\[2\]).split()@разбор[2].split()@'
     мутация_случай:
     - 'переменная окружения впереди прячет строку — дописан второй экземпляр'
-  scripts/test_pre_commit_snapshot.sh:
-    # Правки памяти до кода: гейты судят снимок индекса (pc1 pc2 pc3 pc4).
+  # Коммит судит снимок индекса, а не общее дерево: у каждого раздела пробы своя мутация хука.
+  scripts/test_pre_commit_snapshot.sh#control:
     механизм: scripts/pre-commit-gate.sh
-    доказательство: bash scripts/test_pre_commit_snapshot.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел control
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "внешние_вызовы" на_снимке .*$@true@'
+    - 's@^гейт "библиотека_процессов" на_снимке .*$@true@'
+    мутация_случай:
+    - 'внешние_вызовы проверили строку стенда — гейта на коммите нет вовсе'
+    - 'библиотека_процессов судила источники стенда — гейта на коммите нет вовсе'
+  scripts/test_pre_commit_snapshot.sh#litter:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел litter
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "функция_до_определения" python3 "$SNAP_DIR/@гейт "функция_до_определения" python3 "$PWD/@'
+    мутация_случай:
+    - 'двенадцать чужих нарушений на диске — гейт судит общее дерево, чужой файл валит мой коммит'
+  scripts/test_pre_commit_snapshot.sh#stray:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел stray
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^\(гейт "писатели_журналов" на_снимке python3 "$SNAP_DIR/scripts/check-event-writers.py" --root \)"$SNAP_DIR"@\1"$PWD"@'
+    мутация_случай:
+    - 'неиндексированный писатель журнала, commit -o заметки — проходит'
+  scripts/test_pre_commit_snapshot.sh#journals:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел journals
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^\(гейт "писатели_журналов" \)на_снимке .*$@\1true \\@'
+    мутация_случай:
+    - 'нарушитель в индексе и на диске — GATE FAIL: писатели_журналов'
+  scripts/test_pre_commit_snapshot.sh#callers:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел callers
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^\(гейт "внешние_вызовы" на_снимке python3 \)"$SNAP_DIR/@\1"$PWD/@'
+    мутация_случай:
+    - 'git rm --cached (файл на диске остался) — GATE FAIL: внешние_вызовы'
+  scripts/test_pre_commit_snapshot.sh#debt:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел debt
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's#^    GIT_DIR="$SNAP_GIT_DIR" GIT_INDEX_FILE="$SNAP_INDEX" "$@"$#    GIT_INDEX_FILE="$SNAP_INDEX" "$@"#'
+    мутация_случай:
+    - 'писатель и строка долга в индексе — GATE FAIL: писатели_журналов'
+  scripts/test_pre_commit_snapshot.sh#map:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел map
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^        гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить@        гейт "прополка_карты" python3 "$PWD/scripts/weed-the-map.py" --проверить@'
+    мутация_случай:
+    - 'чистая карта в индексе, длинный summary только на диске — проходит'
+  scripts/test_pre_commit_snapshot.sh#map_writers:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел map_writers
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "писатели_карты" python3 "$SNAP_DIR/@гейт "писатели_карты" python3 "$PWD/@'
+    мутация_случай:
+    - 'неотслеживаемый писатель карты, commit -o — проходит'
+  scripts/test_pre_commit_snapshot.sh#config_loading:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел config_loading
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "загрузка_конфига" python3 "$SNAP_DIR/@гейт "загрузка_конфига" python3 "$PWD/@'
+    мутация_случай:
+    - 'неотслеживаемый голый source конфига, commit -o — проходит'
+  scripts/test_pre_commit_snapshot.sh#function_order:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел function_order
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "функция_до_определения" .*$@true@'
+    мутация_случай:
+    - 'вызов до определения в индексе — GATE FAIL: функция_до_определения'
+  scripts/test_pre_commit_snapshot.sh#seeds:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел seeds
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "семена" python3 "$SNAP_DIR/@гейт "семена" python3 "$PWD/@'
+    мутация_случай:
+    - 'неотслеживаемое семя, commit -o — проходит'
+  scripts/test_pre_commit_snapshot.sh#hygiene:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел hygiene
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@check-context-hygiene.py" --repo "$SNAP_DIR"@check-context-hygiene.py" --repo "$PWD"@'
+    мутация_случай:
+    - 'неотслеживаемая сирота памяти, commit -o — проходит'
+  scripts/test_pre_commit_snapshot.sh#imports:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел imports
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^гейт "импорты" на_снимке python3 "$SNAP_DIR/scripts/check-imports.py"@гейт "импорты" python3 "$SNAP_DIR/scripts/check-imports.py"@'
+    мутация_случай:
+    - 'битый импорт в индексе, на диске чисто — GATE FAIL: импорты'
+  scripts/test_pre_commit_snapshot.sh#product_name:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел product_name
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@python3 "$SNAP_DIR/scripts/check-harness-clean.py" --список@python3 "$PWD/scripts/check-harness-clean.py" --список@'
+    мутация_случай:
+    - 'имя продукта в индексе, на диске чисто — GATE FAIL: харнес_не_чист'
+  scripts/test_pre_commit_snapshot.sh#rollback_clean:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел rollback_clean
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^if \[ "$ROLLBACK_CONFIRMED" = 1 \]; then$@if false; then@'
+    - 's@^if \[ "$ROLLBACK_CONFIRMED" = 1 \]; then$@if [ -n "${HARNESS_LAYOUT_ROLLBACK:-}" ]; then@'
+    мутация_случай:
+    - 'коммит отката весь в журнале — проходит, гейты чистоты не судят'
+    - 'журнал отката без пути коммита — GATE FAIL: харнес_не_чист'
+  scripts/test_pre_commit_snapshot.sh#rollback_registry:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел rollback_registry
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^        WRITERS_ARGS=(--rollback "$HARNESS_LAYOUT_ROLLBACK")$@        :@'
+    мутация_случай:
+    - 'подтверждённый откат не назван судье журналов — коммит отката красный'
+  scripts/test_pre_commit_snapshot.sh#owner_waits:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел owner_waits
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^    гейт "ожидания_владельца" python3 .*@    true@'
+    мутация_случай:
+    - 'ожидание без основания в индексе, на диске чисто — GATE FAIL: ожидания_владельца'
+  scripts/test_pre_commit_snapshot.sh#snapshot_failure:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_snapshot.sh --раздел snapshot_failure
     подмена: PRE_COMMIT_GATE_UNDER_TEST
     мутация:
     - 's@^        || { fail "снимок_индекса"; подвести; }@        || true@'
-    - 's#^    GIT_DIR="$SNAP_GIT_DIR" GIT_INDEX_FILE="$SNAP_INDEX" "$@"$#    GIT_INDEX_FILE="$SNAP_INDEX" "$@"#'
-    - 's@^        гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить@        гейт "прополка_карты" python3 "$PWD/scripts/weed-the-map.py" --проверить@'
-    - 's@^гейт "импорты" на_снимке python3 "$SNAP_DIR/scripts/check-imports.py"@гейт "импорты" python3 "$SNAP_DIR/scripts/check-imports.py"@'
-    - 's@^    гейт "ожидания_владельца" python3 .*@    true@'
     мутация_случай:
     - 'снимок не снят целиком — GATE FAIL: снимок_индекса'
-    - 'писатель и строка долга в индексе — GATE FAIL: писатели_журналов'
-    - 'чистая карта в индексе, длинный summary только на диске — проходит'
-    - 'битый импорт в индексе, на диске чисто — GATE FAIL: импорты'
-    - 'ожидание без основания в индексе, на диске чисто — GATE FAIL: ожидания_владельца'
   scripts/hooks/test_guard_bash.py#protected-paths:
     # hr.security-three-holes, дыры 1 и 2: защита по пути и журнал согласий (gb1 gb2 gb3).
     механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_data.py, scripts/lib/guard_consent.py]

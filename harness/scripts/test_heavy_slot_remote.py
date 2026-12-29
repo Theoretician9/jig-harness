@@ -229,8 +229,6 @@ def judge_cases(check, st: Stand) -> None:
     # Каждое имя — отдельно: одно потерянное не спрячется за соседом.
     check("(список) ворота с любым из этих имён остаются", [],
           [name for name in dict.fromkeys(here + live) if verdict("bash", "scripts/gates.sh", "--только", name) == "едет"])
-    check("(список) проба коммита целиком названа: коробка выключает гейты, которые она судит", True,
-          "scripts/test_pre_commit_snapshot.sh" in here)
 
 
 def input_cases(check, st: Stand) -> None:

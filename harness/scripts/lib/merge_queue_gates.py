@@ -296,7 +296,7 @@ def slot_command(where: Path, names: list, marker: Path, log: Path, package: Pac
     `живое:` (gates-live.yaml) судят машину и в дереве среза краснели бы ложно — они идут вторым
     вызовом gates.sh в живом окружении, как train_live у поезда."""
     gates_text = (where / "scripts/gates.sh").read_text(encoding="utf-8")
-    heavy = select_checks.heavy_names(gates_text)
+    heavy = select_checks.heavy_names(gates_text, where)
     if package is None:
         return ["bash", "-c", ': > "$0"; exec bash scripts/gates.sh --только "$1" $2', str(marker),
                 "|".join(names), heavy_flag(heavy, names)], {}

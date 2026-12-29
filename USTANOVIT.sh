@@ -616,16 +616,22 @@ read_saved_token() { # токен из файла → stdout; rc 1 — файл�
   printf '%s' "$token"
 }
 
+release_key_allowed() { # пускает ли список выпуска эту копию; решение одно на чистую установку и --resume
+  # Любой сбой судьи — отказ: неверно закреплённый ключ хуже отсутствующего.
+  local why
+  why="$(python3 -I "$HARNESS_SRC/scripts/lib/release_key_pin.py" --allowed "$HARNESS_SRC/config/release-signers" "$PROJECT_NAME" 2>&1)" && return 0
+  скажи "  ключ выпуска не закреплён: ${why##*$'\n'}"
+  return 1
+}
 pin_release_key() { # ключ проверки выпусков — root-ом и только при чистой установке
   # Живой копии ключ из пакета не ставится: пакет там правит агент, и доверие к ключу
   # равнялось бы доверию к агенту.
   local sample="$HARNESS_SRC/config/release-signers" key="$HARNESS_ROOT/release-signers"
   [[ -z "${HARNESS_ROOT_ACT:-}" && -z "$RELEASE_SIGNERS_FILE" && ! -e "$HARNESS_ROOT/harness.conf" && ! -L "$HARNESS_ROOT/harness.conf" ]] || return 0
   ! compgen -G "$STAMP_DIR/*.done" >/dev/null || return 0
-  if [[ ! -f "$key" ]]; then
-    [[ -f "$sample" ]] || { скажи "  в пакете нет ключа выпуска ($sample) — подпись обновлений проверяться не будет"; return 0; }
-    делай "install -D -o root -g root -m 0644 '$sample' '$key'"
-  fi
+  [[ -f "$key" || -f "$sample" ]] || { скажи "  в пакете нет ключа выпуска ($sample) — подпись обновлений проверяться не будет"; return 0; }
+  release_key_allowed || return 0
+  [[ -f "$key" ]] || делай "install -D -o root -g root -m 0644 '$sample' '$key'"
   RELEASE_SIGNERS_FILE="$key"
 }
 pin_release_key_on_resume() { # живая копия: этот же прогон закроет право панели, и ключ класть станет нечем
@@ -636,6 +642,7 @@ pin_release_key_on_resume() { # живая копия: этот же прого�
   (( RESUME )) && [[ -z "$RELEASE_SIGNERS_FILE" && -f "$sample" ]] || return 0
   # Под root-act файл не кладётся: выпуск уже сверен лежащим, а оборваться могла лишь строка паспорта.
   [[ -z "${HARNESS_ROOT_ACT:-}" || -f "$key" ]] || return 0
+  release_key_allowed || return 0
   finger="$(python3 -I "$lib/release_key_pin.py" --fingerprint "$sample")" || return 0
   tag="v$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null)" || true
   commit="$(запуск_от_агента "$AGENT_USER" git -C "$SCRIPT_DIR" rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null)" || commit=""
