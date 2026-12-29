@@ -561,8 +561,8 @@ def case_hostile_ceiling(yard: Yard) -> None:
 def case_install_mark(yard: Yard) -> None:
     """Метку «идёт установка» root ставил в STATE_DIR, а он на части копий принадлежит агенту."""
     body = yard.bodies.get("идёт_установка")
+    check("установщик ставит метку «идёт установка»", bool(body), "функции идёт_установка в установщике нет: правка пропала из пакета")
     if not body:
-        print("  ЖДЁТ  метки «идёт установка» в установщике ещё нет (заплата С14)")
         return
     source = next((place for place in (yard.package / "harness/scripts/lib/install_mark.sh", HERE / "lib/install_mark.sh")
                    if place.is_file()), None)
@@ -624,10 +624,12 @@ def case_release_key(yard: Yard) -> None:
     check("живая копия (есть отметки шагов): ключа установщик не кладёт", not laid and "key=\n" in said, said)
     check("ключ закрепляется перед шагом 0, паспорт несёт его путь", re.search(r"^pin_release_key\b.*\nшаг_0$", yard.text, re.M)
           and 'RELEASE_SIGNERS_FILE="$RELEASE_SIGNERS_FILE"' in yard.text)
-    package_key = HERE.parent / "harness/config/release-signers"
-    package_key = package_key if package_key.exists() else HERE.parent / "config/release-signers"
-    if not package_key.exists():   # класть его решает хозяин: гейт секретов не пускает строку из SECRETS_DIR
-        print("  ЖДЁТ  ключа выпуска в пакете ещё нет (harness/config/release-signers) — новая копия встанет без него")
+    # Установщик, названный дверью, лежит без пакета вокруг: тогда судится ключ рядом с пробой.
+    places = ([yard.package / "harness"] if (yard.package / "harness").is_dir() else [HERE.parent / "harness", HERE.parent])
+    package_key = next((path for path in (place / "config/release-signers" for place in places) if path.is_file()), None)
+    check("ключ выпуска лежит в пакете", package_key is not None,
+          f"нет config/release-signers в {', '.join(map(str, places))}: новая копия встанет без ключа")
+    if package_key is None:
         return
     line = package_key.read_text().split()
     check("в пакете одна строка подписанта, открытый ключ", len(line) >= 4 and line[0] == "harness-release"
@@ -655,21 +657,6 @@ CASES = (case_home_files, case_conf_race, case_agent_dirs, case_saved_token, cas
          case_hostile_ceiling, case_install_mark)
 
 
-# Заплаты, которые ложатся после заплаты С1: (файл, что уже должно быть в тексте, признак наложенной).
-LATER_PATCHES = (("USTANOVIT-clean-install.patch", "agent_dir() {", "идёт_установка() {"),
-                 ("USTANOVIT-install-mark.patch", "идёт_установка() {", '"$STATE_DIR/$INSTALL_MARK_NAME"'))
-
-
-def with_later_patches(copy: Path) -> str:
-    """Текст установщика, каким его сделают заплаты задач, пока их нет в пакете."""
-    for name, needed, laid in LATER_PATCHES:
-        text = copy.read_text(encoding="utf-8")
-        for patch in sorted(HERE.parent.glob(f".tasks/*/{name}"))[:1] if needed in text and laid not in text else ():
-            done = subprocess.run(["patch", "-s", "-p1", "-d", str(copy.parent), "-i", str(patch)], capture_output=True, text=True)
-            check(f"заплата {name} легла на копию установщика", done.returncode == 0, done.stdout + done.stderr)
-    return copy.read_text(encoding="utf-8")
-
-
 def main() -> int:
     if os.getuid() == 0:
         print("SKIP: стенду нужен не-root")
@@ -681,7 +668,7 @@ def main() -> int:
         if not source:
             print("  SKIP: установщика нет (пакета на машине нет)")
             return 1 if shared.failures else 0
-        text = with_later_patches(shared.patched_copy(source, Path(tmp) / "pkg"))
+        text = shared.patched_copy(source, Path(tmp) / "pkg").read_text(encoding="utf-8")
         print("case_every_site")
         case_every_site(text, "--list" in sys.argv[1:])
         print("case_shell_files")

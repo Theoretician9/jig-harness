@@ -10,7 +10,7 @@
 здесь, а не берутся из кода.
 
     python3 scripts/test_release_key_pin.py      # 0 — неудач 0, 1 — красная
-Дверь: USTANOVIT_UNDER_TEST — установщик, который судится; без неё — из пакета, а пока там нет заплаты, случаи ждут.
+Дверь: USTANOVIT_UNDER_TEST — установщик, который судится; без неё — из пакета; пакета на машине нет — случаям установщика судить нечего.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 LIB = HERE / "lib"
 sys.path[:0] = [str(HERE), str(LIB)]
 import test_release_signature as signed  # noqa: E402
-import config  # noqa: E402
+from test_root_act import installer_source  # noqa: E402
 import demon_parts  # noqa: E402
 
 failures: list[str] = []
@@ -437,14 +437,16 @@ def case_atomic_push(copy: Copy) -> None:
 
 
 def installer_text() -> str:
-    """Текст установщика; пусто — судить нечего: его правки едут в пакет заплатой, позже этой пробы."""
-    door = os.environ.get("USTANOVIT_UNDER_TEST")
-    path = Path(door) if door else config.katalog_paketa() / "USTANOVIT.sh"
-    text = path.read_text(encoding="utf-8") if door or path.is_file() else ""
-    if door or "\nrelease_key_allowed() {" in text:
-        return text
-    print("  ЖДЁТ  установщик с заплатой USTANOVIT-key-copies-list.patch: назовите его в USTANOVIT_UNDER_TEST")
-    return ""
+    """Текст установщика; пусто — судить нечего (пакета на машине нет) либо отказ уже записан."""
+    source = installer_source()
+    if source is None:
+        print("  SKIP: установщика нет (пакета на машине нет)")
+        return ""
+    text = source.read_text(encoding="utf-8")
+    judged = "\nrelease_key_allowed() {" in text
+    check("установщик судит список копий до закрепления ключа", judged,
+          f"в {source} нет функции release_key_allowed: правка «список копий» пропала из пакета")
+    return text if judged else ""
 
 
 def installer_stand(copy: Copy, text: str):
