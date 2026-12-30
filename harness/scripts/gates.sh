@@ -453,6 +453,7 @@ done
 # 171 с признаком работы, и связи «сообщение → задача» не было ни одной.
 проверка "задачи из канала" python3 scripts/tasks-from-channel.py
 проверка "слово собеседника группы" python3 scripts/test_tasks_from_channel_speaker.py
+проверка "исход письма названного отправителя" python3 scripts/test_tasks_from_channel_senders.py
 # Вести демонов и поезда владельцу сессия иначе не видит: 35 за 48 ч, ни одной в контексте.
 проверка "сессия видит служебные вести" bash scripts/test_system_sends_seen.sh
 проверка "ключ собеседников группы" python3 scripts/test_group_speakers_key.py
@@ -1030,6 +1031,7 @@ done
 проверка "скорость: сторож" bash scripts/test_warden_speed.sh
 проверка "сеть серверов: суд и дверь" python3 scripts/test_evolution_net.py
 проверка "сеть серверов: опрос раз в минуту" python3 scripts/test_evolution_net_poll.py
+проверка "сеть серверов: крючок письма" python3 scripts/test_evolution_net_hook.py
 
 # Самотесты живут врозь от гейтов: они долгие, и на каждом коммите не нужны.
 # Список явный — искать «кто понимает --selftest» грепом значило бы решать

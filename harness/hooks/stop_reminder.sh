@@ -94,7 +94,7 @@ fi
 
 # Счёт писем копий идёт рядом с остальными шагами: сам он — секунды, а срок хука один на всех,
 # и убитый сроком хук не ставит метку конца хода.
-exec {letters_fd}< <(timeout 10 python3 "$project_dir/scripts/evolution-net.py" --без-ответа 2>/dev/null)
+exec {letters_fd}< <(timeout 10 python3 -I "$project_dir/scripts/evolution-net.py" --без-ответа 2>/dev/null)
 
 msgs=()
 # 1 — пункт обязан прозвучать при каждом показе, судья повтора его не гасит.

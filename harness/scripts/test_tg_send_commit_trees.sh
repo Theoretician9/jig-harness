@@ -32,8 +32,9 @@ mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$PACKAGE_TREE" "$STAND/zhu
 for f in tg_send.sh check-secret-in-logs.py limit_mark.py check-channel-messages.py language-level.py; do
     cp "$HERE/$f" "$HARNESS_TREE/scripts/"
 done
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
-   "$HARNESS_TREE/scripts/lib/" 2>/dev/null || true
+# yaml_fast.py импортирует маска. Отсутствие файла не глушится: стенд без него судит запасную маску.
+cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" "$HERE/lib/yaml_fast.py" \
+   "$HARNESS_TREE/scripts/lib/" || { echo "ПРОБА КРАСНАЯ: стенд не собран"; exit 1; }
 
 # Чужие хуки и глобальный конфиг git стенду не нужны.
 stand_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -148,6 +149,12 @@ case_check "коммит харнеса есть только в дереве х
     "$(is_commit_in "$HARNESS_TREE" "$HARNESS_HASH" && echo да || echo нет)-$(is_commit_in "$PRODUCT_TREE" "$HARNESS_HASH" && echo да || echo нет)"
 case_check "коммит продукта есть только в дереве продукта" "нет-да" \
     "$(is_commit_in "$HARNESS_TREE" "$PRODUCT_HASH" && echo да || echo нет)-$(is_commit_in "$PRODUCT_TREE" "$PRODUCT_HASH" && echo да || echo нет)"
+
+# Упавшую маску дверь молча заменяет запасной, и та прячет хеши: причину называет этот случай.
+mask_output=$(printf '{"text":"коммит %s"}\n' "$HARNESS_HASH" | stand_env "$STAND/harness-with-product.conf" \
+    python3 "$HARNESS_TREE/scripts/check-secret-in-logs.py" --маска 2>"$STAND/maska.err") || mask_output=""
+case_check "маска стенда отвечает (check-secret-in-logs.py --маска)" "да" \
+    "$([ -n "$mask_output" ] && echo да || echo "нет: $(tail -1 "$STAND/maska.err")")"
 
 echo "── (1) БОЛЬНОЙ СЛУЧАЙ: коммит продукта при заданном PRODUCT_REPO уходит ──"
 T=$(text_for "$PRODUCT_HASH")

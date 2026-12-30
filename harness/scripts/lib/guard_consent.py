@@ -123,6 +123,118 @@ def _каталог_согласий(путь: str, логи: str) -> bool:
     return путь in (входящие, os.path.join(входящие, _ПОДАНО_В_ОБРАБОТАНО))
 
 
+_COPIERS = ("cp", "mv", "install", "rsync", "ln")
+_CONSENT_WRITERS = (*_COPIERS, "tee", "truncate", "sed", "dd", "rm", "unlink")
+# Имена частей сторожа общие: «_UNKNOWN» своей части guard_protected.py переписал бы это на свой образец.
+_VARIABLE_SIGN = re.compile(r"[$`]")
+_UNREAD_PATH_SIGN = re.compile(r"[$`{]")
+# Флаги cp, mv, install, ln, чьё значение стоит отдельным словом: в нём прячется и цель, и её подделка.
+_SHORT_VALUE_FLAG = re.compile(r"-[^-gmoSt]*([gmoSt])(.*)", re.DOTALL)
+_TARGET_FLAG = "--target-directory"
+_LONG_VALUE_FLAGS = (_TARGET_FLAG, "--suffix", "--mode", "--owner", "--group", "--strip-program")
+# Встроенные, что меняют переменные мимо видимых присваиваний: после них значение литерала не доказано.
+_SHADOW_BUILTINS = frozenset({"eval", ".", "source", "read", "mapfile", "readarray", "declare", "typeset", "local",
+                              "let", "getopts", "coproc", "trap", "alias", "builtin", "command", "wait"})
+# f+=…, f[0]=…, f++ — присваивания, которых разбор значений не читает.
+_UNREAD_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\+|\[|-[-=])")
+# Каталог mktemp с любыми флагами журналом не бывает: свой inbox/ в стенде пробы — не входящие владельца.
+_FRESH_TEMP = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=([\"']?)\$\(\s*mktemp\b[^()`|;&<>\n]*\)\2")
+
+
+def _values_visible(cmd: str) -> bool:
+    """Всё, что команда даёт своим переменным, видно разбору; иначе отметка прочитанного не доказана."""
+    code = _без_комментариев(heredoc_вырезан(cmd))
+    # «'$f'» — не переменная, а в разобранном звене кавычек уже нет; «\\» прячет и кавычку, и «$».
+    if OUTER_VALUES or "\\" in code or "IFS" in code or any(
+            q[0] == "'" and "$" in q for q in _КАВЫЧКА_ЗАКРЫТА.findall(code)):
+        return False
+    heads = [link["argv"] for link in _звенья(cmd) if link["argv"]]
+    return not any(argv[0] in _SHADOW_BUILTINS or _VARIABLE_SIGN.search(argv[0]) or _UNREAD_ASSIGNMENT.match(argv[0])
+                   or argv[0] == "printf" and any(a.startswith("-v") for a in argv[1:]) for argv in heads)
+
+
+def _target_last(argv: list[str]) -> list[str]:
+    """Слова cp, mv, install, ln без флагов, цель последней: «cp -t КУДА x» и «cp x КУДА -S .bak» — один вид."""
+    if not argv or os.path.basename(argv[0]) not in ("cp", "mv", "install", "ln"):
+        return argv
+    operands, target, rest = [], [], iter(argv[1:])
+    for word in rest:
+        if word == "--":
+            operands += rest
+        elif short := _SHORT_VALUE_FLAG.fullmatch(word):
+            value = short[2] or next(rest, "")
+            target = [value] if short[1] == "t" else target
+        elif word.startswith("--"):
+            name, given, value = word.partition("=")
+            # Имя флага сокращают; «--strip» — свой флаг без значения, а не начало --strip-program.
+            full = next((flag for flag in _LONG_VALUE_FLAGS if flag.startswith(name) and name != "--strip"), "")
+            value = value if given or not full else next(rest, "")
+            target = [value] if full == _TARGET_FLAG else target
+        elif word[:1] != "-" or word == "-":
+            operands.append(word)
+    return [argv[0], *(f"./{word}" if word[:1] == "-" else word for word in operands + target)]
+
+
+def _consent_links(cmd: str):
+    """Прочтения звеньев со значениями переменных: (argv, пишет, каталоги, прочитано ли всё, доказано ли).
+
+    Каталогов несколько, когда cd не доказан: относительный путь судится от каждого, куда cd мог привести.
+    Доказано — слова известны до знака, и переменная среди них не несёт ни маски, ни значения из тени.
+    """
+    groups: list[list] = []
+    cmd = _FRESH_TEMP.sub(lambda m: f"{m[1]}={tempfile.gettempdir()}/mktemp", cmd)
+    for reading in _звенья_на_местах(cmd):
+        if reading[0]["повтор"]:
+            groups[-1].append(reading)
+        else:
+            groups.append([reading])
+    visible, moved, moved_by_variable, lost = None, [], False, False
+    for group in groups:
+        # Сочетаний значений и каталогов больше предела — перебор съел бы срок хука: прочитано не всё.
+        complete, bases = len(group) * max(1, len(moved)) < _MAX_READINGS and not lost, moved
+        if not complete:
+            bases = []
+        for link, argv, _, here, *_ in group:
+            raw = link["argv"]
+            places = [here] if here else [*bases, link["каталог"]]
+            if raw[:1] in (["cd"], ["pushd"]):
+                moved_by_variable |= any(map(_VARIABLE_SIGN.search, raw))
+                lost |= not complete
+                moved = list(dict.fromkeys(moved + [_реальный_путь(a, p) for a in _не_флаги(argv[1:])[:1] if a != "-"
+                                                    for p in places]))
+                continue
+            relative = any(not a.startswith("/") for a in _не_флаги(_target_last(argv)[1:]))
+            from_variable = [a for a, r in zip(argv, raw) if _VARIABLE_SIGN.search(r)]
+            proven = bool(here) or not relative
+            if proven and (from_variable or relative and moved_by_variable):
+                visible = _values_visible(cmd) if visible is None else visible
+                proven = visible and complete and not any(re.search(r"[$`*?\[]", a) for a in from_variable)
+            yield argv, link["пишет"], places, complete, proven
+            # Переменную без кавычек оболочка режет на слова, а были ли кавычки, в звене не видно.
+            split = [w for a, r in zip(argv, raw) for w in (a.split() if _VARIABLE_SIGN.search(r) else [a])]
+            if split != argv or raw and _VARIABLE_SIGN.search(raw[0]):
+                for again in _звенья(shlex.join(split)):
+                    yield again["argv"], [], places, complete, proven
+
+
+def _unknown_near_inbox(путь: str, входящие: str, снос: bool) -> bool:
+    """Неизвестное ($имя, $(…)) стоит рядом с каталогом входящих, и путь может оказаться в нём.
+
+    Удаление внутри обработано/ свободно и с неизвестным именем: так чистят прочитанное.
+    """
+    знак = _UNREAD_PATH_SIGN.search(путь)
+    if not знак:
+        return False
+    прочитанные = os.path.join(входящие, _ПОДАНО_В_ОБРАБОТАНО)
+    известное = os.path.realpath(путь[:знак.start()].rpartition("/")[0] or "/")
+    if известное == входящие or известное == прочитанные and not снос:
+        return True
+    хвост = путь.rstrip("/").rpartition("inbox")
+    return хвост[0].endswith("/") and bool(
+        хвост[2] == "" or re.fullmatch(r"/[^/]*\.txt", хвост[2])
+        or not снос and хвост[2].startswith("/" + _ПОДАНО_В_ОБРАБОТАНО))
+
+
 def запись_в_журнал_согласий(cmd: str) -> str | None:
     """Путь, в который команда пишет согласия или входящие, или None.
 
@@ -130,45 +242,49 @@ def запись_в_журнал_согласий(cmd: str) -> str | None:
     процессом, хук его не видит. Из оболочки сессии строка «да» владельца могла
     быть только подделкой. Чтение и перенос прочитанного inbox/X.txt →
     inbox/обработано/ (так смена отмечает сообщение) свободны.
+    Путь в переменной судится по всем её значениям из той же команды.
     """
     логи = os.path.realpath(read_conf()["LOG_DIR"])
     входящие = os.path.join(логи, "inbox")
     прочитанные = os.path.join(входящие, _ПОДАНО_В_ОБРАБОТАНО)
-    for звено in _звенья(cmd):
-        argv, каталог = звено["argv"], звено["каталог"]
-        цели = [п for т in звено["пишет"] for п in _реальные_пути(т, каталог)]
-        if argv:
-            имя, аргументы = os.path.basename(argv[0]), _не_флаги(argv[1:])
-            куда = аргументы[-1:]
-            if имя in ("tee", "truncate"):
-                куда = аргументы
-            elif имя == "sed" and any(re.match(r"-[A-Za-z]*i|--in-place", а) for а in argv[1:]):
-                куда = аргументы
-            elif имя == "dd":
-                куда = [а[3:] for а in argv[1:] if а.startswith("of=")]
-            elif имя == "mv":
-                источники = [п for т in аргументы[:-1] for п in _реальные_пути(т, каталог)]
-                приёмники = _реальные_пути(аргументы[-1], каталог) if аргументы else []
-                отметка_прочитанного = bool(источники) and all(
+    for argv, пишет, каталоги, прочитано, доказано in _consent_links(cmd):
+        argv = _target_last(argv)
+
+        def resolved(слова: list[str]) -> list[str]:
+            return [п for т in слова for к in каталоги for п in _реальные_пути(т, к)]
+
+        имя, аргументы = os.path.basename(argv[0]) if argv else "", _не_флаги(argv[1:])
+        if not прочитано and (пишет or имя in _CONSENT_WRITERS) and re.search(_КУСОК_ЖУРНАЛА + r"|(?<!\w)inbox(?!\w)", cmd):
+            return входящие
+        куда, снос = аргументы[-1:], []
+        if имя in ("tee", "truncate"):
+            куда = аргументы
+        elif имя == "sed" and any(re.match(r"-[A-Za-z]*i|--in-place", а) for а in argv[1:]):
+            куда = аргументы
+        elif имя == "dd":
+            куда = [а[3:] for а in argv[1:] if а.startswith("of=")]
+        elif имя == "mv":
+            источники = resolved(аргументы[:-1])
+            if доказано and источники and all(
                     os.path.dirname(п) == входящие and п.endswith(".txt") for п in источники
-                ) and all(п.startswith(os.path.join(входящие, _ПОДАНО_В_ОБРАБОТАНО))
-                          for п in приёмники)
-                if not отметка_прочитанного:
-                    цели += [п for п in источники if _файл_согласий(п, логи)
-                             and os.path.dirname(п) != прочитанные]
-                куда = [] if отметка_прочитанного else аргументы[-1:]
-            elif имя in ("rm", "unlink"):
-                снесённое = [п for т in аргументы for п in _реальные_пути(т, каталог)]
-                цели += [п for п in снесённое if п == входящие or (
-                    _файл_согласий(п, логи) and os.path.dirname(п) != прочитанные)]
-                куда = []
-            elif имя not in ("cp", "install", "rsync", "ln"):
-                куда = []
-            цели += [п for т in куда for п in _реальные_пути(т, каталог)]
-        for п in цели:
-            if п == входящие or _файл_согласий(п, логи) or (argv and os.path.basename(argv[0]) in (
-                    "cp", "mv", "install", "rsync", "ln") and _каталог_согласий(п, логи)):
+            ) and all(п.startswith(прочитанные) for п in resolved(куда)):
+                куда = []       # отметка прочитанного
+            else:
+                снос = аргументы[:-1]
+        elif имя in ("rm", "unlink"):
+            куда, снос = [], аргументы
+        elif имя not in _COPIERS:
+            куда = []
+        куда = пишет + куда
+        for п in resolved(снос):
+            if _внутри(входящие, п) or (_файл_согласий(п, логи) and os.path.dirname(п) != прочитанные):
                 return п
+        for п in resolved(куда):
+            if п == входящие or _файл_согласий(п, логи) or (имя in _COPIERS and _каталог_согласий(п, логи)):
+                return п
+        for слова, это_снос in ((куда, False), (снос, True)):
+            if any(_unknown_near_inbox(os.path.join(к, т), входящие, это_снос) for т in слова for к in каталоги):
+                return входящие
     return None
 
 

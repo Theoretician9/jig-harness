@@ -12,9 +12,12 @@
 имён ссылок, поэтому деревья едут одной ссылкой «база» — коммитом-носителем: его родители — версии, а
 ссылки.json называет их:
     старое                — коммит из каталога прошлого выпуска;
-    сборка/head           — HEAD сборки; сборка/tags/<метка>, сборка/remotes/<удалённый>/<ветка>;
+    сборка/head           — снимок файлов сборки, родитель — её HEAD; файлы равны HEAD — сам HEAD; сборка/tags/<метка>, сборка/remotes/<удалённый>/<ветка>;
     копии                 — выжимка страниц копий: только поле «версия_харнеса» фронтматтера (И-3);
                             без --копии — EVOLUTION_DIR/серверы паспорта, как у судьи здесь.
+Судья здесь идёт по файлам сборки, и выпуск до публикации лежит в них без коммита: одного HEAD мало —
+судился бы прошлый выпуск. Тело называет судимое дерево строкой «судится дерево <sha>»; не то, что у файлов сборки, — 10.
+Игнорируемое (.gitignore) не едет: в выпуск оно не входит.
 Игрушке нужен docker, на runner его нет: тело зовёт судью с `--игрушка нет`, её судит publish.sh здесь.
 
 Стенд клиента — стенд test_remote_run.py (свой каталог, подставной ssh, настоящие вход и runner-job
@@ -111,6 +114,21 @@ def typical(st, old: Path, build: Path, pages: Path, ceiling: str = "60") -> sub
                   "--потолок-с", ceiling)
 
 
+def files_tree(build: Path) -> str:
+    """Дерево git файлов сборки: своя копия с пустым индексом, сама сборка не трогается."""
+    with tempfile.TemporaryDirectory(prefix="proba-tree-") as tmp:
+        copy = Path(tmp) / "копия"
+        shutil.copytree(build, copy, ignore=shutil.ignore_patterns(".git"))
+        git(copy, "init", "-q")
+        git(copy, "add", "-A")
+        return git(copy, "write-tree")
+
+
+def judged(build: Path, said: str) -> str:
+    """Вывод ступени: строка тела о судимом дереве и слова судьи."""
+    return f"типовая копия: судится дерево {files_tree(build)}\n{said}"
+
+
 def refs_of(st, run_id: str) -> dict:
     """Версии прогона из ссылки.json коммита-носителя: имя → sha."""
     said = show(st, f"refs/runs/{run_id}/база:ссылки.json")
@@ -151,7 +169,7 @@ def client_cases(check, roots: list) -> None:
     roots.append(root)
     install_hook(st)
     old, build, pages, head = make_inputs(root)
-    trr.set_body(st, код=0, вывод="типовая копия: встал, новых красных нет\n")
+    trr.set_body(st, код=0, вывод=judged(build, "типовая копия: встал, новых красных нет\n"))
     done = typical(st, old, build, pages)
     run_id = last_run_id(st)
     job = trr.received(st, run_id)
@@ -178,13 +196,13 @@ def client_cases(check, roots: list) -> None:
           (0, True), (done.returncode, "типовая копия: встал, новых красных нет" in done.stdout))
 
     # (т6) код судьи 1 — 1 и его строка: не 0 «итог получен», как у видов пробы/мутации.
-    trr.set_body(st, код=1, вывод="типовая копия: новая красная «x»: вывод\n")
+    trr.set_body(st, код=1, вывод=judged(build, "типовая копия: новая красная «x»: вывод\n"))
     done = typical(st, old, build, pages)
     check("(т6) код судьи 1 — 1, строка новой красной в stdout",
           (1, True), (done.returncode, "новая красная «x»" in done.stdout))
 
     # (т7) код судьи 2 («стенд не собрался») — 2, не 10: решение об откате — у вызывающего.
-    trr.set_body(st, код=2, вывод="типовая копия: стенд не собрался — нет tmux\n")
+    trr.set_body(st, код=2, вывод=judged(build, "типовая копия: стенд не собрался — нет tmux\n"))
     done = typical(st, old, build, pages)
     check("(т7) код судьи 2 — 2", (2, True), (done.returncode, "стенд не собрался" in done.stdout))
 
@@ -211,6 +229,8 @@ def client_cases(check, roots: list) -> None:
     check("(т10) без --копии — страницы EVOLUTION_DIR паспорта", "---\nверсия_харнеса: 0.1.0\n---\n",
           show(st, f"{refs_of(st, last_run_id(st)).get('копии')}:copy-a.md"))
 
+    uncommitted_cases(check, roots)
+
     # (т9) runner недоступен: 10 и строка «прогон локально».
     root, st = trr.with_stand()
     roots.append(root)
@@ -223,6 +243,7 @@ def client_cases(check, roots: list) -> None:
 
 FAKE_JUDGE = r'''#!/usr/bin/env python3
 import json, subprocess, sys
+from pathlib import Path
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
 def refs(repo):
     out = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname)"], capture_output=True, text=True)
@@ -231,6 +252,9 @@ seen = {"старое": open(args["--старое"] + "/harness/VERSION", encodi
         "ссылки_новое": refs(args["--новое"]),
         "head_новое": subprocess.run(["git", "-C", args["--новое"], "rev-parse", "HEAD"],
                                      capture_output=True, text=True).stdout.strip(),
+        "файлы_новое": {str(p.relative_to(args["--новое"])): p.read_text(encoding="utf-8")
+                        for p in sorted(Path(args["--новое"]).rglob("*"))
+                        if p.is_file() and ".git" not in p.relative_to(args["--новое"]).parts},
         "игрушка": args.get("--игрушка"),
         "копии": open(args["--копии"] + "/copy-a.md", encoding="utf-8").read()}
 print("судья: " + json.dumps(seen, ensure_ascii=False))
@@ -238,18 +262,70 @@ sys.exit(2)  # не 1: падение тела трассировкой тоже
 '''
 
 
-def sandbox_cases(check, root: Path, st, run_id: str, head: str) -> None:
-    """Тело коробки: версии прогона, отправленные клиентом → деревья → судья; код судьи — код тела."""
-    repo = st.server / "repo" / "project.git"
+def run_sandbox(root: Path, st, run_id: str) -> tuple[subprocess.CompletedProcess, dict]:
+    """Тело коробки на версиях прогона, отправленных клиентом → (процесс, что увидел судья)."""
     job = root / "задание.json"
     job.write_text(json.dumps({"id": run_id}), encoding="utf-8")
     judge = root / "judge.py"
     judge.write_text(FAKE_JUDGE, encoding="utf-8")
-    env = dict(os.environ, TYPICAL_SANDBOX_JOB=str(job), TYPICAL_SANDBOX_REPO=str(repo), TYPICAL_SANDBOX_JUDGE=str(judge),
-               TMPDIR=str(root))
+    env = dict(os.environ, TYPICAL_SANDBOX_JOB=str(job), TYPICAL_SANDBOX_JUDGE=str(judge), TMPDIR=str(root),
+               TYPICAL_SANDBOX_REPO=str(st.server / "repo" / "project.git"))
     done = subprocess.run([sys.executable, str(SANDBOX)], env=env, capture_output=True, text=True, timeout=60)
     line = next((s for s in done.stdout.splitlines() if s.startswith("судья: ")), "")
-    seen = json.loads(line[len("судья: "):]) if line else {}
+    return done, json.loads(line[len("судья: "):]) if line else {}
+
+
+def build_state(build: Path) -> tuple:
+    """Что клиент не смеет менять: байты индекса, ссылки, список объектов."""
+    objects = sorted(str(p.relative_to(build)) for p in (build / ".git" / "objects").rglob("*"))
+    return (build / ".git" / "index").read_bytes(), git(build, "for-each-ref"), git(build, "rev-parse", "HEAD"), objects
+
+
+def uncommitted_cases(check, roots: list) -> None:
+    """(т11)–(т12) Выпуск до публикации: новое — в файлах и индексе сборки, HEAD — прошлый выпуск."""
+    root, st = trr.with_server()
+    roots.append(root)
+    install_hook(st)
+    old, build, pages, _ = make_inputs(root)
+    for name, text in (("сторож.py", "старый\n"), ("снят.py", "снят\n"), (".gitignore", "*.pyc\n")):
+        (build / name).write_text(text, encoding="utf-8")
+    git(build, "add", "-A")
+    git(build, "commit", "-q", "-m", "прошлый выпуск")
+    head = git(build, "rev-parse", "HEAD")
+    (build / "сторож.py").write_text("новый\n", encoding="utf-8")
+    (build / "проба.py").write_text("новая\n", encoding="utf-8")
+    (build / "снят.py").unlink()
+    git(build, "add", "-A")
+    (build / "VERSION").write_text("0.3.0\n", encoding="utf-8")  # publish.sh пишет её после индекса
+    (build / "мусор.pyc").write_text("байткод\n", encoding="utf-8")
+    before = build_state(build)
+    trr.set_body(st, код=0, вывод=judged(build, "типовая копия: встал\n"))
+    done = typical(st, old, build, pages)
+    check("(т11) сборка без коммита — вердикт получен", 0, done.returncode)
+    run_id = last_run_id(st)
+    boxed, seen = run_sandbox(root, st, run_id)
+    check("(т11) судится новое: правка, новый файл, снятый файл, VERSION после индекса; игнорируемое не едет",
+          {".gitignore": "*.pyc\n", "VERSION": "0.3.0\n", "проба.py": "новая\n", "сторож.py": "новый\n"},
+          seen.get("файлы_новое"))
+    check("(т11) родитель снимка — HEAD сборки", head,
+          git(st.server / "repo" / "project.git", "rev-parse", f"{refs_of(st, run_id).get('сборка/head')}^"))
+    check("(т11) индекс, ссылки и объекты сборки не тронуты", True, before == build_state(build))
+    check("(т11) тело называет судимое дерево", True,
+          f"типовая копия: судится дерево {files_tree(build)}" in boxed.stdout.splitlines())
+
+    # (т12) судилось не то, что в файлах сборки, или тело дерева не назвало — не вердикт.
+    stale = git(build, "rev-parse", "HEAD^{tree}")
+    for name, said in (("другое дерево", f"типовая копия: судится дерево {stale}\nтиповая копия: встал\n"),
+                       ("дерево не названо", "типовая копия: встал\n")):
+        trr.set_body(st, код=0, вывод=said)
+        told, reason, code = trr.fallback_reason(st, typical(st, old, build, pages))
+        check(f"(т12) {name} — 10, причина «итог runner неполный»",
+              (True, True, 10), (told, "итог runner неполный" in (reason or ""), code))
+
+
+def sandbox_cases(check, root: Path, st, run_id: str, head: str) -> None:
+    """Тело коробки: версии прогона, отправленные клиентом → деревья → судья; код судьи — код тела."""
+    done, seen = run_sandbox(root, st, run_id)
     check("(к1) код судьи — код тела коробки", 2, done.returncode)
     check("(к2) старое — дерево коммита «старое»", "старое\n", seen.get("старое"))
     check("(к3) новое — клон сборки: HEAD, метка и публичная ветка под родными именами",
@@ -257,8 +333,7 @@ def sandbox_cases(check, root: Path, st, run_id: str, head: str) -> None:
           (seen.get("head_новое"), [r for r in seen.get("ссылки_новое", []) if not r.startswith("refs/heads/")]))
     check("(к4) копии — выжимка страниц", "---\nверсия_харнеса: 0.1.0\n---\n", seen.get("копии"))
     check("(к5) игрушку на runner не судят: docker там нет", "нет", seen.get("игрушка"))
-    job.write_text(json.dumps({"id": "нет-такого-прогона"}), encoding="utf-8")
-    done = subprocess.run([sys.executable, str(SANDBOX)], env=env, capture_output=True, text=True, timeout=60)
+    done, _ = run_sandbox(root, st, "нет-такого-прогона")
     check("(к6) версий нет — код 3, а не «новая красная» 1", 3, done.returncode)
 
 

@@ -9,6 +9,8 @@ import os
 import shutil
 from pathlib import Path
 
+import layout_journal
+import layout_lock
 import layout_manifest
 
 UPDATER = "scripts/update.py"
@@ -16,9 +18,17 @@ GUARD = "scripts/hooks/guard_bash.py"
 PREFIX = ".updater-"
 
 
+def _remove(path: Path) -> None:
+    """Ссылка снимается сама, цель её не трогается: дверь ссылок не кладёт, за ними чужие файлы."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def _draft(project: str) -> Path:
     draft = Path(project, "scripts", f"{PREFIX}draft")
-    shutil.rmtree(draft, ignore_errors=True)
+    _remove(draft)
     return draft
 
 
@@ -26,8 +36,9 @@ def _keep(project: str, key: str, modules: dict, copy) -> None:
     """Запас встаёт переименованием, сразу полным. Оставшийся от оборванного прогона не переснимается:
     файлы вокруг него уже смешаны, а по нему, возможно, работают."""
     shelter = Path(project, "scripts", f"{PREFIX}{key}")
-    if shelter.is_dir():
+    if shelter.is_dir() and not shelter.is_symlink():
         return
+    _remove(shelter)
     draft = _draft(project)
     for name, source in modules.items():
         copy(source, str(draft / name))
@@ -66,4 +77,20 @@ def drop_all(project: str) -> None:
     draft = _draft(project)
     for shelter in Path(project, "scripts").glob(f"{PREFIX}*"):
         os.rename(shelter, draft)
-        shutil.rmtree(draft)
+        _remove(draft)
+
+
+def stray(project: str, log_dir: str, archives, name: str) -> list:
+    """Запасы, которых не объясняет ни идущая укладка, ни оборванная: дверь, закончив, снимает их все.
+    Нечитаемый журнал обрыва не доказывает. archives — функция: без запаса каталог копий не нужен."""
+    def present() -> list:
+        return sorted(str(path) for path in Path(project, "scripts").glob(f"{PREFIX}*"))
+
+    found = present()
+    if not found or any(layout_lock.fd_holders(os.path.join(log_dir, "locks", lock))
+                        for lock in ("update.lock", "layout.lock")):
+        return []
+    if any(undone is not None for _, undone, _ in layout_journal.find_orphans(str(archives()), name, set())):
+        return []
+    # Укладка могла закончиться между списком и замком: её запаса уже нет.
+    return [path for path in found if path in present()]

@@ -3,7 +3,7 @@
 
 Ступень задания вида «пробы» зовёт его как есть (`python3 scripts/typical-sandbox.py`). Клиент (remote-run.py
 типовая) положил в project.git коммит-носитель refs/runs/<id>/база: его ссылки.json называет версии —
-старое, копии, сборка/head, сборка/tags/*, сборка/remotes/*. Здесь они становятся тем, чего ждёт scripts/check-typical-copy.py: каталог старого
+старое, копии, сборка/head (снимок файлов сборки), сборка/tags/*, сборка/remotes/*. Здесь они становятся тем, чего ждёт scripts/check-typical-copy.py: каталог старого
 выпуска, каталог выжимки копий и git сборки с метками и публичной веткой под родными именами.
 Код судьи — код тела: ступень runner перенесёт его в итог. Продукт-игрушку судит publish.sh на своей
 машине: docker в коробке нет, и здешний суд молча пропустил бы выкат.
@@ -54,6 +54,12 @@ def clone_build(versions: dict[str, str], dest: Path) -> None:
     git("reset", "-q", "--hard", "master", cwd=dest)
 
 
+def judged_tree(build: Path) -> str:
+    """Дерево git из файлов, которые получит судья: клиент сверит его с файлами своей сборки."""
+    git("add", "-A", cwd=build)
+    return git("write-tree", cwd=build).stdout.strip()
+
+
 def main() -> int:
     run = json.loads(JOB.read_text(encoding="utf-8"))["id"]
     versions = json.loads(git("--git-dir", str(REPO), "show", f"refs/runs/{run}/база:ссылки.json").stdout)
@@ -61,6 +67,7 @@ def main() -> int:
     old, new, copies = work / "старое", work / "новое", work / "копии"
     extract_tree(versions["старое"], old)
     clone_build(versions, new)
+    print(f"типовая копия: судится дерево {judged_tree(new)}", flush=True)
     argv = [sys.executable, str(JUDGE), "--старое", str(old), "--новое", str(new), "--игрушка", "нет"]
     if "копии" in versions:
         extract_tree(versions["копии"], copies)

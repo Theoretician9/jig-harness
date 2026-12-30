@@ -752,14 +752,14 @@ def _проект_compose_боевой(опции: dict[str, list[str]], зве�
     каталог = звено["каталог"]
     файлы = опции.get("-f", []) + опции.get("--file", []) or \
         [ф for ф in звено["env"].get("COMPOSE_FILE", "").split(":") if ф]
+    места_файлов = [os.path.dirname(_реальный_путь(файл, каталог)) for файл in файлы]
     if опции.get("--project-directory"):
         место = _реальный_путь(опции["--project-directory"][-1], каталог)
-    elif файлы:
-        место = os.path.dirname(_реальный_путь(файлы[0], каталог))
     else:
-        место = каталог
+        место = места_файлов[0] if файлы else каталог
+    # Имя проекта compose берёт из `name:` любого файла: файл продукта, названный вторым, ведёт к нему же.
     return (_имя_compose(os.path.basename(место)) in имена
-            or bool(путь) and _внутри(место, os.path.realpath(путь)))
+            or bool(путь) and any(_внутри(где, os.path.realpath(путь)) for где in (место, *места_файлов)))
 
 
 def _protected_projects() -> set[str]:

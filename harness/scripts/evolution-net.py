@@ -37,7 +37,8 @@
 каждая рассылка (рассылка/*.md) ложатся файлом в $LOG_DIR/inbox/ и строкой events.emit в
 журнал «письма-копий» — не в машинный журнал слов владельца: строка с message_id там открыла
 бы письмом копии двери согласий. Смене — одна строка толчка с путём файла,
-тело остаётся данными, не приказом.
+тело остаётся данными, не приказом. Ключ EVOLUTION_LETTER_HOOK — файл копии, который зовут после
+доставки письма и после отправки письма со строкой «Заказ: ord-…» (доводы — lib/evolution_net_hook.py).
 
 Коды: 0 прочитано/отправлено · 1 push отвергнут удалённым · 2 отказ двери, правок
 или конфига клона · 3 перепись истории · 4 нет клона, ключа, ключа конфига, якоря
@@ -61,6 +62,7 @@ import random
 import re
 import resource
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -87,7 +89,7 @@ NO_PART = 6
 
 # Тело сети — части lib/evolution_net_<имя>.py. Они исполняются здесь, в пространстве имён этого модуля:
 # подмена функции или константы в пробе видна каждой части.
-PARTS = ("settings", "judge", "cards", "keys", "additions", "letters", "reader", "anchor", "door")
+PARTS = ("settings", "judge", "cards", "keys", "additions", "hook", "letters", "reader", "anchor", "door")
 try:
     PART_TEXTS = {path: path.read_text(encoding="utf-8") for path in (
         Path(__file__).resolve().parent / "lib" / f"evolution_net_{part}.py" for part in PARTS)}

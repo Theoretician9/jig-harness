@@ -68,7 +68,7 @@ def _compose_strays(project: str, place: str) -> str | None:
 
     compose сам ищет свой файл здесь и выше, а том с прямым `name:` стирает по этому имени."""
     try:
-        import yaml
+        import yaml_fast
         while True:
             env_file = os.path.join(place, ".env")
             if os.path.lexists(env_file):
@@ -78,7 +78,7 @@ def _compose_strays(project: str, place: str) -> str | None:
             files = [path for name in _COMPOSE_FILES if os.path.lexists(path := os.path.join(place, name))]
             for path in files:
                 with open(path, encoding="utf-8") as fh:
-                    spec = yaml.safe_load(fh) or {}
+                    spec = yaml_fast.load_compose(fh) or {}
                 names = [volume["name"] for volume in (spec.get("volumes") or {}).values() if volume and "name" in volume]
                 if "include" in spec or not all(str(name).startswith(f"{project}_") for name in names):
                     return f"{path} называет тома прямым именем или через include"

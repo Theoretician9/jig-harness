@@ -243,7 +243,9 @@ PY
 
   # д) обрыв на середине: SIGKILL после второй записи в проект. Ловит: строка
   #    журнала после os.replace (изменённый путь вне журнала); «положен-новый»
-  #    не пишется при заданном архиве (R2-08).
+  #    не пишется при заданном архиве (R2-08). Сторож кладётся заново, и дверь
+  #    оставляет до следующей укладки запас его частей: он судится отдельно —
+  #    один каталог под хэшем сторожа пакета, в нём ровно scripts/lib пакета.
   part_slot; ( ok_flag=1
   C=$(new_case d); P="$C/proj"; bad=()
   foreign_deploy "$P"
@@ -253,9 +255,12 @@ PY
                 HARNESS_LAYOUT_KILL_AFTER_WRITE=2 2>&1) || rc=$?
   project_snapshot "$P" > "$C/после"
   [[ $rc -eq 137 ]] || bad+=("код $rc (ждали 137 — SIGKILL пробной двери)")
-  collect < <(python3 - "$C/до" "$C/после" "$C/копии/раскладка/д" <<'PY'
+  collect < <(python3 -B - "$C/до" "$C/после" "$C/копии/раскладка/д" "$HERE" <<'PY'
 import hashlib, sys
 from pathlib import Path
+package = Path(sys.argv[4])
+sys.path.insert(0, str(package / "scripts/lib"))
+import layout_manifest, layout_shelter
 def files(snap):
     out = {}
     for line in Path(snap).read_text(encoding="utf-8").splitlines():
@@ -264,7 +269,16 @@ def files(snap):
             out[path] = (blob, mode)
     return out
 before, after, archive = files(sys.argv[1]), files(sys.argv[2]), Path(sys.argv[3])
-changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+guard_blob = layout_manifest.git_blob(str(package / "hooks/guard_bash.py"))
+shelter = f"scripts/{layout_shelter.PREFIX}{guard_blob}/"
+# Строки снимка, а не files(): ссылка или каталог внутри запаса — тоже чужое.
+objects = [line.split("\t") for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()]
+kept = {r[0].removeprefix(shelter): r[4] for r in objects if r[0].startswith(shelter)}
+modules = {m.name: layout_manifest.git_blob(str(m)) for m in (package / "scripts/lib").glob("*.py")}
+wrong = sorted(n for n in kept.keys() | modules.keys() if kept.get(n) != modules.get(n))
+if wrong or not modules:
+    print(f"запас сторожа {shelter} не равен scripts/lib пакета (в запасе {len(kept)}, в пакете {len(modules)}): {wrong[:4]}")
+changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p) and not p.startswith(shelter)}
 journal = archive / "journal.tsv"
 if not journal.is_file():
     print(f"журнала {journal} нет")

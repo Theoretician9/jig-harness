@@ -3670,6 +3670,45 @@ def case_d71() -> None:
                             r.rc == 0 and after == want and laid_release(s, release) and not shelters(s), f"{after}; {r.brief()}")
 
 
+def case_d72() -> None:
+    """Ссылка на месте запаса, черновика или внутри запаса: укладка проходит, снята сама ссылка, файлы по ней целы.
+    Ловит: rmtree отказывается от ссылки и валит эту и каждую следующую укладку; модули пишутся сквозь ссылку в её цель."""
+    a = guard_release(True)
+    b = {**a, GUARD: a[GUARD] + "\n# следующий выпуск\n"}
+    names = {"черновик": ".updater-draft", "запас нового сторожа": f".updater-{blob_of_text(b[GUARD])}",
+             "чужой запас": ".updater-" + "0" * 40}
+    targets = {"на каталог": "чужое", "на файл": "чужое/guard_syntax.py", "в никуда": "нет такого", "внутри запаса": ""}
+    for (place, name), (kind, target) in itertools.product(names.items(), targets.items()):
+        with Stand() as s:
+            laid = s.run(guard_plan(s, "а", a))
+            foreign = s.t / "чужое"
+            (foreign / "глубже").mkdir(parents=True)
+            for rel in ("guard_syntax.py", "глубже/данные"):
+                (foreign / rel).write_text(FOREIGN, encoding="utf-8")
+            shelter = s.proj / "scripts" / name
+            if target:
+                shelter.symlink_to(s.t / target)
+            else:
+                shelter.mkdir()
+                (shelter / "каталог").symlink_to(foreign)
+                (shelter / "guard_syntax.py").symlink_to(foreign / "guard_syntax.py")
+            r = s.run(guard_plan(s, "б", b))
+            PROBE.check("D72", f"{place}, ссылка {kind}: укладка прошла, запаса нет",
+                        laid.rc == 0 and r.rc == 0 and laid_release(s, b) and not shelters(s), f"{shelters(s)}; {r.brief()}")
+            kept = {str(f.relative_to(foreign)): f.read_text(encoding="utf-8") for f in foreign.rglob("*") if f.is_file()}
+            PROBE.check("D72", f"{place}, ссылка {kind}: файлы по ссылке целы",
+                        kept == {"guard_syntax.py": FOREIGN, "глубже/данные": FOREIGN}, str(sorted(kept))[:300])
+    with Stand() as s:
+        s.run(guard_plan(s, "а", a))
+        (s.t / "чужое").mkdir()
+        shelter, part = s.proj / "scripts" / names["запас нового сторожа"], "guard_syntax.py"
+        shelter.symlink_to(s.t / "чужое")
+        r = s.run(guard_plan(s, "б", b), HARNESS_LAYOUT_ARCHIVE=fwd_path(s), HARNESS_LAYOUT_KILL_AFTER_WRITE=1)
+        PROBE.check("D72", "обрыв при ссылке на месте запаса: запас свой и полный, а не по ссылке",
+                    r.rc == -9 and not shelter.is_symlink() and blob_of(shelter / part) == blob_of_text(b[f"scripts/lib/{part}"]),
+                    f"{r.rc}; {shelters(s)}; {r.brief()}")
+
+
 def split_release(entry: str) -> tuple:
     """Точка входа двумя выпусками: цельная, какой была до разреза, и с частями."""
     parts = {str(p.relative_to(HERE.parent)): p.read_text(encoding="utf-8") for p in demon_parts.parts_of(HERE.parent, entry)}
@@ -3762,7 +3801,7 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_d70, case_d71, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_d69, case_d70, case_d71, case_d72, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 

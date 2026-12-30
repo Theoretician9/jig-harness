@@ -31,7 +31,7 @@ trap cleanup EXIT
 mkdir -p "$T/log"
 printf 'LOG_DIR="%s"\n' "$T/log" > "$T/install.conf"
 printf 'HEAVY_SLOTS=2\n' > "$T/harness.conf"
-unset HEAVY_SLOT_HELD HARNESS_IN_CHECKS_SLICE HEAVY_SLOTS HARNESS_LOG_DIR HARNESS_EVENTS_STATE HARNESS_RELEASE_PID
+unset HEAVY_SLOT_HELD HARNESS_IN_CHECKS_SLICE HEAVY_SLOTS HARNESS_LOG_DIR HARNESS_EVENTS_STATE HARNESS_RELEASE_PID HEAVY_SLOT_KEEP_CPU
 export HARNESS_RELEASE_MARK="$T/release.mark"
 export HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" LOG_DIR="$T/log"
 export HARNESS_TASK=hr.proba-heavy-slot
@@ -234,6 +234,8 @@ HEAVY_SLOTS=2 HARNESS_RELEASE_PID="$REL" timeout 20 bash "$SLOT" -- true
 case_check "(и) потомок выпуска (HARNESS_RELEASE_PID) берёт место сразу" 0 "$?"
 HEAVY_SLOTS=2 HARNESS_RELEASE_PID=1 timeout 3 bash "$SLOT" -- true 2>/dev/null
 case_check "(и) чужой HARNESS_RELEASE_PID — ждёт, как все" 124 "$?"
+HEAVY_SLOTS=2 HEAVY_SLOT_KEEP_CPU=1 timeout 3 bash "$SLOT" -- true 2>/dev/null
+case_check "(и) HEAVY_SLOT_KEEP_CPU места выпуска не даёт — ждёт, как все" 124 "$?"
 HEAVY_SLOTS=2 HEAVY_SLOT_HELD=1 timeout 20 bash "$SLOT" -- true
 case_check "(и) идущий (место уже взято, HEAVY_SLOT_HELD) дослуживает" 0 "$?"
 rm -f "$EVENTS"
@@ -708,6 +710,7 @@ PIDS+=("$REL5")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL5"
 case_check "(х) потомок выпуска — без понижения" "нет" "$(HARNESS_RELEASE_PID="$REL5" level_from "$AGENT")"
 kill -KILL "$REL5" 2>/dev/null
+case_check "(х) стенд выпуска (HEAVY_SLOT_KEEP_CPU) — без понижения" "нет" "$(HEAVY_SLOT_KEEP_CPU=1 level_from "$AGENT")"
 rm -f "$HARNESS_RELEASE_MARK"
 case_check "(х) команда помощника идёт под nice 19" 19 \
     "$(cd "$AGENT" && HEAVY_SLOTS=1 timeout 30 bash "$SLOT" -- nice 2>/dev/null)"

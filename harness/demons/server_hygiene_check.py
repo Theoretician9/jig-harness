@@ -64,6 +64,9 @@ PROJECT_DIR — то есть из каталога ХАРНЕСА. Осмотр
 7. **Предпосылки установки** — по списку harness/config/prerequisites.txt, тому
    же, по которому ставит и судит установщик: пакеты, программы, права агента.
 
+8. **Запас частей сторожа команд** (`scripts/.updater-*`) без идущей и без
+   оборванной укладки: подложенный, он подменил бы сторожу судью.
+
 Чужой контейнер НАЗЫВАЕТСЯ, но его потолок и перезапуск нашей бедой не
 считаются (CONTAINER_PREFIXES_OURS) — решение владельца о соседе по машине.
 
@@ -98,6 +101,7 @@ def _загрузчик():
 
 _конф = _загрузчик()
 import docker_road  # noqa: E402 — scripts/lib в пути после загрузчика
+import layout_shelter  # noqa: E402
 INSTALL_CONF = Path(_конф.путь_install_conf())
 HARNESS_CONF = Path(_конф.путь_harness_conf())
 
@@ -526,6 +530,18 @@ def проверить_предпосылки(запуск=subprocess.run) -> li
     return беды
 
 
+def check_guard_shelter() -> list[str]:
+    """Запас частей сторожа без укладки. Сторож судит по запасу, а git и опись о нём молчат. Только весть: не снимает."""
+    conf = _конф.конфиг()   # LOG_DIR в файлах может не стоять: его место знает общий загрузчик
+    try:
+        stray = layout_shelter.stray(conf["PROJECT_DIR"], conf["LOG_DIR"],
+                                     lambda: _конф.backup_dir() / "раскладка", conf["PROJECT_NAME"])
+    except (OSError, LookupError) as error:
+        return [f"запас частей сторожа не осмотрен: {error}"]
+    return [f"запас частей сторожа {path} есть, а идущей или оборванной укладки нет: сторож команд может судить "
+            "по подложенному. Сверить содержимое с scripts/lib; снимет его следующая укладка" for path in stray]
+
+
 # Имена сайтов, чей сертификат судится. ДАННЫЕ: пусто — проверять нечего.
 САЙТЫ = [и for и in (КОНФИГ.get("CERT_HOSTS", "") or "").replace(" ", "").split(",") if и]
 
@@ -578,6 +594,50 @@ def проверить_сертификаты(сайты: list[str] | None = Non
                         f"(порог {ПОРОГ_СЕРТИФИКАТА}) — обновление не прошло")
     print(f"  (сертификатов осмотрено: {len(сайты)})")
     return беды
+
+
+def _shelter_cases(check) -> None:
+    """Запас частей сторожа: осмотр целиком на стенде, конфиг подставной."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="гигиена-запас-") as stand:
+        root = Path(stand)
+        scripts, archive = root / "проект/scripts", root / "копии/раскладка/стенд-20261229-120000-1"
+        for folder in (scripts, archive, root / "журналы/locks", root / "чужое"):
+            folder.mkdir(parents=True)
+        (root / "чужое/файл").write_text("цел", encoding="utf-8")
+        journal, shelter = archive / "journal.tsv", scripts / (".updater-" + "0" * 40)
+        started = "# прогон 1 обновление план=1 перекрыть=0\n"
+        keys = {"PROJECT_NAME": "стенд", "PROJECT_DIR": f"{root}/проект", "LOG_DIR": f"{root}/журналы",
+                "BACKUP_DIR": f"{root}/копии"}
+        conf = root / "стенд.conf"
+        conf.write_text("".join(f'{key}="{value}"\n' for key, value in keys.items()), encoding="utf-8")
+        before = dict(os.environ)
+        os.environ.update(keys, HARNESS_INSTALL_CONF=str(conf), HARNESS_CONF=str(conf))
+
+        def alarms() -> int:
+            return sum("идущей или оборванной укладки нет" in line for line in check_guard_shelter())
+        try:
+            check("запаса нет — тихо", 0, len(check_guard_shelter()))
+            shelter.mkdir()
+            check("БОЛЬНОЙ: запас подложен, укладок не было — тревога", 1, alarms())
+            for lock in ("update.lock", "layout.lock"):
+                with open(root / "журналы/locks" / lock, "a", encoding="utf-8"):
+                    check(f"укладка идёт, {lock} открыт — тихо", 0, len(check_guard_shelter()))
+            for text, said, want in (
+                    (started, "укладка оборвана — тихо", 0),
+                    (started + "итог\t-\t-\t0\n", "БОЛЬНОЙ: последняя укладка закончена, а запас есть — тревога", 1),
+                    (started + "разобран\t-\t-\tстенд\n", "БОЛЬНОЙ: оборванная укладка уже разобрана — тревога", 1),
+                    ("не журнал\n", "БОЛЬНОЙ: нечитаемый журнал обрыва не доказывает — тревога", 1)):
+                journal.write_text(text, encoding="utf-8")
+                check(said, want, alarms())
+            (scripts / ".updater-draft").symlink_to(root / "чужое")
+            (scripts / ".updater-1").symlink_to(root / "нет такого")
+            check("БОЛЬНОЙ: ссылки на месте запаса, и битая тоже, — тревога о каждой", 3, alarms())
+            check("осмотр ничего не снял", (3, "цел"),
+                  (len(list(scripts.iterdir())), (root / "чужое/файл").read_text(encoding="utf-8")))
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
 
 
 def _самотест() -> int:
@@ -839,10 +899,10 @@ def _самотест() -> int:
         проба("метки нет — беда остаётся за гигиеной", None, тревога_диска_отправлена(с))
 
     # Код выхода делит нарушения на аварию и хозяйство: судится сам main на подставных осмотрах.
-    def _код(контейнеры, сертификаты=()):
+    def _код(контейнеры, сертификаты=(), shelter=()):
         подмена = {"живые_контейнеры": lambda: контейнеры, "запор_стоит": lambda _к: (False, "стенд"),
                    "проверить_границы": lambda _к: [], "проверить_машину": lambda: [],
-                   "проверить_предпосылки": lambda: [],
+                   "проверить_предпосылки": lambda: [], "check_guard_shelter": lambda: list(shelter),
                    "проверить_сертификаты": lambda: list(сертификаты), "НАШИ": []}
         было_g = {имя: globals()[имя] for имя in подмена}
         было_argv = sys.argv
@@ -859,6 +919,9 @@ def _самотест() -> int:
           _код([{**здоровый, "потолок": 0, "порты": [("", "6380")]}]))
     проба("БОЛЬНОЙ: сертификат сайта — код 4, авария", НАРУШЕНИЯ_С_ТРЕВОГОЙ,
           _код([здоровый], ["сертификат сайт.рф: осталось 3 сут"]))
+
+    проба("запас сторожа без укладки — код 1, карточка смене", 1, _код([здоровый], shelter=["запас"]))
+    _shelter_cases(проба)
 
     print(f"самотест: всё зелено (проб {всего})" if not плохо else f"самотест: красных {плохо} из {всего}")
     return 1 if плохо else 0
@@ -879,7 +942,7 @@ def main() -> int:
         print(f"  (осмотрено живых контейнеров: {len(контейнеры)})")
         беды = судить_контейнеры(контейнеры) + проверить_границы(контейнеры)
         тревоги = судить_порты(контейнеры, запор_стоит(корень))
-    беды += проверить_машину() + проверить_предпосылки()
+    беды += проверить_машину() + проверить_предпосылки() + check_guard_shelter()
     тревоги += проверить_сертификаты()
     if "--кратко" not in sys.argv:
         for б in тревоги:

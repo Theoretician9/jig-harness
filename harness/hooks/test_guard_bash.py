@@ -110,6 +110,7 @@ GUARD = ["python3", os.environ.get("GUARD_UNDER_TEST")
 # Настоящие ворота: в пакете лежат в ../scripts/, на сервере — в ../ (scripts/hooks → scripts).
 _BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_BASE.parent / "lib"))
+import guard_consent_cases  # noqa: E402
 import guard_live_project_cases  # noqa: E402
 import guard_protected_cases  # noqa: E402
 import guard_value_cases  # noqa: E402
@@ -4730,7 +4731,7 @@ def _volume_places(yard: pathlib.Path) -> list[pathlib.Path]:
     _, stand, product, included, dotenv, broken, linked, context = places
     for folder in (*places, product / "vnutri", context / ".docker"):
         folder.mkdir()
-    (stand / "compose.yaml").write_text("services: {}\nvolumes:\n  db: {}\n", encoding="utf-8")
+    (stand / "compose.yaml").write_text("services: {x: {ports: !reset []}}\nvolumes:\n  db: {}\n", encoding="utf-8")
     (product / "compose.yaml").write_text("services: {}\nvolumes:\n  db: {name: shop_db}\n", encoding="utf-8")
     (included / "docker-compose.yml").write_text("include: [../produkt/compose.yaml]\n", encoding="utf-8")
     (dotenv / ".env").write_text("A=1\nexport COMPOSE_FILE=../produkt/compose.yaml\n", encoding="utf-8")
@@ -5244,7 +5245,7 @@ def main() -> int:
     bad += _плохо_дан
     total += _путей_дан
     for check_holes in (check_protected_paths, check_delete_door_targets, check_docker_volumes_and_force_push,
-                        lambda: guard_live_project_cases.check(run, ГВАРД), lambda: guard_protected_cases.check(run, ГВАРД), check_consent_log_writes, check_gates_summary_log_writes,
+                        lambda: guard_live_project_cases.check(run, ГВАРД), lambda: guard_protected_cases.check(run, ГВАРД), check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes,
                         check_train_log_writes, check_train_consent_writer,
                         check_train_doors_wrapped, check_code_brakes, check_escaped_comment,
                         check_events_door_consent_logs, проверить_окружение_контейнера, проверить_фон_за_выводом,
@@ -5559,7 +5560,7 @@ if __name__ == "__main__":
         "секреты": (проверить_чтение_секретов, check_door_traces),
         "окружение": (проверить_окружение_контейнера, проверить_фон_за_выводом),
         "защита": (check_protected_paths,), "выборка": (проверить_гашение_по_выборке,),
-        "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
+        "входящие": (check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes), "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
     }
     if sys.argv[1:2] == ["--случай"] and sys.argv[2:3] and sys.argv[2] in groups:
         # Доводы после имени группы берёт сама группа (сброс — имя одного стенда).

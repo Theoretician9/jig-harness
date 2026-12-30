@@ -382,11 +382,14 @@ fi
 
 # ── упреждение по проценту окна (спека §7, решение В-1) ─────────────────────
 # Строка состояния пишет снимок лимитов ключа смены. Окно дошло до LIMIT_PREPARE_PCT —
-# смене один раз на сброс говорят обновить STATE.md и передачу, пока она может писать, а
+# каждой смене один раз на сброс говорят обновить STATE.md и передачу, пока она может писать, а
 # дверь заранее выбирает кандидата (--готовность: ни запуска, ни перехода, ни вести).
 # Переход заранее (--авто --заранее) — с LIMIT_SWITCH_AHEAD_PCT; 101 его выключает.
 # Снимок старше десяти минут или старше старта смены несёт проценты прежнего ключа.
 # Запись чужой сессии — тоже: дорабатывающая на прежнем аккаунте пишет в тот же файл.
+# Строка метки — «<resets_at> <sid>»: преемник на том же окне о подготовленном переходе не
+# знает. Строки всех смен окна, а не последней: старая смена, дорабатывая, снова становится
+# свежейшей, и одна строка толкала бы обеих по очереди каждый обход.
 PREPARE_MARK="$LOG_DIR/лимит-подписки.упреждение"
 PREPARE_WHY="$LOG_DIR/limit-watch.упреждение-причина"
 
@@ -438,7 +441,7 @@ prepare_text() {
     local first
     first=$(printf '%s' "$2" | head -1)
     case "$1" in
-        0) printf 'переход подготовлен на %s' "$first" ;;
+        0) printf 'переход подготовлен на %s; при отказе 429 харнес переведёт сам, владельца не спрашивать' "$first" ;;
         4) printf '%s' "$first" ;;
         none) printf 'другого аккаунта нет — переход не подготовлен' ;;
         *) printf 'переход не подготовлен (дверь: код %s)' "$1" ;;
@@ -446,7 +449,7 @@ prepare_text() {
 }
 
 prepare_ahead() {
-    local snap line SNAP_TS SHIFT_START OWN PCT WINDOW RESET left out="" rc=none errf
+    local snap line SNAP_TS SHIFT_START OWN PCT WINDOW RESET told told_line left out="" rc=none errf
     snap="${HARNESS_PANEL_STATE:-$PANEL_STATE_DIR}/лимиты-подписки.json"
     line=$(prepare_snapshot "$snap" "$TRANSCRIPT" "${LIMIT_PREPARE_PCT:-90}") || line=""
     IFS=$'\t' read -r SNAP_TS SHIFT_START OWN PCT WINDOW RESET <<<"$line" || true
@@ -461,7 +464,9 @@ prepare_ahead() {
     prepare_why ""
     [ -n "$PCT" ] || return 0
     switch_ahead
-    [ "$(cat "$PREPARE_MARK" 2>/dev/null || true)" = "$RESET" ] && return 0
+    told=$(grep "^$RESET " "$PREPARE_MARK" 2>/dev/null || true)
+    told_line="$RESET $(basename "$TRANSCRIPT" .jsonl)"
+    grep -qxF -- "$told_line" <<<"$told" && return 0
     if [ -f "$PROFILES" ]; then
         # stdout двери — кандидат; stderr отдельно, только в журнал: предупреждение библиотеки не имя.
         errf=$(mktemp)
@@ -474,7 +479,7 @@ prepare_ahead() {
     left="$(( left / 3600 )) ч $(( left % 3600 / 60 )) мин"
     # Метка — после отданного толчка: отказ панели повторится следующим обходом.
     if pane_kick_service "[сторож лимита] окно аккаунта $PCT %, до сброса $left: обнови STATE.md и передачу сейчас, пока можешь писать; $(prepare_text "$rc" "$out")"; then
-        echo "$RESET" >"$PREPARE_MARK"
+        printf '%s\n' ${told:+"$told"} "$told_line" >"$PREPARE_MARK"
         say "упреждение: окно $WINDOW $PCT %, сброс $RESET, смене сказано (дверь: код $rc)"
     else
         say "упреждение: окно $WINDOW $PCT %, толчок не отдан: ${PANE_REFUSAL:-причина не названа}"

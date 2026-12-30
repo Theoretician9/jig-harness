@@ -51,6 +51,7 @@ sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 from config import log_dir, из_файла, путь_harness_conf, путь_install_conf  # noqa: E402
 # Форма секрета — у общего судьи форм: её же судит приём секрета из канала.
 import patterns as формы  # noqa: E402
+import yaml_fast  # noqa: E402
 ЛОГИ = pathlib.Path(log_dir())
 # Короткие и словарные значения не ищем: «app», «postgres», «1234» встречаются
 # в текстах логов сами по себе, и гейт на них краснел бы вечно (а краснеющий
@@ -169,22 +170,6 @@ def _env_file_службы(значение) -> list[str]:
     return [путь for путь in пути if isinstance(путь, str)]
 
 
-class _ЧтениеCompose(yaml.SafeLoader):
-    """safe_load с метками compose (!reset, !override): законный compose с ними
-    отвергался бы как битый, и гейт стоял бы красным на исправном продукте."""
-
-
-def _без_метки(загрузчик, _метка, узел):
-    if isinstance(узел, yaml.MappingNode):
-        return загрузчик.construct_mapping(узел, deep=True)
-    if isinstance(узел, yaml.SequenceNode):
-        return загрузчик.construct_sequence(узел, deep=True)
-    return загрузчик.construct_scalar(узел)
-
-
-_ЧтениеCompose.add_multi_constructor("!", _без_метки)
-
-
 def _env_file_compose(файлы_compose: list[pathlib.Path]) -> tuple[list[pathlib.Path], list[str]]:
     """(файлы, слепые): env_file всех служб compose-файлов.
 
@@ -196,7 +181,7 @@ def _env_file_compose(файлы_compose: list[pathlib.Path]) -> tuple[list[path
     слепые: list[str] = []
     for compose in файлы_compose:
         try:
-            данные = yaml.load(compose.read_text(encoding="utf-8"), Loader=_ЧтениеCompose)
+            данные = yaml_fast.load_compose(compose.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as ошибка:
             # Отказ, а не пропуск: env_file этого compose не прочитаны, и «чисто»
             # было бы враньём (И-3). Строка говорит, чем лечить.

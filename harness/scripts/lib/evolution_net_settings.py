@@ -65,6 +65,7 @@ class Settings(NamedTuple):
     archive: Path
     starter: Path
     public_build: str
+    letter_hook: str
 
 
 def state_home(subdir: str) -> Path:
@@ -114,7 +115,8 @@ def load_settings() -> Settings:
         state=Path(os.environ.get("EVOLUTION_STATE") or state_home(subdir) / "evolution-net.json"),
         map=Path(os.environ.get("HARNESS_DEVMAP") or project / "dev-map.yaml"),
         archive=Path(os.environ.get("DEVMAP_ARCHIVE") or project / "docs" / "dev-map-archive.yaml"),
-        starter=Path(starter), public_build=(conf.get("PUBLIC_BUILD_DIR") or "").strip())
+        starter=Path(starter), public_build=(conf.get("PUBLIC_BUILD_DIR") or "").strip(),
+        letter_hook=(conf.get("EVOLUTION_LETTER_HOOK") or "").strip())
 
 
 COPY_DOOR = "копия шлёт находку: --находка <файл> → sha, затем --отправить <sha>"

@@ -397,6 +397,17 @@ def select_checks():
     return module
 
 
+def release_priority() -> dict:
+    """Прогон выпуска (его pid в окружении и в живой метке) процессора не уступает и в стенде. Стенд
+    получает только этот признак: по метке или pid он судил бы ещё места и очередь и мог бы метку снять."""
+    if not os.environ.get("HARNESS_RELEASE_PID"):
+        return {}
+    done = subprocess.run(["bash", "-c", '. "$1"; [ "$(release_mark_owner)" = "$HARNESS_RELEASE_PID" ]', "_",
+                           str(HERE / "lib" / "release_mark.sh")],
+                          env={**os.environ, "LOG_DIR": config.log_dir()}, stderr=subprocess.DEVNULL)
+    return {"HEAVY_SLOT_KEEP_CPU": "1"} if done.returncode == 0 else {}
+
+
 class Stand:
     def __init__(self, base: Path, sample_conf: Path, name: str = "типовая-копия"):
         self.base, self.package, self.project = base, base / "пакет", base / "копия"
@@ -430,7 +441,7 @@ class Stand:
                     "HARNESS_CONF": f"{base}/harness.conf", "HARNESS_DOOR_STAND_HOME": str(base),
                     "HARNESS_STARTER": str(self.package),
                     "HARNESS_PROCESS_LIBRARY_LOCAL": f"{base}/слой-процессов.json",
-                    "FAKE_CRON": str(self.crontab), "HARNESS_TG_SEND": "стенд"}
+                    "FAKE_CRON": str(self.crontab), "HARNESS_TG_SEND": "стенд", **release_priority()}
         git(self.public, "init", "-q", "-b", "master")
         git(self.package, "init", "-q", "-b", "master")
         git(self.package, "remote", "add", "origin", str(self.public))

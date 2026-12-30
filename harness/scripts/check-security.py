@@ -35,6 +35,7 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
 CHECKLIST_NAME = "security-check-list.yaml"
 MARKER = re.compile(r"(?:#|//|--)\s*не-уязвимость(?P<rest>.*)$")
 SERVICE_TIMEOUT = 120
@@ -44,6 +45,10 @@ SCAN_TIMEOUT = 900
 
 class Unreadable(Exception):
     """Источник не прочитан: отдельный исход, а не «нарушений нет»."""
+
+
+class RuleBroken(Unreadable):
+    """Правило упало: доска пишет «не проверено», гейт остаётся красным."""
 
 
 # ── двери ───────────────────────────────────────────────────────────────────
@@ -417,8 +422,8 @@ def dockerfile_findings(path, text):
 
 
 def compose_services(text):
-    import yaml
-    data = yaml.safe_load(text)
+    import yaml_fast
+    data = yaml_fast.load_compose(text)
     services = (data or {}).get("services") if isinstance(data, dict) else None
     return services if isinstance(services, dict) else {}
 
@@ -573,8 +578,13 @@ def run_rules(task_id, root, checklist, staged=True, lines=None) -> tuple[list[d
               {p: numbered(r) for p, r in lines.items() if not is_excluded(p, checklist)})
     found: list[dict] = []
     judged = {cls: 0 for cls in checklist["classes"]}
-    for _name, cls, rule in RULES:
-        result = rule(ctx)
+    for name, cls, rule in RULES:
+        try:
+            result = rule(ctx)
+        except Unreadable:
+            raise
+        except Exception as err:
+            raise RuleBroken(f"правило {name} не проверено: {type(err).__name__}") from err
         if result is None:
             continue
         judged[cls] = judged.get(cls, 0) + 1
@@ -778,6 +788,8 @@ def mode_staged(root) -> int:
         return 0
     try:
         findings, _ = run_rules(None, root, checklist)
+    except RuleBroken:
+        raise
     except Unreadable as err:
         say(f"безопасность: {err} (жёлтый)")
         findings = []

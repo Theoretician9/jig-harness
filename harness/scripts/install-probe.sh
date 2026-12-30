@@ -62,6 +62,9 @@ NE_PROVERENO=0
 SUDIT_NECHEM=0
 
 skazat() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"; }
+# Каждый выход без пробы оставляет строку: без файла журнала сверка реестра («устройство»)
+# красна сама, и причина отказа прячется за чужой краснотой.
+journal_not_run() { skazat "ПРОБА УСТАНОВКИ НЕ ПРОВЕДЕНА: $1" >> "$PROBE_LOG" 2>/dev/null || true; }
 
 put_ok() { OK=$((OK + 1)); printf '  ок    %s\n' "$1"; }
 put_bad() {
@@ -395,8 +398,7 @@ fi
 
 PRICHINA=$(pochemu_nelzya) && {
     skazat "ПРОБА НЕ ПРОВЕДЕНА: $PRICHINA"
-    printf '%s  ПРОБА УСТАНОВКИ НЕ ПРОВЕДЕНА: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
-        "$PRICHINA" >> "$PROBE_LOG" 2>/dev/null || true
+    journal_not_run "$PRICHINA"
     exit "$NE_PRIMENIMO"
 }
 
@@ -421,6 +423,7 @@ SBORKA=$(mktemp -d "${TMPDIR:-/tmp}/harness-run-install-probe-build-XXXXXX")
 if ! ITOG_SBORKI=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/build-public.py" \
         --пакет "$PAKET" --куда "$SBORKA" --паспорт "$(konf_koren)/install.conf" 2>&1); then
     skazat "ОТКАЗ: публичная сборка не прошла: $ITOG_SBORKI"
+    journal_not_run "публичная сборка не прошла: $(printf '%s\n' "$ITOG_SBORKI" | tail -1)"
     exit 1
 fi
 
@@ -430,8 +433,7 @@ ZAPUSK=$(docker run -d --name "$KONT" --privileged --cgroupns=host \
     -e DEBIAN_FRONTEND=noninteractive "$OBRAZ" /sbin/init 2>&1) && RC=0 || RC=$?
 if [ "$RC" != 0 ]; then
     skazat "ОТКАЗ: контейнер не поднялся: $ZAPUSK"
-    printf '%s  ПРОБА УСТАНОВКИ НЕ ПРОВЕДЕНА: контейнер не поднялся\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PROBE_LOG" 2>/dev/null || true
+    journal_not_run "контейнер не поднялся"
     exit 1
 fi
 
@@ -445,8 +447,7 @@ for _ in $(seq 1 60); do
 done
 if [ "$GOTOV" != 1 ]; then
     skazat "ОТКАЗ: systemd в контейнере не поднялся за 120 с — судить установку нечем"
-    printf '%s  ПРОБА УСТАНОВКИ НЕ ПРОВЕДЕНА: systemd не поднялся\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" >> "$PROBE_LOG" 2>/dev/null || true
+    journal_not_run "systemd не поднялся"
     exit 1
 fi
 skazat "systemd готов"

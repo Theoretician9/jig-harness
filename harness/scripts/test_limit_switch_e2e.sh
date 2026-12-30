@@ -657,7 +657,7 @@ case_check "С-4в: пинок в панель отдан в час сброса
 # панели, HARNESS_PANEL_STATE случая) несёт процент окна ключа смены. Порог LIMIT_PREPARE_PCT
 # (умолч. 90) по любому окну, впервые для его resets_at → дверь «--готовность --процент P
 # --окно 5ч|7д --сброс <resets_at>» и ОДИН толчок смене; метка лимит-подписки.упреждение =
-# resets_at. Переход заранее — с LIMIT_SWITCH_AHEAD_PCT (умолчание 101 — выключено): ниже порога «--авто» не зовётся.
+# «resets_at sid»: преемник на том же окне о подготовленном переходе не знает. Переход заранее — с LIMIT_SWITCH_AHEAD_PCT (умолчание 101 — выключено): ниже порога «--авто» не зовётся.
 # Старт процесса смены — отметка первой записи транскрипта смены (stall-in-log --shift-path):
 # снимок старше неё несёт проценты прежнего ключа (Н-5).
 # $1 = имя, $2 = процент 5ч, $3 = процент 7д, $4 = сек назад ts снимка («нет» — снимка нет),
@@ -720,9 +720,11 @@ case_check "С-5: дверь спрошена «--готовность --про�
 case_check "С-5: state.json:готовность.кандидат = beta" beta "$(readiness c5 кандидат)"
 case_check "С-5: готовность.сброс = resets_at пятичасового окна" "$R5" "$(readiness c5 сброс)"
 case_check "С-5: переход не начат — «--авто» не зван, запуск alpha" "0|alpha" "$(auto_calls c5)|$(launch_of c5)"
-case_check "С-5: метка лимит-подписки.упреждение = resets_at" "$R5" "$(cat "$STAND/c5/log/лимит-подписки.упреждение" 2>/dev/null || echo нет)"
+case_check "С-5: метка лимит-подписки.упреждение = «resets_at sid смены»" "$R5 shift" "$(cat "$STAND/c5/log/лимит-подписки.упреждение" 2>/dev/null || echo нет)"
 case_check "С-5: текст толчка — «[сторож лимита]», «91 %», «beta», «STATE.md»" да \
     "$(kick_text c5 | grep -q '^\[сторож лимита\]' && kick_text c5 | grep -q '91 %' && kick_text c5 | grep -q beta && kick_text c5 | grep -q STATE.md && echo да || echo "нет ($(kick_text c5 | head -c 200))")"
+case_check "С-5: толчок говорит «при отказе 429 харнес переведёт сам, владельца не спрашивать»" да \
+    "$(grep -q 'при отказе 429 харнес переведёт сам, владельца не спрашивать' <<< "$(kick_text c5)" && echo да || echo "нет ($(kick_text c5 | head -c 300))")"
 case_check "С-5: владельцу вестей нет — толчок смене, не владельцу" 0 "$(vests_lw c5)"
 case_check "С-5: обход дошёл до конца (причина «$NO_429»)" "$NO_429" "$(reason_lw c5)"
 python3 - "$STAND/c5/panel/лимиты-подписки.json" <<'PY'
@@ -733,6 +735,27 @@ json.dump(s, open(sys.argv[1], "w", encoding="utf-8"))
 PY
 lw_run c5
 case_check "С-5: новый resets_at (новое окно) — толчок снова (всего 2)" 2 "$(kicks c5)"
+
+# Без sid в метке толчок получала только первая смена окна, а следующая спрашивала владельца, менять ли аккаунт.
+echo "── С-5е: то же окно, другая смена — ей свой толчок; первая снова свежее — молчим ──"
+lw_prep_case c5e 91 40 30 600
+lw_run c5e
+C5E_FIRST="$STAND/c5e/projects/${LWT//\//-}/shift.jsonl"; C5E_NEXT="${C5E_FIRST%/*}/next.jsonl"
+sed 's/"sessionId": "shift"/"sessionId": "next"/' "$C5E_FIRST" > "$C5E_NEXT"
+touch -d '-1 minute' "$C5E_FIRST"
+python3 - "$STAND/c5e/panel/лимиты-подписки.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))
+s["sessions"]["next"] = s["sessions"]["shift"]
+json.dump(s, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+lw_run c5e
+case_check "С-5е: тот же resets_at, другой sid — толчок есть (всего 2)" 2 "$(kicks c5e)"
+lw_run c5e
+case_check "С-5е: тот же resets_at, тот же sid — толчка нет (всего 2)" 2 "$(kicks c5e)"
+touch -d '-1 minute' "$C5E_NEXT"; touch "$C5E_FIRST"
+lw_run c5e
+case_check "С-5е: дорабатывающая прежняя смена стала свежее — второй раз её не толкают (всего 2)" 2 "$(kicks c5e)"
 
 echo "── С-5б: 5ч = 89 %, 7д = 40 % — ниже порога: ни толчка, ни двери ──"
 lw_prep_case c5b 89 40 30 600
@@ -755,7 +778,7 @@ rm -f "$STAND/c5g/acc/profiles.json"
 lw_run c5g; lw_run c5g
 case_check "С-5г: одна копия без профилей — ровно 1 толчок «обнови STATE.md» за два обхода" "1|да" \
     "$(kicks c5g)|$(kick_text c5g | grep -q STATE.md && echo да || echo "нет ($(kick_text c5g | head -c 200))")"
-case_check "С-5г: «--готовность» и «--авто» не званы, метка упреждения = resets_at" "0|0|$(cat "$STAND/c5g/reset5")" \
+case_check "С-5г: «--готовность» и «--авто» не званы, метка упреждения = «resets_at sid смены»" "0|0|$(cat "$STAND/c5g/reset5") shift" \
     "$(prep_calls c5g)|$(auto_calls c5g)|$(cat "$STAND/c5g/log/лимит-подписки.упреждение" 2>/dev/null || echo нет)"
 
 # Дверь готовности отказала (state.json не читается — 2): кандидата нет, но смене всё равно

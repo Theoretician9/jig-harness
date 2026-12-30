@@ -54,7 +54,12 @@ export LC_ALL=C.UTF-8
 # числе через перевод строки) узнаётся по литералу, который кончается сразу после
 # пароля: построчный поиск склеить литералы не может, а такой обрубок адресом без
 # хоста не бывает.
-DSN='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:([^$/{<@[:space:]"'"'"'*;][^@/[:space:]"'"'"';]*)?([A-Za-z][^@/[:space:]"'"'"';]*[0-9]|[0-9][^@/[:space:]"'"'"';]*[A-Za-z])[^@/[:space:]"'"'"';]*(@|["'"'"'])'
+# В обрубке «\n», «\r», «\t» — знак перевода строки, а не буква пароля:
+# адрес с портом 18080 и «\n» перед кавычкой пароля не несёт. С «@» судятся все знаки.
+DSN='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:([^$/{<@[:space:]"'"'"'*;][^@/[:space:]"'"'"';]*)?([A-Za-z][^@/[:space:]"'"'"';]*[0-9]|[0-9][^@/[:space:]"'"'"';]*[A-Za-z])[^@/[:space:]"'"'"';]*@'
+# Обратная черта в скобках удвоена: git grep читает её там как экранирование, bash — буквально.
+DSN_ZNAK='([^\\@/[:space:]"'"'"';]|\\[^nrt@/[:space:]"'"'"';])'
+DSN_OBRUBOK='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:(([^\\$/{<@[:space:]"'"'"'*;]|\\[^nrt@/[:space:]"'"'"';])'"$DSN_ZNAK"'*)?([A-Za-z]'"$DSN_ZNAK"'*[0-9]|[0-9]'"$DSN_ZNAK"'*[A-Za-z])'"$DSN_ZNAK"'*(\\[nrt]?)*["'"'"']'
 PATTERNS=(
     -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"'$/{<[:space:]][^"'"'"'[:space:]]{5,}'
     -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*[^"'"'"'$/{<+(*[:space:]-][^][()"'"'"'[:space:]]{3,}[0-9][^][()"'"'"'[:space:]]*([[:space:]]|$)'
@@ -72,6 +77,7 @@ PATTERNS=(
     # Замер по всему репозиторию перед включением: находок 0.
     -e '=[[:space:]]*["'"'"'][A-Za-z0-9_-]{43}["'"'"']'
     -e "$DSN"
+    -e "$DSN_OBRUBOK"
 )
 MARKER='не-секрет'
 # Номер версии — не секрет. Секрет узнаётся по ФОРМЕ значения
@@ -108,7 +114,7 @@ KINDS=(
     'github|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}'
     'slack|xox[baprs]-[0-9A-Za-z-]{10,}'
     'pem|-----BEGIN [A-Z ]*PRIVATE KEY-----'
-    "dsn|$DSN"
+    "dsn|$DSN|$DSN_OBRUBOK"
     'форма-43|=[[:space:]]*["'"'"'][A-Za-z0-9_-]{43}["'"'"']'
 )
 # Пароль приложения почты: 16 строчных букв — секрет только рядом со словом о пароле.
@@ -1264,14 +1270,19 @@ SHIM
             printf 'REDIS = "redis://redis:6379/0"\n'
             printf 'API = "http://localhost:8080"\n'
             printf 'URL = "postgresql://user:password@localhost/db"\n'  # не-секрет: стенд
+            # Строка пробы с \n: «n» — часть перевода строки, а не буква пароля.
+            printf '%s\n' "printf 'SITE_URL=http://127.0.0.1:18080\\n' > .env"  # не-секрет: стенд
+            printf '%s\n' "printf 'SITE_URL=http://127.0.0.1:18080\\r\\n' > .env"  # не-секрет: стенд
+            printf '%s\n' "printf 'URL=postgresql://app:Hunt3rPass77@db:5432/app\\n' > .env"  # не-секрет: стенд
+            printf '%s\n' "printf 'URL=postgresql://app:Hunt3rPass77\\n' > .env"  # не-секрет: стенд
         } > "$T/baza.py"
         git -C "$T" add baza.py >/dev/null 2>&1
         local vyvod n; vyvod=$(run_scan "$T" all "" "$KONF_PUSTOJ" 2>&1 || true)
         rm -f "$T/baza.py"; git -C "$T" rm -q --cached baza.py
-        for n in 1 2 3; do
+        for n in 1 2 3 11 12; do
             printf %s "$vyvod" | grep -q "baza.py:$n: dsn" || { echo "  пароль адреса базы в строке $n не пойман"; return 1; }
         done
-        if printf %s "$vyvod" | grep -qE 'baza.py:[45678]:'; then
+        if printf %s "$vyvod" | grep -qE 'baza.py:([4-9]|10):'; then
             echo "  адрес без пароля принят за секрет"; return 1
         fi
     }

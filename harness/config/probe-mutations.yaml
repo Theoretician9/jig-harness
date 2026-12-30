@@ -216,6 +216,28 @@
     - 'меняются только части, обрыв после записи 1 из 3: сторож одной сборки'
     - 'прежний без запаса, обрыв после записи 1 из 4: сторож одной сборки'
     - 'прежний без запаса, обрыв после записи 1 из 4: сторож одной сборки'
+  scripts/test_layout_door.py#shelter-links:
+    механизм: scripts/lib/layout_shelter.py
+    доказательство: python3 scripts/test_layout_door.py D72
+    подмена: из-копии
+    мутация:
+    - 's/^    if path.is_dir() and not path.is_symlink():$/    if path.is_dir():/'
+    - 's/^    if shelter.is_dir() and not shelter.is_symlink():$/    if shelter.is_dir():/'
+    мутация_случай:
+    - 'черновик, ссылка на каталог: укладка прошла, запаса нет'
+    - 'обрыв при ссылке на месте запаса: запас свой и полный, а не по ссылке'
+  scripts/../harness/demons/server_hygiene_check.py#guard-shelter:
+    механизм: scripts/lib/layout_shelter.py
+    доказательство: python3 scripts/../harness/demons/server_hygiene_check.py --selftest
+    подмена: из-копии
+    мутация:
+    - 's/^    if not found or any(/    if True or any(/'
+    - 's/^                        for lock in ("update.lock", "layout.lock")):$/                        for lock in ("update.lock",)):/'
+    - 's/^    if any(undone is not None for /    if any(True for /'
+    мутация_случай:
+    - 'БОЛЬНОЙ: запас подложен, укладок не было — тревога'
+    - 'укладка идёт, layout.lock открыт — тихо'
+    - 'БОЛЬНОЙ: нечитаемый журнал обрыва не доказывает — тревога'
   scripts/test_layout_door.py#split:
     механизм: scripts/layout-door.py
     доказательство: python3 scripts/test_layout_door.py D70
@@ -382,11 +404,13 @@
     - 's@^skazat "поднимаю чистую машину@echo x >> "$PAKET/harness/self/MANIFEST.sha256"; skazat "поднимаю чистую машину@'
     - 's@^skazat "поднимаю чистую машину@echo x > "$PAKET/harness/new-file"; skazat "поднимаю чистую машину@'
     - 's@-v "\$SBORKA:/mnt/paket:ro"@-v "$PAKET:/mnt/paket:ro"@'
+    - 's@^    journal_not_run "публичная сборка.*$@    :@'
     мутация_случай:
     - 'сборка не убирается ловушкой — после выхода каталог сборки жив'
     - 'манифест пакета-источника изменён — источник тронут'
     - 'сборка кладёт в пакет-источник новый файл — источник тронут'
     - 'монтирует $PAKET вместо $SBORKA — в контейнере сырой пакет без манифеста и метки'
+    - 'сборка не прошла — одна строка об отказе в проба-установки.log'
   # check-host-independence.py: выбор круга, метка, срок (hr.host-independence-only-changed).
   scripts/test_host_independence_scope.py:
     механизм: scripts/check-host-independence.py
@@ -6138,6 +6162,31 @@
     - 'двери поезда под обёрткой (оркестратор): heavy-slot.sh -- python3 train_consent.py write'
     - 'двери поезда под обёрткой: F7: python3 train_consent.py inbox'
     - 'двери поезда под обёрткой (помощник): проба поезда под обёрткой'
+  # Входящие и журнал согласий через переменную: значения, предел перебора, тень, неизвестное рядом, cd.
+  scripts/hooks/test_guard_bash.py#consent_variable:
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_consent.py]
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай входящие
+    подмена: из-копии
+    мутация:
+    - 's/^    for reading in _звенья_на_местах(cmd):$/    for reading in ((з, з["argv"], з["env"], з["каталог"]) for з in ({**з, "повтор": False} for з in _звенья(cmd))):/'
+    - 's/^                visible = _values_visible(cmd) if visible is None else visible$/                visible = True/'
+    - 's/< _MAX_READINGS and not lost, moved$/< 10 ** 9, moved/'
+    - 's/^    if not знак:$/    if True:/'
+    - 's/places = \[here\] if here else \[\*bases, link\["каталог"\]\]/places = [here or link["каталог"]]/'
+    - 's/^            if доказано and источники and all($/            if источники and all(/'
+    - 's/^            target = \[value\] if short\[1\] == "t" else target$/            target = target/'
+    - 's/^            if _внутри(входящие, п) or (/            if (п == входящие and имя != "mv") or (/'
+    - 's/^_VARIABLE_SIGN = re.compile(r"\[\$`\]")$/_VARIABLE_SIGN = re.compile(r"[$`*]")/'
+    мутация_случай:
+    - 'согласия через переменную: D=<входящие>; cp /tmp/x $D/n.txt'
+    - 'согласия через переменную: подлог отметки: eval'
+    - 'согласия через переменную: входящие за пределом прочитанных значений'
+    - 'согласия через переменную: неизвестное имя во входящих'
+    - 'согласия через переменную: цикл по каталогам, cd и относительный путь'
+    - 'согласия через переменную: подлог отметки: read, имя внутри пути'
+    - 'согласия через переменную: цель флагом или каталог целиком: cp -t <журналы>/inbox /tmp/x'
+    - 'согласия через переменную: цель флагом или каталог целиком: mv <журналы>/inbox /tmp/y'
+    - 'согласия через переменную: отметка прочитанного: маска прямо в mv'
   # Сброс дерева git'ом: каталог cd живёт в своей подоболочке, продолжение строки склеено, срок по словам.
   scripts/hooks/test_guard_bash.py#git_reset_places:
     механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
@@ -6265,6 +6314,10 @@
     - 's/^        if имя\[:2\] in с_доводом and len(имя) > 2:.*$/        if False:/'
     - 's/re.search(r"\\bexecute\\b.*", sql, /re.search("execute", sql, /'
     - 's/^\(_REREAD_KILL = .*(?!\[.w-\])\).*$/\1"/'
+    - 's/^        return _names_in_text(text), .*$/        return (set(),) * 4, []/'
+    - 's/^            live.unread.add(path)$/            pass/'
+    - 's/^        waiting += .*$/        pass/'
+    - 's/ any(_внутри(где, .* for где in (место, \*места_файлов)))$/ _внутри(место, os.path.realpath(путь)))/'
     мутация_случай:
     - "живой проект: ждали=2 получили=0  'docker compose -p proda down'"
     - "живой проект: ждали=2 получили=0  'docker rm -f proda-db-1'"
@@ -6280,6 +6333,10 @@
     - "живой проект: ждали=2 получили=0  'docker compose -pproda down'"
     - '; TRUNCATE users; SELECT '
     - "живой проект: ждали=2 получили=0  'docker kill -s HUP -s KILL $(docker ps -q --filter name=proda)'"
+    - 'файл compose, обрыв: ждали 2: docker rm -f pay_main_pg'
+    - 'файл compose не прочитан: ждали 2: docker rm -f pay_main_pg'
+    - 'подключённый файл, include: ждали 2: docker rm -f pay_main_pg'
+    - 'несколько файлов, ждали 2: docker compose -f /b.yaml'
   # Строгий режим PROTECTED_PROJECTS: каждое правило снято по одному.
   scripts/hooks/test_guard_bash.py#protected_projects:
     механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_protected_paths.py, scripts/lib/guard_release.py, scripts/lib/guard_syntax.py]
@@ -13292,9 +13349,11 @@
     - 's/\[a-z_\]\[a-z0-9_\]\*(/[A-Za-z_][A-Za-z0-9_]*(/'
     - 's/^OBRASHCHENIE=''\^\[^:\]\*:\[0-9\]+:/OBRASHCHENIE=''/'
     - 's/^    -e "\$DSN"$/    -e "net-takogo-shablona"/'
-    - 's/(@|\[/(@|@[/'
+    - 's/^    -e "\$DSN_OBRUBOK"$/    -e "net-takogo-shablona"/'
     - 's/|\[0-9\]\[^@\/\[:space:\]/|[^@\/[:space:]/'
-    - 's/^    "dsn|\$DSN"$/    "net|net-takogo-shablona"/'
+    - 's/^    "dsn|\$DSN|\$DSN_OBRUBOK"$/    "net|net-takogo-shablona"/'
+    - 's/^DSN_ZNAK=.*$/DSN_ZNAK=./'
+    - 's/(\\\\\[nrt\]?)\*//'
     - 's/^export LC_ALL=C.UTF-8$/true/'
     - 's/^export LC_ALL=C.UTF-8$/export LC_ALL=C/'
     - 's/\[ "\$kod" = 0 \] || { echo "  LC_ALL=/[ "$kod" != 0 ] || { echo "  LC_ALL=/'
@@ -13322,6 +13381,8 @@
     - 'M23 литерал, кончающийся паролем, не судится: разбитый адрес — «selftest 33/33»'
     - 'M24 пароль без цифры судится: заглушка user:password@ красная — «selftest 33/33»'
     - 'M25 находка не называет вид dsn: «selftest 33/33»'
+    - 'порт и перевод строки в кавычках снова пароль: «пароль в адресе базы»'
+    - 'пароль перед переводом строки не судится: «пароль в адресе базы»'
     - 'M26 локаль снята, гейт берёт LC_ALL=C вызывающего: «selftest 34/34: локаль вызывающего»'
     - 'M27 гейт закрепляет LC_ALL=C вместо C.UTF-8: «selftest 34/34: локаль вызывающего»'
     - 'M28 случай 34 перевёрнут, здоровая локаль C.UTF-8 судится красной: «selftest 34/34»'
@@ -16254,12 +16315,21 @@
     подмена: из-копии
     мутация:
     # У-1: текущий не исключён из выбора — его ключ вызывается живьём
-    - 's@_отобрать(сторож, известные, {текущий})@_отобрать(сторож, известные, set())@'
+    - 's@_отобрать(сторож, известные, {текущий, имя_смены})@_отобрать(сторож, известные, set())@'
     # У-1: кандидат не записан в готовность
     - 's@"кандидат": выбор\[0\] if выбор else None@"кандидат": None@'
+    # У-3: автопереход остановлен или выключен, а кандидат обещан
+    - 's@^    if _неудач_за_окно(стат) >= _настройка("ACCOUNT_AUTO_FAILS_PER_6H", 3):$@    if False:@'
+    # У-4: аккаунт смены не опознан, --авто откажет, а кандидат обещан
+    - 's@^    return имя, причина or .*$@    return имя, ""@'
+    # У-5: исключён только аккаунт из state.json — смене предложен её же аккаунт
+    - 's@{текущий, имя_смены}@{текущий}@'
     мутация_случай:
     - 'У-1 текущий alpha rejected, B allowed_warning 99 %, C allowed 55 % → 0, кандидат gamma; запуск alpha, перехода нет, alpha не вызван, сторож не зван, вестей 0, метки нет'
     - 'У-1 state.json:готовность{кандидат gamma, процент 91 числом, окно 5ч, сброс числом, когда RFC 3339}; переключения не тронуты'
+    - 'У-3 автопереход выключен (ACCOUNT_AUTO_FAILS_PER_6H=0), B свободен → 4 и причина, кандидата нет'
+    - 'У-4 ключ смены вне профилей, B свободен → 4 и причина, кандидата нет'
+    - 'У-5 смена на alpha, а state.json отстал (beta) → alpha сама себе не кандидат: 4'
   # limit-watch.sh: упреждение по проценту окна — один толчок на resets_at, снимок не старше
   # старта смены (спека перехода при лимите без модели §7.2, С-5, С-11).
   scripts/test_limit_switch_e2e.sh#limit_watch_prepare:
@@ -16269,6 +16339,10 @@
     мутация:
     # С-5: метка упреждения не пишется — тот же resets_at толкает смену каждый обход
     - 's@>"\$PREPARE_MARK"@>/dev/null@'
+    # С-5е: метка без sid — преемник на том же окне толчка не получает
+    - 's@\$(basename "\$TRANSCRIPT" .jsonl)@any@'
+    # С-5е: помнится только последняя смена окна — две свежие толкаются по очереди
+    - 's@\${told:+"\$told"} "\$told_line"@"$told_line"@'
     # С-11: нет проверки снимка против старта процесса смены — проценты прежнего ключа толкают
     - 's@-ge "\$SHIFT_START"@-ge 0@'
     # С-11б: снимок не стареет — проценты пятнадцатиминутной давности толкают
@@ -16277,6 +16351,8 @@
     - 's@LIMIT_SWITCH_AHEAD_PCT:-101}@LIMIT_SWITCH_AHEAD_PCT:-0}@'
     мутация_случай:
     - 'С-5: второй обход на тот же resets_at — толчка нет (всего 1)'
+    - 'С-5е: тот же resets_at, другой sid — толчок есть (всего 2)'
+    - 'С-5е: дорабатывающая прежняя смена стала свежее — второй раз её не толкают (всего 2)'
     - 'С-11: снимок 95 % старше старта смены — толчка нет'
     - 'С-11б: снимок старше 10 мин — толчка нет, «--готовность» не звана'
     - 'С-5: переход не начат — «--авто» не зван, запуск alpha'
@@ -20371,7 +20447,7 @@
   #   вместо них M18 бьёт в сам fresh. M16 плана (judge от queue[0]~1) отсекает проверка «родитель
   #   ровно один» — суммарный diff поставлен в raw_changes.
   scripts/test_evolution_net.py:
-    механизм: [scripts/evolution-net.py, scripts/lib/evolution_net_additions.py, scripts/lib/evolution_net_anchor.py, scripts/lib/evolution_net_cards.py, scripts/lib/evolution_net_door.py, scripts/lib/evolution_net_judge.py, scripts/lib/evolution_net_keys.py, scripts/lib/evolution_net_letters.py, scripts/lib/evolution_net_reader.py, scripts/lib/evolution_net_settings.py]
+    механизм: [scripts/evolution-net.py, scripts/lib/evolution_net_additions.py, scripts/lib/evolution_net_anchor.py, scripts/lib/evolution_net_cards.py, scripts/lib/evolution_net_door.py, scripts/lib/evolution_net_hook.py, scripts/lib/evolution_net_judge.py, scripts/lib/evolution_net_keys.py, scripts/lib/evolution_net_letters.py, scripts/lib/evolution_net_reader.py, scripts/lib/evolution_net_settings.py]
     доказательство: python3 scripts/test_evolution_net.py
     подмена: из-копии
     мутация:
@@ -20689,6 +20765,29 @@
     - 'N3 дописка любой части — в журнал той же карточки'
     - 'MU5 моя рассылка письма не гасит'
     - 'MU7 письмо десятидневной давности моим прежним того же дня не снято'
+  # Крючок письма: файл копии по EVOLUTION_LETTER_HOOK. Письмо важнее крючка, тело чужое.
+  scripts/test_evolution_net_hook.py:
+    механизм: [scripts/lib/evolution_net_hook.py, scripts/lib/evolution_net_letters.py, scripts/lib/evolution_net_door.py]
+    доказательство: python3 scripts/test_evolution_net_hook.py
+    подмена: из-копии
+    мутация:
+    - 's@^    env = {name: os.environ\[name\] for name in HOOK_ENV if name in os.environ}$@    env = dict(os.environ)@'
+    - 's@^            os.killpg(proc.pid, signal.SIGKILL)$@            proc.kill()@'
+    - 's@^        save()$@        pass@'
+    - 's@^    for place in (file, \*file.parents):$@    for place in (file,):@'
+    - 's@^            why = f"не позван: {why}"$@            run_hook(cfg.letter_hook, args)@'
+    - 's@^ORDER_LINE = re.compile(r"^Заказ@ORDER_LINE = re.compile(r"Заказ@'
+    - 's@^        if cfg.letter_hook:$@        if False:@'
+    - 's@^    hook_sent(cfg, sha)$@    pass@'
+    мутация_случай:
+    - 'окружение тика уходит крючку — «К4 в окружении только PATH, HOME и язык»'
+    - 'снят один крючок, потомок живёт — «Б2 зависший крючок: … снят вместе с потомком»'
+    - 'позванное не вычеркнуто в состоянии — «К7 повторный тик крючок не зовёт»'
+    - 'каталог, где файл подменит любой, не судится — П3'
+    - 'негодный файл позван — «Б4 писать может любой: не позван»'
+    - 'номер внутри строки сочтён сдачей — О3'
+    - 'доставка крючок не зовёт — К2'
+    - 'отправка крючок не зовёт — О1'
   # Опрос сети раз в минуту: fetch только при сдвиге sha, замок без ожидания и на первом тике.
   scripts/test_evolution_net_poll.py:
     механизм: [scripts/lib/evolution_net_reader.py, scripts/lib/evolution_net_settings.py]
@@ -24992,11 +25091,16 @@
     - 's@^    return step\["код"\]$@    return 0@'
     - 's@^TYPICAL_JUDGE_CODES = (0, 1, 2)$@TYPICAL_JUDGE_CODES = (0, 1)@'
     - 's@^    if step.get("код") not in TYPICAL_JUDGE_CODES:$@    if step.get("код") is None:@'
-    - 's@^    sys.stdout.write(log.read_text@    0 and sys.stdout.write(log.read_text@'
+    - 's@^    sys.stdout.write(said)$@    pass@'
     - 's@^    if outcome == "предел":$@    if outcome == "предел" and not verdict_of:@'
     - 's@req = Request("пробы", None, head@req = Request("ворота", None, head@'
     - 's@^TYPICAL_BODY = \["python3", "scripts/typical-sandbox.py"\]$@TYPICAL_BODY = ["python3", "scripts/check-typical-copy.py"]@'
     - 's@"потолок_с": args\["потолок_с"\]}@"потолок_с": TYPICAL_CEILING_SEC}@'
+    - 's@^    head = build_commit(args.*$@    head = git_out(args["новое"], "rev-parse", "HEAD")@'
+    - 's@^    git_out(build, "add", "-A", env=env)$@    pass@'
+    - 's@return clean_git_env(GIT_OBJECT_DIRECTORY=str(repo / "objects"), @return clean_git_env(@'
+    - 's@^    if not judged or judged.group(1) != expected:$@    if not judged:@'
+    - 's@^    if not judged or judged.group(1) != expected:$@    if judged and judged.group(1) != expected:@'
     мутация_случай:
     - '(т4) текста страницы копии нет ни в одной ссылке прогона'
     - '(т3) старое — коммит из каталога: harness/VERSION прошлого выпуска'
@@ -25010,6 +25114,11 @@
     - '(т2) задание вида «пробы», ступень — тело коробки, потолок 60'
     - '(т2) задание вида «пробы», ступень — тело коробки, потолок 60'
     - '(т2) задание вида «пробы», ступень — тело коробки, потолок 60'
+    - '(т11) судится новое: правка, новый файл, снятый файл, VERSION после индекса; игнорируемое не едет'
+    - '(т11) судится новое: правка, новый файл, снятый файл, VERSION после индекса; игнорируемое не едет'
+    - '(т11) индекс, ссылки и объекты сборки не тронуты'
+    - '(т12) другое дерево — 10, причина «итог runner неполный»'
+    - '(т12) дерево не названо — 10, причина «итог runner неполный»'
   # Тело коробки вида «типовая»: ссылки прогона → деревья → судья, код судьи — код тела.
   scripts/test_remote_run_typical.py#sandbox:
     механизм: scripts/typical-sandbox.py
@@ -25021,12 +25130,14 @@
     - 's@        if name.startswith("сборка/"):$@        if name.startswith("сборка/") and "/remotes/" not in name:@'
     - 's@^    if "копии" in versions:$@    if False:@'
     - 's@^    return subprocess.run(argv).returncode$@    return subprocess.run(argv).returncode and 0@'
+    - 's@^    return git("write-tree", cwd=build).stdout.strip()$@    return git("rev-parse", "HEAD~1^{tree}", cwd=build).stdout.strip()@'
     мутация_случай:
     - '(к1) код судьи — код тела коробки'
     - '(к3) новое — клон сборки: HEAD, метка и публичная ветка под родными именами'
     - '(к3) новое — клон сборки: HEAD, метка и публичная ветка под родными именами'
     - '(к4) копии — выжимка страниц'
     - '(к1) код судьи — код тела коробки'
+    - '(т11) тело называет судимое дерево'
   # Тревога устаревшего входа runner: заводит при чужом sha_якоря, снимает при свежем, исход «готов» не меняет.
   scripts/test_runner_entry_alarm.py:
     механизм: scripts/remote-run.py
@@ -25201,6 +25312,21 @@
     мутация_случай:
     - 'В1) паспорт несёт TG_GROUP_SPEAKERS, значение пустое'
     - 'В1) у строки ключа подпись (что вписывать)'
+  # tasks-from-channel.py: письмо и слово отправителя из CHANNEL_SENDERS_NEED_OUTCOME висят до исхода.
+  scripts/test_tasks_from_channel_senders.py:
+    механизм: scripts/tasks-from-channel.py
+    доказательство: python3 scripts/test_tasks_from_channel_senders.py
+    подмена: TASKS_FROM_CHANNEL_PY
+    мутация:
+    - 's@^        signed = .*$@        signed = True@'
+    - 's@^        signed = .*$@        signed = очередь.письмо_сети(text)@'
+    - 's@^        if when <= с_какого or очередь.есть_исход(mid, разобрано):$@        if when <= с_какого:@'
+    - 's@ + letters_without_outcome(все, с_какого, разобрано, senders)$@@'
+    мутация_случай:
+    - 'имя отправителя в конце чужой строки сочтено подписью — И3, И4'
+    - 'собеседник группы не отправитель — И4'
+    - 'записанный исход не снимает письмо — И7, И8'
+    - 'гейт названных отправителей не требует — И3'
   # tasks-from-channel.py: файл с первой строкой «от: <имя> <id>» — слово собеседника, карточки не требует.
   scripts/test_tasks_from_channel_speaker.py:
     механизм: scripts/tasks-from-channel.py

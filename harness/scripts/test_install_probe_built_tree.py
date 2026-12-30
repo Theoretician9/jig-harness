@@ -24,7 +24,9 @@
   4) пакет-источник не тронут: `git status` клона пуст — сборка не пишет в
      источник. Манифест сырого пакета лежит под git, и его подмену видно там же;
   5) смонтирован не источник, и после выхода пробы этого каталога нет — сборка
-     убрана за собой (диск машины ~81 %).
+     убрана за собой (диск машины ~81 %);
+  6) публичная сборка не прошла — отказ назван строкой в проба-установки.log:
+     без файла сверка журналов реестра («устройство») красна сама по себе.
 
 Дверь мутаций: INSTALL_PROBE_SCRIPT — проба установки вместо своей.
 Прогон: python3 scripts/test_install_probe_built_tree.py   Код: 0 — все случаи прошли.
@@ -108,6 +110,8 @@ def run_probe(root: Path, pkg: Path) -> subprocess.CompletedProcess:
         "HARNESS_CONF": str(root / "harness.conf"),
         "LOG_DIR": str(root / "журналы"),
         "STARTER_DIR": str(pkg),
+        # Старше STARTER_DIR: ворота ставят здесь свой вид пакета, и проба судила бы его, а не стенд.
+        "HARNESS_STARTER": str(pkg),
         "INSTALL_PROBE_IMAGE": "стенд-пробы:0",
         "STAND_DOCKER_LOG": str(root / "docker.log"),
         "STAND_VERDICT": str(root / "вердикт.txt"),
@@ -147,13 +151,28 @@ def main() -> int:
               f"пакет-источник не тронут{': ' + trace.replace(chr(10), '; ') if trace else ''}")
         check(bool(mounted) and Path(mounted).resolve() != pkg.resolve() and not Path(mounted).exists(),
               "смонтирован не источник, и сборка убрана после выхода пробы")
+
+        # Пакет без исходников сборки: build-public.py отказывает, до docker run не доходит.
+        bare = root / "пакет-без-сборки"
+        bare.mkdir()
+        (bare / "USTANOVIT.sh").write_text("", encoding="utf-8")
+        journal = root / "журналы" / "проба-установки.log"
+        journal.unlink(missing_ok=True)
+        verdict_file.unlink(missing_ok=True)
+        refused = run_probe(root, bare)
+        text = journal.read_text(encoding="utf-8") if journal.exists() else ""
+        check(refused.returncode == 1 and "публичная сборка не прошла" in refused.stdout
+              and not verdict_file.exists() and text.count("\n") == 1
+              and "ПРОБА УСТАНОВКИ НЕ ПРОВЕДЕНА: публичная сборка не прошла" in text,
+              f"сборка не прошла — одна строка об отказе в проба-установки.log "
+              f"(код {refused.returncode}, журнал: {text.strip()[:200] or 'нет'})")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
     if fails:
-        print(f"ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: КРАСНАЯ ({fails} из 5)")
+        print(f"ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: КРАСНАЯ ({fails} из 6)")
         return 1
-    print("ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: зелёная (5 из 5)")
+    print("ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: зелёная (6 из 6)")
     return 0
 
 

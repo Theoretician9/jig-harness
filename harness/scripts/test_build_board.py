@@ -530,6 +530,25 @@ check(len(secrets_runs) == 1,
       f"скан секретов всего репо — 1 запуск на {len(security_ids)} карточек одной сборки",
       f"скан секретов запущен {len(secrets_runs)} раз на {len(security_ids)} карточек одной сборки")
 
+# Правило безопасности упало на файле задачи — строка «не проверено» с его именем,
+# а не упавшая сборка: одна карточка уносила бы всю доску.
+def broken_rule(_ctx):
+    raise ValueError("файл не разобран")
+
+
+security = getattr(judge, "_sibling")("check_security", "check-security.py")
+real_rules = security.RULES
+security.RULES = (("docker-root", "containers", broken_rule),)
+try:
+    with getattr(board_module, "run_caches")():
+        debts = getattr(judge, "security_debts")(cards[security_ids[0]], ROOT)
+    check(any("правило docker-root не проверено" in debt for debt in debts),
+          "упавшее правило безопасности — «не проверено» с именем правила", f"долги шага: {debts}")
+except Exception as exc:  # noqa: BLE001
+    path_bad(f"упавшее правило безопасности уронило сборку — {type(exc).__name__}: {exc}")
+finally:
+    security.RULES = real_rules
+
 # ── ответы git — между сборками ──────────────────────────────────────────
 # Тревога 01.12: сборка 672 задач шла 375–419 с, из них git ~300–340 с (blame
 # 262, `log -p` и `diff SHA^` на каждый файл каждой задачи) — а крон */5. Между

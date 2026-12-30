@@ -709,6 +709,47 @@ def check_red_classes(work: Path) -> None:
            "П26 --классы после зелёного — пустой план", listed)
 
 
+def check_release_priority(judge, work: Path) -> None:
+    """Прогон стенда, начатый выпуском, процессора не уступает; рукой, помощником или с чужим pid —
+    уступает: иначе фоновые прогоны отбирают процессор у поезда. Настоящий
+    heavy-slot.sh, подставной renice; метка выпуска — своя, через дверь HARNESS_RELEASE_MARK."""
+    mark, holder = work / "метка-приоритета", subprocess.Popen(["sleep", "300"])
+    door = {"HARNESS_RELEASE_MARK": str(mark), "HARNESS_RELEASE_PID": ""}
+    saved = {name: os.environ.get(name) for name in door}
+
+    def yields(label: str, pid: str) -> tuple:
+        os.environ["HARNESS_RELEASE_PID"] = pid
+        stand = judge.Stand(work / f"стенд-приоритета-{label}", SAMPLE_CONF)
+        asked = stand.base / "понижения"
+        tool(stand.base / "bin" / "renice", f'#!/bin/sh\necho "$*" >> "{asked}"\n')
+        done = subprocess.run(["/bin/bash", str(HERE / "heavy-slot.sh"), "--", "echo", "дошла"], text=True,
+                              env={**stand.env, "HARNESS_CHECKS_SLICE_CGROUP_FILE": "/dev/null"},
+                              capture_output=True, timeout=60)
+        return "дошла" in done.stdout, asked.exists(), stand
+
+    try:
+        os.environ.update(door)
+        subprocess.run(["bash", "-c", '. "$1"; release_mark_take "$2"', "_", str(HERE / "lib" / "release_mark.sh"),
+                        str(holder.pid)], check=True)
+        ran, lowered, stand = yields("выпуск", str(holder.pid))
+        report(ran and not lowered, "П30 прогон стенда, начатый выпуском, не понижен", (ran, lowered))
+        report(not [name for name in stand.env if name.startswith("HARNESS_RELEASE")]
+               and not (stand.base / "журналы" / "heavy-slots" / "release.mark").exists(),
+               "П30 метка и pid выпуска стенду не отданы", sorted(stand.env))
+        for label, pid in (("рукой", ""), ("чужой-pid", "1")):
+            got = yields(label, pid)[:2]
+            report(got == (True, True), f"П30 при живом выпуске стенд «{label}» понижен", got)
+        holder.kill()
+        holder.wait()
+        got = yields("выпуск-умер", str(holder.pid))[:2]
+        report(got == (True, True), "П30 выпуск умер, pid в окружении остался — понижен", got)
+    finally:
+        holder.kill()
+        holder.wait()
+        for name, value in saved.items():
+            os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="proba-typical-timing-"))
     try:
@@ -719,7 +760,7 @@ def main() -> int:
                       lambda: check_unread(judge), lambda: check_heavy_selection(judge, work),
                       lambda: check_tail_skip(judge, work), lambda: check_cache(work),
                       lambda: check_rerun_reds(work), lambda: check_red_classes(work),
-                      lambda: check_toy_name(work)):
+                      lambda: check_toy_name(work), lambda: check_release_priority(judge, work)):
             try:
                 check()
             except Exception as trouble:  # проба называет сломанное, а не падает на первом

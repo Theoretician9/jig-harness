@@ -178,12 +178,26 @@ def test_map_in_parts(yaml_fast) -> None:
         yaml_fast.yaml = yaml
 
 
+def test_compose_tags(yaml_fast) -> None:
+    text = ("a: !reset [1]\nb: !override [1, x]\nc: !override true\nd: !override 'true'\n"
+            "e: !override {k: !reset null, n: 5}\n")
+    check("метки compose: !reset снимает, !override оставляет с типом",
+          {"a": None, "b": [1, "x"], "c": True, "d": "true", "e": {"k": None, "n": 5}}, yaml_fast.load_compose(text))
+    for loader in (yaml.SafeLoader, yaml_fast.LOADER):
+        try:
+            yaml.load(text, Loader=loader)
+            check(f"{loader.__name__} меток compose не знает — реестры харнеса их не примут", "отказ", "разобрал")
+        except yaml.YAMLError:
+            check(f"{loader.__name__} меток compose не знает — реестры харнеса их не примут", "отказ", "отказ")
+
+
 def main() -> int:
     test_hot_readers()
     test_renew_reads_map_once()
     if (LIB / "yaml_fast.py").is_file():
         import yaml_fast
         test_edges(yaml_fast)
+        test_compose_tags(yaml_fast)
         test_loader_choice(yaml_fast)
         test_equal(yaml_fast)
         test_map_in_parts(yaml_fast)

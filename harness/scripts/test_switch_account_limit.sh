@@ -759,7 +759,7 @@ mkdir -p "$L/panel"
 P1_RESET=$(( $(date +%s) + 7800 ))
 printf '{"sessions": {"proba": {"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 96, "resets_at": %s}}}}}\n' \
     "$(date +%s)" "$P1_RESET" > "$L/panel/лимиты-подписки.json"
-echo "$P1_RESET" > "$L/лимит-подписки.упреждение"
+echo "$P1_RESET proba" > "$L/лимит-подписки.упреждение"
 export LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT=95 HARNESS_PANEL_STATE="$L/panel"
 lw_run "$L" >/dev/null
 unset LIMIT_PREPARE_PCT LIMIT_SWITCH_AHEAD_PCT HARNESS_PANEL_STATE

@@ -10,8 +10,10 @@
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import re
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
@@ -67,8 +70,12 @@ def term_cases(cases: Cases) -> None:
     ], login.вердикт)
     judged(cases, [
         ((None,), 0, "БОЛЬНОЙ СЛУЧАЙ: входа /login нет, в обороте ключ профиля — не тревога"),
-        ((hours(-1, -1),), 1, "истёкший /login красный и при ключе профиля"),
-    ], lambda pair: login.вердикт(pair, now, профиль={"имя": "alpha", "орг": "орг"}))
+        ((hours(-1, -1),), 0, "БОЛЬНОЙ СЛУЧАЙ: /login истёк, работа на ключе профиля — не тревога"),
+        ((hours(8, 1),), 0, "/login истекает через час, работа на ключе профиля — не тревога"),
+    ], lambda pair: login.вердикт(pair, now, профиль=ALPHA))
+    line = login.вердикт(hours(-1, -1), now, профиль=ALPHA)[1]
+    cases.check("истёкший /login при ключе профиля назван предупреждением, профиль — по имени", (True,) * 3,
+                ("ПРЕДУПРЕЖДЕНИЕ" in line, "ВХОД ИСТЁК" in line, "ключе профиля alpha" in line))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "вход.json"
         path.write_text(json.dumps({"claudeAiOauth": {
@@ -76,6 +83,34 @@ def term_cases(cases: Cases) -> None:
             "expiresAt": 1789117626756, "refreshTokenExpiresAt": 1789121442756}}), encoding="utf-8")
         line = login.вердикт(login.сроки(str(path)))[1]
     cases.check("БОЛЬНОЙ СЛУЧАЙ: значения токенов в выводе нет", False, "СЕКРЕТ" in line)
+
+
+def carrier_cases(cases: Cases) -> None:
+    """main целиком на подставных носителях: истёкший /login красен, пока на нём кто-то работает."""
+    past = (datetime.datetime.now() - datetime.timedelta(hours=1),) * 2
+    refused = (1, "Your organization has disabled Claude subscription access")
+    profile = ("ключ профиля запуска alpha", "ключ-профиля")
+    for carrier, shift, answer, want, name in (
+            (profile, "ключ-профиля", (0, "жив"), 0, "БОЛЬНОЙ СЛУЧАЙ: запуск и смена на ключе профиля — код 0"),
+            (profile, None, (0, "жив"), 0, "смены в панели нет, запуск на ключе профиля — код 0"),
+            (profile, "", (0, "жив"), 1, "запуск на профиле, а идущая смена вошла по /login — красный"),
+            (profile, "ключ-профиля", refused, 1, "ключ профиля отвергнут — красный держит [доступ]"),
+            ((login.ОТКУДА_ПОДПИСКА, "ключ-входа"), "", (0, "жив"), 1, "профиля нет — красный")):
+        subject = load_subject()
+        fakes = {
+            "чужие_файлы": lambda: [], "ключ_в_обороте": lambda: carrier, "сроки": lambda: past,
+            "профиль_носителя": lambda key: ALPHA if key == "ключ-профиля" else None,
+            "орг_ключа": lambda key, owner: (FIRST, ""), "ожидаемые_орг": lambda: OWN,
+            "записать_историю": lambda pair: None, "записать_эталон": lambda org: False,
+            "проба_свежа": lambda: None, "позвать_модель": lambda: answer, "запомнить_пробу": lambda code: None,
+            "процесс_смены": lambda: None if shift is None else "1", "ключ_процесса": lambda pid: shift,
+            "вход_после_старта": lambda pid: False, "оболочки_панелей": lambda: [], "отметиться": lambda: None}
+        for attribute, fake in fakes.items():
+            getattr(subject, attribute)  # переименованное в сторожа не должно уйти в живой вызов молча
+            setattr(subject, attribute, fake)
+        with mock.patch.object(sys, "argv", [str(SUBJECT)]), contextlib.redirect_stdout(io.StringIO()):
+            code = subject.main()
+        cases.check(f"/login истёк: {name}", want, code)
 
 
 def account_cases(cases: Cases) -> None:
@@ -311,7 +346,7 @@ def limit_cases(cases: Cases) -> None:
 
 def main() -> int:
     cases = Cases()
-    for section in (term_cases, account_cases, pane_cases, shift_cases, environment_cases, access_cases,
+    for section in (term_cases, carrier_cases, account_cases, pane_cases, shift_cases, environment_cases, access_cases,
                     freshness_cases, pulse_cases, expected_cases, installer_cases, home_cases, address_cases):
         section(cases)
     # Код 79 судит своя проба; здесь она зовётся, чтобы сторож не правился мимо неё.

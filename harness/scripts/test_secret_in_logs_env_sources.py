@@ -147,6 +147,10 @@ def main() -> int:
         (с["вне"] / "app.env").write_text(f"SESSION_SECRET={значение(формы)}\n", encoding="utf-8")
         (с["логи"] / "run.log").write_text("чисто\n", encoding="utf-8")
         проба("compose с метками !reset/!override — разобран, чисто", 0, *прогон(гейт, с))
+        compose.write_text(compose.read_text(encoding="utf-8").replace("env_file:", "env_file: !override", 1),
+                           encoding="utf-8")
+        (с["логи"] / "run.log").write_text((с["вне"] / "app.env").read_text(encoding="utf-8"), encoding="utf-8")
+        проба("env_file под !override — его секрет в журнале найден", 1, *прогон(гейт, с))
         compose.write_text("services: [\n", encoding="utf-8")
         код, вывод = прогон(гейт, с)
         проба("битый compose — отказ называет файл и «docker compose config»", 1,

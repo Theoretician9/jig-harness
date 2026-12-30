@@ -20,6 +20,26 @@ def load(source):
     return yaml.load(source, Loader=LOADER)
 
 
+class ComposeLoader(LOADER):
+    """Метки docker compose: !reset снимает значение, !override оставляет его как есть."""
+
+
+def _untagged(loader, _suffix, node):
+    # Тип скаляра узнаётся заново: иначе `!override true` стал бы строкой «true».
+    plain = isinstance(node, yaml.ScalarNode) and not node.style
+    tag = loader.resolve(type(node), node.value, (plain, not plain))
+    return loader.construct_object(type(node)(tag, node.value, node.start_mark, node.end_mark), deep=True)
+
+
+ComposeLoader.add_multi_constructor("!", _untagged)
+ComposeLoader.add_constructor("!reset", lambda _loader, _node: None)
+
+
+def load_compose(source):
+    """Данные файла docker compose; битый файл — yaml.YAMLError."""
+    return yaml.load(source, Loader=ComposeLoader)
+
+
 # Карточка карты: строка «      - id:» и всё, что глубже неё, пусто или комментарий.
 CARD = re.compile(r"^      - id:.*\n(?:(?!      - id:)(?: {7}.*|[ \t]*(?:#.*)?)\n)*", re.M)
 MAP_PROCESSES = 6

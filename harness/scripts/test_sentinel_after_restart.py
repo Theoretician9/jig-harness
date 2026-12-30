@@ -451,6 +451,31 @@ def section_no_marker(tmp: Path) -> None:
     check("метки нет — reboot-last.json не записан", False, red.last.exists())
 
 
+def section_same_item(tmp: Path) -> None:
+    print("── ОДИН ПУНКТ СУДЯТ И ПЕРЕЧЕНЬ ПОДЪЁМА, И ДОКЛАД: в вести он один раз ──")
+
+    def red_login(name: str) -> Stand:
+        st = Stand(tmp / name)
+        put(st.project / "scripts" / "check-login-expiry.py", "print('вход истёк')\nraise SystemExit(1)\n")
+        st.list.write_text(yaml.safe_dump({"проверки": [
+            {"имя": "срок входа", "вид": "команда", "argv": ["python3", "scripts/check-login-expiry.py"]}]},
+            allow_unicode=True), encoding="utf-8")
+        return st
+
+    st = red_login("same-item")
+    st.sentinel()
+    caption = text_of((boot_reports(st.sent()) or [[]])[0])
+    check("БОЛЬНОЙ СЛУЧАЙ: пункт назван и посчитан один раз", "Сервер загрузился: пунктов 4, красных 1: срок входа",
+          caption)
+
+    st = red_login("same-item-planned")
+    st.put_marker()
+    st.sentinel()
+    text = text_of((st.sent() or [[]])[0])
+    check("плановая перезагрузка: строка о пункте одна", ["срок входа: не поднялось"],
+          [line for line in text.splitlines() if line.startswith("срок входа:")])
+
+
 def section_flapping_unit(tmp: Path) -> None:
     print("── ЮНИТ ПОДНИМАЮТ СНОВА И СНОВА: первый раз — под капот, порог за сутки — в чат и карточкой ──")
     st = Stand(tmp / "flapping")
@@ -592,7 +617,7 @@ def main() -> int:
     check(f"носитель проверки на месте: {BOOT_CHECK.name}", True, BOOT_CHECK.is_file())
     with tempfile.TemporaryDirectory(prefix="sentinel-restart-probe-") as tmp:
         for section in (section_green, section_red, section_planned, section_stuck_marker, section_no_marker,
-                        section_long_report, section_switch, section_flapping_unit):
+                        section_long_report, section_same_item, section_switch, section_flapping_unit):
             try:
                 section(Path(tmp))
             except Exception as error:  # упавший раздел — неудача, а не тишина

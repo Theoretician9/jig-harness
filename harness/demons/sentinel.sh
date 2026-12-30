@@ -674,7 +674,9 @@ if [ "$BOOT_MARKED" = 1 ]; then
     # повторяло бы перечень подъёма, оно остаётся в журнале выше.
     old_red=0
     { [ "$RC" -ne 0 ] || [[ "$REPORT" == *КРАСНЫЙ* ]]; } && old_red=1
-    доложить_перезагрузку "$old_red" "$(printf '%s\n' "$REPORT" | grep -E 'КРАСНЫЙ|^метки протухли' || true)"
+    # Пункт, красный и в перечне подъёма, весть уже назвала — второй раз не повторяем.
+    доложить_перезагрузку "$old_red" "$(printf '%s\n' "$REPORT" | grep -E 'КРАСНЫЙ|^метки протухли' \
+        | grep -vFf <(printf '%s\n' "$BOOT_OUT" | grep -oE '^[^:]+: КРАСНЫЙ') || true)"
     touch "$HEARTBEAT_DIR/sentinel"
     exit "$RC"
 fi
@@ -695,8 +697,10 @@ REPORT_FILE="$LOG_DIR/sentinel-boot-$(date +%F).txt"
 printf '%s\n' "$REPORT" > "$REPORT_FILE"
 CEILING=$(cd "$PROJECT_DIR" && python3 scripts/check-channel-messages.py --потолок 2>/dev/null)
 [[ "$CEILING" =~ ^[0-9]+$ ]] || CEILING=1200
-ITEMS=$(printf '%s\n' "$REPORT" | grep -cE ': (ок|КРАСНЫЙ)')
-mapfile -t RED_NAMES < <(printf '%s\n' "$REPORT" | grep 'КРАСНЫЙ' | sed -E 's/: КРАСНЫЙ.*//; s/^.*\): //')
+# Один пункт судят и перечень подъёма, и сам доклад: считаем и называем его один раз.
+item_names() { printf '%s\n' "$REPORT" | grep -E ": ($1)" | sed -E "s/: ($1).*//; s/^.*\): //" | awk '!seen[$0]++'; }
+ITEMS=$(item_names 'ок|КРАСНЫЙ' | wc -l)
+mapfile -t RED_NAMES < <(item_names КРАСНЫЙ)
 CAPTION="Сервер загрузился: пунктов $ITEMS, красных ${#RED_NAMES[@]}"
 if [ "${#RED_NAMES[@]}" -gt 0 ]; then
     shown=0; list=""

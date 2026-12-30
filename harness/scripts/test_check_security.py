@@ -254,6 +254,18 @@ BRANCH_CASES = (
          "  b:\n    image: nginx:1.25\n    ports:\n      - target: 80\n        published: 8081\n"
          "        host_ip: 127.0.0.1\n")},
      "port-published", 1),
+    ("W10 метки compose: порт под !override судится, снятый !reset — нет",
+     {"docker-compose.yml": (
+         "services:\n"
+         "  a:\n    image: nginx:1.25\n    ports: !override [\"8080:80\"]\n"
+         "  b:\n    image: nginx:1.25\n    ports: !reset [\"8081:80\"]\n")},
+     "port-published", 1),
+    ("W11 метки compose: privileged под !override судится, снятый !reset — нет",
+     {"docker-compose.yml": (
+         "services:\n"
+         "  a:\n    image: nginx:1.25\n    privileged: !override true\n"
+         "  b:\n    image: nginx:1.25\n    privileged: !reset true\n")},
+     "docker-root", 1),
 )
 
 
@@ -287,7 +299,21 @@ def case_npm_offline_is_unread():
     commit(root, {"package-lock.json": "{}\n"})
     code, out = cli(["--task", TASK], root, {"SECURITY_NPM": offline_npm()})
     assert code == 3, (code, out)
-    assert "не прочитано" in out, out
+    assert "npm audit не прочитано" in out, out
+
+
+def case_broken_rule_is_red(mode):
+    """Правило упало на файле — красный с именем правила, а не трассировка и не жёлтый."""
+    root = make_repo()
+    files = {"docker-compose.yml": "services: [\n"}
+    if mode == "--staged":
+        stage(root, files)
+        code, out = cli(["--staged"], root)
+    else:
+        commit(root, files)
+        code, out = cli(["--task", TASK], root)
+    assert code == 3, (code, out)
+    assert "правило docker-root не проверено" in out and "Traceback" not in out, out
 
 
 def case_touched(lines, expect):
@@ -691,6 +717,8 @@ def main():
     run_case("M2 маркер без причины — marker-no-reason", case_marker_without_reason)
     run_case("N1 npm audit: фикстура high через SECURITY_NPM", case_npm_high_via_cli)
     run_case("N2 npm audit: «нет сети» — код 3, не зелёный", case_npm_offline_is_unread)
+    for mode in ("--staged", "--task"):
+        run_case(f"N3 {mode}: правило упало — код 3 и имя правила", case_broken_rule_is_red, mode)
     touched = [
         ("T1 .css — классов нет", {"style.css": ["a{color:red}"]}, []),
         ("T2 Dockerfile — containers", {"Dockerfile": ["FROM x:1"]}, ["containers"]),

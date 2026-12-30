@@ -176,6 +176,11 @@ def tool_cases(cases: Cases, tmp: Path) -> None:
     cases.check("9 compose нет — rc 0, заготовки нет, причина словами",
                 (0, "", True), (rc, block_of(out), "compose" in out + err))
 
+    tagged = make_product(tmp, "metki", "services:\n  api:\n    build: .\n    ports: !override [\"8020:80\"]\n"
+                                        "    labels: !reset {}\n")
+    rc, out, err = run_tool(str(tagged))
+    cases.check("метки compose !reset и !override — заготовка есть, порт из !override",
+                (0, True), (rc, "127.0.0.1:8020/" in out))
     broken = make_product(tmp, "slomano", "services: [\n")
     rc, out, err = run_tool(str(broken))
     cases.check("10 compose не разбирается — rc 1, заготовки нет", (1, ""), (rc, block_of(out)))
@@ -324,6 +329,8 @@ def installer_cases(cases: Cases, tmp: Path) -> None:
     pkg = tmp / "paket"
     (pkg / "harness" / "scripts").mkdir(parents=True)
     shutil.copy(TOOL, pkg / "harness" / "scripts" / "stack-template.py")
+    (pkg / "harness" / "scripts" / "lib").mkdir()
+    shutil.copy(HERE / "lib" / "yaml_fast.py", pkg / "harness" / "scripts" / "lib" / "yaml_fast.py")
     product = make_product(tmp, "inst-produkt", "services:\n  app:\n    build: .\n")
 
     def run_call(product_path: str) -> str:

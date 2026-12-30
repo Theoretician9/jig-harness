@@ -66,11 +66,16 @@ def delivered_letters(cfg: Settings) -> set:
 
 
 def deliver_mail(cfg: Settings, state: dict) -> int:
-    """Новые письма — во входящие; пути файлов ждут толчка в `letter_wake`."""
+    """Новые письма — во входящие; пути файлов ждут толчка в `letter_wake`, вызовы крючка — конца
+    прохода в `letter_hook`: зависший крючок не держит ни соседних писем, ни толчка."""
     seen = delivered_letters(cfg)
     letters = [r for r in state.pop("letters", []) if (r["sha"], r["path"]) not in seen]
     for record in letters:
-        state.setdefault("letter_wake", []).append({"from": record["from"], "file": deliver_letter(cfg, record)})
+        file = deliver_letter(cfg, record)
+        state.setdefault("letter_wake", []).append({"from": record["from"], "file": file})
+        if cfg.letter_hook:
+            state.setdefault("letter_hook", []).append(
+                ["--letter", file, "--from", record["from"], "--ref", f"{record['path']}@{record['sha']}"])
     return len(letters)
 
 

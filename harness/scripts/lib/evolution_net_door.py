@@ -337,4 +337,5 @@ def push_commit(cfg: Settings, sha: str) -> str:
     if cfg.role == "copy" and not network_knows(cfg):
         print(UNKNOWN_COPY.format(name=cfg.project_name))
     print(f"evolution-net --отправить: main = {sha}")
+    hook_sent(cfg, sha)
     return sha

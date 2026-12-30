@@ -34,7 +34,7 @@ def _files(yard: pathlib.Path) -> dict[str, str]:
         "live/required.yaml": required, "required/compose.yaml": required, "live/site.env": "PROJECT=shop\n",
         "live/unnamed.yaml": "services: {}\n", "live/names.env": "COMPOSE_PROJECT_NAME=shop\n",
         "dotenv/compose.yaml": "services: {}\n", "dotenv/.env": "COMPOSE_PROJECT_NAME=shop\n",
-        "own/compose.yaml": "name: mine\nservices: {x: {volumes: ['./x:/x', 'cache:/c'], env_file: .env}}\nvolumes: {cache: {}}\n",
+        "own/compose.yaml": "name: mine\nservices: {x: {volumes: !override ['./x:/x', 'cache:/c'], ports: !reset [], env_file: .env}}\nvolumes: {cache: {}}\n",
         "live/root-live.env": f"ROOT={yard}/srv\n", "live/root-empty.env": "ROOT=\n", "live/root-stand.env": f"ROOT='{yard}/stand'  # свой\n",
         "live/volumes.yaml": "x-a: &a\n  volumes:\n    - {type: bind, source: '${ROOT}/shop-data/postgres', target: /x}\n"
                              "services:\n  postgres:\n    <<: *a\n",

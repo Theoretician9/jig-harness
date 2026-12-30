@@ -252,6 +252,7 @@ def finish_copy_pass(cfg: Settings, state: dict, counts: tuple) -> tuple[int, bo
     state.pop("first", None)
     save_state(cfg, state)
     lay_tree_or_alarm(cfg, state["accepted"])
+    call_hooks(cfg, state.get("letter_hook") or [], lambda: save_state(cfg, state))
     print("evolution-net --читать: судимо {}, принято {}, отвергнуто {}, писем {}".format(*counts, delivered))
     return OK, False
 

@@ -192,11 +192,11 @@ def _compose_files(options: dict[str, list[str]], env: dict[str, str], scene: _S
     specs = []
     for path in paths:
         try:
-            import yaml
+            import yaml_fast
             if os.path.getsize(path) > _COMPOSE_MAX_BYTES:
                 raise ValueError("файл длиннее предела")
             with open(path, encoding="utf-8") as fh:
-                spec = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+                spec = yaml_fast.load_compose(fh) or {}
             specs.append(spec if isinstance(spec, dict) else {})
         except Exception:           # чужой вид файла не роняет сторожа: что в нём, не видно
             hidden = True

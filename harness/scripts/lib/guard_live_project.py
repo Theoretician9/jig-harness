@@ -18,15 +18,22 @@ _COMPOSE_MAX_BYTES = 128 * 1024
 # `docker ps` без фильтра, отданный целиком: в $(…), в `…` или через xargs.
 _EVERY_CONTAINER = _CONTAINER_LIST + r"(?:\s+(?:-[aq]+|--all|--quiet|--no-trunc))*(?=\s*(?:[)`]|\|\s*xargs\b))"
 _COMPOSE_CONTAINERS = r"\bdocker(?:\s+|-)compose\b[^|;&\n)`]*?\sps\b"
+# Имена в тексте файла compose, который не разобран: метка и якорь перед значением — не имя.
+_NAME_VALUE = r"""name["']?\s*:\s*(?:[!&]\S*\s+)*["']?([\w.-]+)"""
+_CONTAINER_NAMES = re.compile("container_" + _NAME_VALUE)
+_PROJECT_NAMES = re.compile(r"""^\ufeff?\{?\s?["']?""" + _NAME_VALUE, re.MULTILINE)
+_VOLUME_NAMES = re.compile(r"(?<!\w)" + _NAME_VALUE + r"""|([\w.-]+)["']?\s*:\s*\{?\s*["']?external\b""")
 _REMOVE_VERB = re.compile(rf"docker\s+(?:container\s+)?(?!{_REREAD_KILL})(?:rm|kill)\b")
 
 
 class _Live(typing.NamedTuple):
-    """Имена живого проекта: проекты compose, службы, контейнеры и тома, названные в его файлах прямо."""
+    """Имена живого проекта: проекты compose, службы, контейнеры и тома, названные в его файлах прямо.
+    `unread` — файлы compose, которых прочесть нельзя: чей контейнер, по ним не видно."""
     projects: set[str]
     services: set[str]
     containers: set[str]
     volumes: set[str]
+    unread: set[str]
 
 
 def _live_names() -> set[str]:
@@ -40,28 +47,71 @@ def _product_names() -> set[str]:
     return {name for raw in names if (name := _имя_compose(raw))}
 
 
+def _names_in_spec(spec: dict) -> tuple[set[str], ...]:
+    """Проект, службы, контейнеры и тома разобранного файла compose."""
+    services, volumes = spec.get("services") or {}, spec.get("volumes") or {}
+    name = str(spec.get("name") or "")
+    return ({name if "$" in name else _имя_compose(name)}, set(map(str, services)),
+            {str(service.get("container_name") or "") for service in services.values() if service},
+            {str(volume.get("name") or key) for key, volume in volumes.items()
+             if volume and (volume.get("name") or volume.get("external"))})
+
+
+def _names_in_text(text: str) -> tuple[set[str], ...]:
+    """То же из текста файла, который не разобран: лишнее имя запретит лишнее, пропавшее сотрёт данные."""
+    return (set(map(_имя_compose, _PROJECT_NAMES.findall(text))), set(re.findall(r"[\w.-]+", text)),
+            set(_CONTAINER_NAMES.findall(text)), {word for pair in _VOLUME_NAMES.findall(text) for word in pair})
+
+
+def _linked_files(spec: dict) -> list[str]:
+    """Файлы, которые compose подключает из этого: include и extends."""
+    entries = [entry.get("path") if isinstance(entry, dict) else entry for entry in spec.get("include") or []]
+    entries += [service["extends"].get("file") for service in (spec.get("services") or {}).values()
+                if service and isinstance(service.get("extends"), dict)]
+    return [str(path) for entry in entries for path in (entry if isinstance(entry, list) else [entry]) if path]
+
+
+def _read_compose(text: str) -> tuple[tuple[set[str], ...], list[str]]:
+    """(имена, подключённые файлы) файла compose; не разобран или слишком длинный — по его тексту."""
+    try:
+        if len(text) > _COMPOSE_MAX_BYTES:
+            raise ValueError("файл длиннее предела")
+        import yaml_fast
+        spec = yaml_fast.load_compose(text) or {}
+        return _names_in_spec(spec), _linked_files(spec)
+    except Exception:      # чужой вид файла не роняет сторожа
+        return _names_in_text(text), re.findall(r"[\w./-]+\.ya?ml\b", text)
+
+
 def _live_project(names: set[str] | None = None) -> _Live:
-    """Живой проект по harness.conf и файлам compose продукта. Файл не прочитан — имён из него нет."""
-    live = _Live(set(_live_names() if names is None else names), set(), set(), set())
-    for name in _COMPOSE_FILES if live.projects and путь_продукта() else ():
-        path = os.path.join(путь_продукта(), name)
-        try:
-            if not os.path.isfile(path) or os.path.getsize(path) > _COMPOSE_MAX_BYTES:
-                continue
-            import yaml
-            with open(path, encoding="utf-8") as fh:
-                spec = yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
-            services, volumes = spec.get("services") or {}, spec.get("volumes") or {}
-            name = str(spec.get("name") or "")
-            named = ({name if "$" in name else _имя_compose(name)}, set(map(str, services)),
-                     {str(service.get("container_name") or "") for service in services.values() if service},
-                     {str(volume.get("name") or key) for key, volume in volumes.items()
-                      if volume and (volume.get("name") or volume.get("external"))})
-        except Exception:      # чужой вид файла не роняет сторожа: остаются имена из harness.conf
+    """Живой проект по harness.conf и файлам compose продукта, вместе с подключёнными."""
+    live = _Live(set(_live_names() if names is None else names), set(), set(), set(), set())
+    home = путь_продукта()
+    if not live.projects or not home:
+        return live
+    listed = (_dotenv(os.path.join(home, ".env")) or {}).get("COMPOSE_FILE", "").split(":")
+    waiting, seen = [os.path.join(home, name) for name in (*_COMPOSE_FILES, *listed) if name], set()
+    while waiting:
+        path = os.path.normpath(waiting.pop())
+        if path in seen or not os.path.lexists(path):
             continue
-        for known, found in zip(live, named):
-            known |= {word for word in found if word and "$" not in word}
+        seen.add(path)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                found, linked = _read_compose(fh.read())
+        except OSError:
+            live.unread.add(path)
+            continue
+        waiting += [os.path.join(os.path.dirname(path), name) for name in linked]
+        for known, words in zip(live, found):
+            known |= {word for word in words if word and "$" not in word}
     return live
+
+
+def _maybe_live(name: str, live: _Live) -> bool:
+    """Файл compose не прочитан, а по имени проекта, контейнера или тома не видно, что это стенд."""
+    return bool(name and live.unread) and not name.startswith(("-", *door_subjects.PROBE_PREFIXES)) \
+        and not re.search(r"[-_]stand(?![a-zA-Z0-9])", name)
 
 
 def _live_container(name: str, live: _Live) -> bool:
@@ -73,7 +123,7 @@ def _live_container(name: str, live: _Live) -> bool:
         found = re.fullmatch(rf"/?{re.escape(project)}([-_])(.+)\1\d+", name)
         if found and (found[1] not in found[2] or found[2] in live.services):
             return True
-    return False
+    return _maybe_live(name, live)
 
 
 def _live_source(source: str, place: str, live: _Live) -> bool:
@@ -82,7 +132,7 @@ def _live_source(source: str, place: str, live: _Live) -> bool:
         return True
     path = re.sub(r"^\$(?:\(pwd\)|PWD\b|\{PWD\})", lambda _: place, source)
     if not path.startswith(("/", ".")) or not путь_продукта():
-        return False
+        return bool(re.match(r"\w", path)) and _maybe_live(path, live)
     path, product = _реальный_путь(path, place), os.path.realpath(путь_продукта())
     return _строго_внутри(path, product) and _protected_component(os.path.relpath(path, product))
 
@@ -134,7 +184,9 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live)
     entry = shlex.split(_flag_value(argv, "--entrypoint") or "")
     if compose:
         options, words = compose
-        if not words or not _проект_compose_боевой(options, {"env": env, "каталог": place}, live.projects, путь_продукта()):
+        named = (options.get("-p") or options.get("--project-name") or [env.get("COMPOSE_PROJECT_NAME", "")])[-1]
+        if not words or not (_maybe_live(named, live) or _проект_compose_боевой(
+                options, {"env": env, "каталог": place}, live.projects, путь_продукта())):
             return
         action = f"docker compose {words[0]}"
         if words[0] in ("down", "rm", "kill") and not _reread_only(*words[:1], words[1:]):
@@ -280,6 +332,7 @@ def live_project_refusal(cmd: str, место: str | None = "") -> str | None:
     if not damage:
         return None
     action, loss = damage
-    return (f"«{action}» {_LIVE_REFUSALS[loss]}"
+    unread = f"Файл compose продукта не прочитан ({', '.join(sorted(live.unread))}): чьё это, не видно.\n" if live.unread else ""
+    return (f"«{action}» {_LIVE_REFUSALS[loss]}{unread}"
             "Кнопки «Да» на эту команду нет: дверь удаления открывает только пути и тома.\n"
             "Если это правда нужно, команду выполняет сам владелец на сервере.")

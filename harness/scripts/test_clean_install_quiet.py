@@ -756,13 +756,13 @@ def login_changed(s):
     return (True, True), (module.вход_после_старта(1, path), module.вход_после_старта(1, path))
 
 
-@case("вход: /login нет, в обороте ключ профиля — срок входа не тревога; истёкший /login красный")
+@case("вход: /login нет, в обороте ключ профиля — срок входа не тревога, истёк он или его нет")
 def login_profile_key(s):
     import datetime
     module, profile = login_module(s), {"имя": "alpha", "орг": ORG}
     now = datetime.datetime(2026, 12, 22)
     past = (now - datetime.timedelta(hours=1),) * 2
-    return (0, 2, 1), (module.вердикт(None, now, профиль=profile)[0], module.вердикт(None, now)[0],
+    return (0, 2, 0), (module.вердикт(None, now, профиль=profile)[0], module.вердикт(None, now)[0],
                        module.вердикт(past, now, профиль=profile)[0])
 
 

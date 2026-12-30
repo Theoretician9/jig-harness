@@ -30,6 +30,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import yaml_fast  # noqa: E402
+
 # Порядок поиска — как у самого `docker compose`.
 COMPOSE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 MARK = "# ── Заготовка STACK_*"
@@ -159,7 +162,7 @@ def main() -> int:
         print(f"stack-template: в {args.product} нет compose ({', '.join(COMPOSE_NAMES)}) — заготовки нет")
         return 0
     try:
-        data = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+        data = yaml_fast.load_compose(compose.read_text(encoding="utf-8")) or {}
     except (yaml.YAMLError, UnicodeDecodeError) as trouble:
         print(f"stack-template: {compose} не разбирается — заготовки нет: {trouble}", file=sys.stderr)
         return 1
