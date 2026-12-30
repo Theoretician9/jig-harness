@@ -177,6 +177,31 @@ def main() -> int:
         case("заявка в очереди мутаций — не работа", absent("hr.mutations"), ready_out)
         case("очередь мутаций — в «ждут» мутации", "мутаци" in reasons.get("hr.mutations", ""), waits)
         case("простая plan — работа", "hr.plain" in ready, ready_out)
+        # Ответ git о провалах помнится до нового коммита. Подменённое в памяти слово видно только у взятого готовым.
+        memory, root = Path(tmp) / "log" / "parallel-tasks" / "retests.json", Path(tmp) / "proj"
+        kept = memory.read_text(encoding="utf-8") if memory.exists() else ""
+        case("ответ git о провалах запомнен", "по карточке" in kept, kept)
+        memory.parent.mkdir(exist_ok=True)
+        memory.write_text(kept.replace("по карточке", "из памяти"), encoding="utf-8")
+        waits = run(stand)
+        case("те же коммиты и провалы — ответ готовый", "из памяти" in waits, waits)
+        failure = Path(tmp) / "log" / "priyomka" / "hr.retest-path.вывод"
+        os.utime(failure, (FAILED + 1800, FAILED + 1800))
+        ready3 = run(stand, "--готовые").splitlines()[1:]
+        case("УСТАРЕВШИЙ: приёмка провалилась заново — снова работа", "hr.retest-path" in ready3, " ".join(ready3))
+        os.utime(failure, (FAILED, FAILED))
+        git(root, "commit", "-q", "--allow-empty", "-m", "починка\n\nDev-Map: hr.realfail", date=f"@{int(FAILED + 1200)} +0000")
+        ready4 = run(stand, "--готовые").splitlines()[1:]
+        case("УСТАРЕВШИЙ: новый коммит по карточке — больше не работа",
+             "hr.plain" in ready4 and "hr.realfail" not in ready4, " ".join(ready4))
+        memory.write_text("{битая", encoding="utf-8")
+        case("битая память — ответ тот же", run(stand, "--готовые").splitlines()[1:] == ready4)
+        # Git не ответил — это не «коммитов нет»: такой ответ до следующего коммита держал бы готовое в работе.
+        memory.unlink()
+        (root / ".git" / "objects").rename(root / ".git" / "objects-away")
+        run(stand, "--готовые")
+        (root / ".git" / "objects-away").rename(root / ".git" / "objects")
+        case("отказ git не запоминается", run(stand, "--готовые").splitlines()[1:] == ready4)
         # Без publish.sh в /proc «да» уже не держит карточку: процесса нет — выпуск кончился.
         (Path(tmp) / "proc" / "4242" / "cmdline").write_bytes(b"/bin/bash\0/x/scripts/other.sh\0")
         ready2 = run(stand, "--готовые").splitlines()[1:]

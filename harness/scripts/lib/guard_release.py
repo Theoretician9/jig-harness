@@ -745,12 +745,11 @@ def _имя_compose(имя: str) -> str:
 def _проект_compose_боевой(опции: dict[str, list[str]], звено: dict, имена: set[str], путь: str) -> bool:
     """Явное имя проекта судится только именем: свой стенд из файла продукта зовётся иначе.
     Без имени compose берёт каталог проекта — он боевой по имени или по месту."""
-    явное = (опции.get("-p") or опции.get("--project-name")
-             or [звено["env"].get("COMPOSE_PROJECT_NAME", "")])[-1]
+    явное = (опции.get("-p") or [звено["env"].get("COMPOSE_PROJECT_NAME", "")])[-1]
     if явное:
         return _имя_compose(явное) in имена
     каталог = звено["каталог"]
-    файлы = опции.get("-f", []) + опции.get("--file", []) or \
+    файлы = опции.get("-f") or \
         [ф for ф in звено["env"].get("COMPOSE_FILE", "").split(":") if ф]
     места_файлов = [os.path.dirname(_реальный_путь(файл, каталог)) for файл in файлы]
     if опции.get("--project-directory"):

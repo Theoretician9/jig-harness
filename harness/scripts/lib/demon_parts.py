@@ -31,6 +31,7 @@ SHELL_MARKS = (b"$HARNESS_SCRIPTS/lib/", b"$SCRIPTS_REAL/lib/")
 PY_MARKS = (b"\nPARTS = (", b" in PARTS", b"exec(")
 # Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
 PY_LOADER = re.compile(r"^for _part\b[^\n]*:\n.*?^del _part\b[^\n]*\n", re.M | re.S)
+SELFTEST_OPENS = re.compile(r'^(?:if \[ "\$\{1:-\}" = "--selftest" \]; then|selftest_\w+\(\) \{(?!.*\}\s*$))')
 SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
 
 
@@ -171,6 +172,21 @@ def text_at(path: Path) -> str:
         parts = parts_of(Path(path).parent, entry) if called else []
         return "".join([*(p.read_text(encoding="utf-8", errors="replace") for p in parts), text])
     return inline(Path(posix[:-len(entry)]), entry)
+
+
+def product_lines(text: str) -> list[tuple[int, str]]:
+    """(номер, строка) без самотеста: ни блока --selftest точки входа, ни функций selftest_* её частей.
+
+    Самотест держит свои подставные замки, срезы и зовы дверей; суд над кодом двери их не считает."""
+    lines, closes = [], None
+    for number, line in enumerate(text.splitlines(), 1):
+        if closes is None and SELFTEST_OPENS.match(line):
+            closes = "fi" if line.startswith("if ") else "}"
+        if closes is None:
+            lines.append((number, line))
+        elif line == closes:
+            closes = None
+    return lines
 
 
 def fold(texts: dict[str, str]) -> dict[str, str]:

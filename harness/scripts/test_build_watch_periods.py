@@ -85,7 +85,7 @@ import yaml
 РЕЕСТР_БОЕВОЙ = КОРЕНЬ / "harness" / "config" / "mechanisms.yaml"
 СХЕМА_БОЕВАЯ = КОРЕНЬ / "harness" / "config" / "passport.yaml"
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
-from config import путь_harness_conf  # noqa: E402
+from config import из_текста, путь_harness_conf  # noqa: E402
 
 КОНФИГ_БОЕВОЙ = Path(путь_harness_conf())
 
@@ -660,6 +660,27 @@ for how in ("HARNESS_STARTER", "откат по AGENT_USER"):
     # rc None (каталог 000 читается) — не зелёный: случай не судился.
     сошлось(f"свой стенд, пакет ({how}) в каталоге 000 — без трассировки, сошлось по стенду",
             -2 if rc_lk is None else rc_lk, out_lk[-300:], СОШЛОСЬ, "имён 1")   # хвост — имя исключения
+
+print("── копия после обновления: образец и метки заданий сходятся с паспортами ──")
+# Доустановка дописывает в harness.conf копии каждую метку system-jobs.yaml. Метка без
+# паспорта (heartbeat-failures) красила «сроки присмотра» у каждой копии, а здесь — нет:
+# в живом конфиге этой машины её нет. Стенд строит конфиг копии сам, реестр — боевой.
+_marks = (yaml.safe_load((КОРЕНЬ / "harness/config/system-jobs.yaml").read_text(encoding="utf-8"))
+          or {}).get("метки") or {}
+_sample = (КОРЕНЬ / "harness/config/harness.conf").read_text(encoding="utf-8")
+_periods = из_текста(_sample)["HEARTBEAT_PERIODS"]
+_have = {pair.split(":")[0] for pair in _periods.split()}
+_all = " ".join([_periods, *(f"{mark}:{minutes}" for mark, minutes in _marks.items() if mark not in _have)])
+_topped_up = _sample.replace(f'HEARTBEAT_PERIODS="{_periods}"', f'HEARTBEAT_PERIODS="{_all}"')
+_copy = Path(tempfile.mkdtemp(prefix="проба-sroki-"))
+try:
+    for _name, _text in (("образец harness.conf без доустановки", _sample),
+                         (f"образец с дописанными метками заданий ({len(_marks)})", _topped_up)):
+        (_copy / "harness.conf").write_text(_text, encoding="utf-8")
+        _rc, _out = прогон(("--проверить",), {РУЧКА_КОНФИГ: _copy / "harness.conf"})
+        сошлось(_name, _rc if _marks and из_текста(_topped_up)["HEARTBEAT_PERIODS"] == _all else -2, _out, СОШЛОСЬ)
+finally:
+    shutil.rmtree(_copy, ignore_errors=True)
 
 print("── боевые файлы не тронуты ──")
 # Слепок снят до первой пробы, сверяется после всех прогонов

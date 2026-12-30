@@ -18,6 +18,8 @@ _SQL_COMMENT_OR_STRING = re.compile(rf"'(?:[^']|'')*'|{_SQL_COMMENT.pattern}", r
 _COMPOSE_MAX_BYTES = 128 * 1024
 # `docker ps` без фильтра, отданный целиком: в $(…), в `…` или через xargs.
 _EVERY_CONTAINER = _CONTAINER_LIST + r"(?:\s+(?:-[aq]+|--all|--quiet|--no-trunc))*(?=\s*(?:[)`]|\|\s*xargs\b))"
+# Выборка по имени: `docker ps -f name=x`, `docker inspect x`, `echo x`, со всей трубой до конца фразы.
+_NAMED_SELECTION = r"\b(?:docker\s+(?:container\s+)?(?:ps|ls|list|inspect)|echo|printf)\b[^;&\n)`]*"
 _COMPOSE_CONTAINERS = r"\bdocker(?:\s+|-)compose\b[^|;&\n)`]*?\sps\b"
 # Имена в тексте файла compose, который не разобран. Поиск идёт по тексту один раз: срок сторожа вышел бы на длинном
 # слове, поэтому слово берётся только с его начала. Метка и якорь перед значением — не имя, их снимает _YAML_MARK.
@@ -34,12 +36,14 @@ _REMOVE_VERB = re.compile(rf"docker\s+(?:container\s+)?(?!{_REREAD_KILL})(?:rm|k
 
 class _Live(typing.NamedTuple):
     """Имена живого проекта: проекты compose, службы, контейнеры и тома, названные в его файлах прямо.
-    `unread` — файлы compose, которых прочесть нельзя либо чей include ведёт неизвестно куда: чей контейнер, не видно."""
+    `unread` — файлы compose, которых прочесть нельзя либо чей include ведёт неизвестно куда: чей контейнер, не видно.
+    `guessed` — файлы, взятые по маске и принятые за живые: чем выкат поднимает продукт, не названо."""
     projects: set[str]
     services: set[str]
     containers: set[str]
     volumes: set[str]
     unread: set[str]
+    guessed: set[str]
 
 
 def _live_names() -> set[str]:
@@ -71,10 +75,11 @@ def _names_in_text(text: str) -> tuple[set[str], ...]:
 
 
 class _Linked(typing.NamedTuple):
-    """Файл, который compose подключает из другого; каталог и env_file бывают только у include."""
+    """Файл, который compose подключает из другого; каталог и env_file бывают только у include, имя проекта — у выката."""
     path: str
     folder: str = ""
     env_files: tuple[str, ...] = ()
+    project: str = ""
 
 
 def _linked_files(spec: dict, values: dict[str, str]) -> list[_Linked]:
@@ -120,35 +125,113 @@ def _read_compose(text: str, folder: str = "", values: dict[str, str] | None = N
         return _names_in_text(_interpolated(text, values)), *_links_in_text(text)
 
 
-def _live_project(names: set[str] | None = None) -> _Live:
-    """Живой проект по harness.conf и файлам compose продукта, вместе с подключёнными."""
-    live = _Live(set(_live_names() if names is None else names), set(), set(), set(), set())
+def _deploy_links(home: str, keys: str):
+    """Звенья команд выката из harness.conf, чей ключ подходит под образец: deploy.sh исполняет те же строки из PRODUCT_REPO."""
+    conf = read_conf(os.environ.get("HARNESS_CONF") or HARNESS_CONF_PATH)
+    for key, text in conf.items():
+        if re.fullmatch(keys, key) and text:
+            # Ключи того же файла подставляет bash, когда читает harness.conf.
+            text = re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda name: conf.get(name[1] or name[2], name[0]), text)
+            for argv, env, place in _links_with_substitutions(text, conf.get("PRODUCT_REPO") or home):
+                yield argv, env, place or home
+
+
+def _deploy_files(home: str) -> list[_Linked] | None:
+    """Файлы compose, которыми выкат поднимает продукт: их называют команды STACK_*_CMD в harness.conf.
+    None — вызова compose в них нет: ключи пусты либо зовут свой сценарий."""
+    found, seen = [], False
+    # Смоук и скан выкат гоняет мимо живого проекта: их проект и файл — стенд, как бы он ни звался.
+    for argv, env, place in _deploy_links(home, r"STACK_(?!SMOKE_|SCAN_)\w+_CMD"):
+        options, _ = _compose(argv) or (None, None)
+        project = "" if options is None else (options.get("-p") or [env.get("COMPOSE_PROJECT_NAME", "")])[-1]
+        # Команда выката бывает и про свой стенд: его файл живого проекта не называет.
+        if options is None or _names_a_stand(project):
+            continue
+        seen = True
+        named = options.get("-f") or [name for name in env.get("COMPOSE_FILE", "").split(":") if name]
+        first = os.path.dirname(named[0]) if named else ""
+        folder = os.path.join(place, (options.get("--project-directory") or [first])[-1])
+        env_files = tuple(os.path.join(place, name) for name in options.get("--env-file", [])) or (os.path.join(folder, ".env"),)
+        paths = [os.path.join(place, name) for name in named] or _compose_in(folder)
+        found += [_Linked(path, folder, env_files, project) for path in paths]
+    return found if seen else None
+
+
+def _deploy_scripts(home: str) -> str:
+    """Тексты сценариев, которыми выкат поднимает продукт: названный в них файл compose — живой, как бы ни звался проект."""
+    texts = []
+    for argv, _, place in _deploy_links(home, "STACK_(?:UP|RELEASE)_CMD"):
+        makefile = ["Makefile"] if argv and os.path.basename(argv[0]) == "make" else []
+        for path in (os.path.join(place, word) for word in [*argv, *makefile]):
+            with contextlib.suppress(OSError, ValueError):
+                texts.append(_regular_text(path, errors="replace", limit=_COMPOSE_MAX_BYTES))
+    return "\n".join(texts)
+
+
+def _compose_in(folder: str) -> list[str]:
+    return [path for name in _COMPOSE_FILES if os.path.lexists(path := os.path.join(folder, name))]
+
+
+def _first_files(home: str, listed: str, masks: bool) -> tuple[list[_Linked], set[str], set[str]]:
+    """(файлы, с которых читается живой проект; те из них, что взяты по маске; те из взятых, которых не называет и сценарий
+    выката). `listed` — COMPOSE_FILE из .env продукта.
+
+    Чем выкат поднимает продукт, не названо — живым может быть любой файл compose его каталога."""
+    deployed, dotenv = _deploy_files(home), (os.path.join(home, ".env"),)
+    named = [*_compose_in(home), *(os.path.join(home, name) for name in listed.split(":") if name)]
+    patterns = ("compose*.y*ml", "docker-compose*.y*ml") if deployed is None and masks else ()
+    masked = [path for mask in patterns for path in glob.glob(os.path.join(glob.escape(home), mask))]
+    guessed = set(map(os.path.normpath, masked)) - set(map(os.path.normpath, named))
+    links = [*(deployed or []), *(_Linked(path, os.path.dirname(path), dotenv) for path in [*named, *sorted(guessed)])]
+    scripts = _deploy_scripts(home) if guessed else ""
+    return list(dict.fromkeys(links)), guessed, {path for path in guessed if os.path.basename(path) not in scripts}
+
+
+def _live_project(names: set[str] | None = None, masks: bool = True) -> _Live:
+    """Живой проект по harness.conf и файлам compose продукта, вместе с подключёнными; `masks` — и со взятыми по маске."""
+    live = _Live(set(_live_names() if names is None else names), set(), set(), set(), set(), set())
     home = путь_продукта()
     if not live.projects or not home:
         return live
     # Живой проект поднял выкат, а не эта сессия: .env продукта важнее её окружения, а имя судится и с ним, и без него.
-    dotenv = _with_dotenv({}, os.path.join(home, ".env"))
+    home_env = os.path.join(home, ".env")
+    dotenv = _with_dotenv({}, home_env)
     project = dotenv.get("COMPOSE_PROJECT_NAME", "")
     live.projects.update({_имя_compose(project)} - {""})
-    listed = dotenv.get("COMPOSE_FILE", "").split(":")
-    paths = [os.path.join(home, name) for name in (*_COMPOSE_FILES, *listed) if name]
-    waiting, seen = [(path, os.path.dirname(path), dotenv) for path in reversed(paths)], set()
+    links, guessed, unproven = _first_files(home, dotenv.get("COMPOSE_FILE", ""), masks)
+    main_known = any(os.path.normpath(link.path) not in unproven for link in links)
+    live.unread.update(link.path for link in links if not os.path.lexists(link.path))
+    live.unread.update(filter(_hidden_dotenv, {home_env, *(path for link in links for path in link.env_files)}))
+    # Файл --env-file назван выкатом: без него ни имени проекта, ни имён контейнеров из подстановок не узнать.
+    live.unread.update(path for link in links for path in link.env_files
+                       if path not in (home_env, os.path.join(link.folder, ".env")) and _dotenv(path) is None)
+    waiting, seen = [(link.path, link.folder, _with_dotenv({}, *link.env_files)) for link in reversed(links)], set()
+    live.projects.update({_имя_compose(name) for link, (*_, known) in zip(reversed(links), waiting)
+                          for name in (link.project, known.get("COMPOSE_PROJECT_NAME", ""))} - {""})
     while waiting:
         path, folder, dotenv = waiting.pop()
         values = {**os.environ, **dotenv}
         path = os.path.normpath(path)
-        if path in seen or not os.path.lexists(path):
+        # Один файл с разными .env называет разное: у выката бывает свой --env-file.
+        reading = (path, tuple(sorted(dotenv.items())))
+        if reading in seen or not os.path.lexists(path):
             continue
-        seen.add(path)
+        seen.add(reading)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                found, linked, lost = _read_compose(fh.read(), folder, values)
+            found, linked, lost = _read_compose(_regular_text(path, errors="replace"), folder, values)
         except OSError:
             live.unread.add(path)
             continue
+        named = {_имя_compose(_interpolated(name, known)) for name in found[0] for known in (dotenv, values)} - {""}
+        # Основной файл известен, а этот назвался иначе — другой проект: стенд или разработка.
+        if path in unproven and main_known and named and not named & live.projects:
+            continue
         if lost:            # сам адрес не называем: в нём бывает пароль
             live.unread.add(f"подключённый из {path}")
-        named = {_имя_compose(_interpolated(name, known)) for name in found[0] for known in (dotenv, values)} - {""}
+        if path in unproven:
+            live.guessed.add(path)
+        # Файл взят по маске: стенд среди них узнаётся только по имени.
+        named = {name for name in named if not (path in guessed and _names_a_stand(name))}
         # Имя проекта compose подставляет сам: из .env, иначе из name:, иначе по каталогу.
         project = project or min(named, default="")
         own_name = {"COMPOSE_PROJECT_NAME": project or _имя_compose(os.path.basename(home))}
@@ -157,17 +240,23 @@ def _live_project(names: set[str] | None = None) -> _Live:
             linked_path = os.path.join(folder, link.path)
             linked_folder = os.path.join(folder, link.folder) if link.folder else os.path.dirname(linked_path)
             env_files = [os.path.join(folder, name) for name in link.env_files] or [os.path.join(linked_folder, ".env")]
+            live.unread.update(filter(_hidden_dotenv, env_files))
+            unproven.discard(os.path.normpath(linked_path))      # подключён живым файлом
             waiting.append((linked_path, linked_folder, _with_dotenv(dotenv, *env_files)))
         live.projects.update(named)
-        for kept, words in zip(live[1:], found[1:]):
-            kept |= {name for word in words for known in readings if (name := _interpolated(word, known)) and "$" not in name}
+        for kept, words in zip(live[1:4], found[1:]):
+            kept |= {name for word in words for known in readings if (name := _interpolated(word, known)) and "$" not in name
+                     and not (path in guessed and _names_a_stand(name))}
     return live
+
+
+def _names_a_stand(name: str) -> bool:
+    return name.startswith(_ONE_OFF) or bool(re.search(r"[-_]stand(?![a-zA-Z0-9])", name))
 
 
 def _maybe_live(name: str, live: _Live) -> bool:
     """Файл compose не прочитан, а по имени проекта, контейнера или тома не видно, что это стенд."""
-    return bool(name and live.unread) and not name.startswith(("-", *_ONE_OFF)) \
-        and not re.search(r"[-_]stand(?![a-zA-Z0-9])", name)
+    return bool(name and live.unread) and not name.startswith("-") and not _names_a_stand(name)
 
 
 def _unread_note(live: _Live) -> str:
@@ -175,7 +264,8 @@ def _unread_note(live: _Live) -> str:
         return ""
     return (f"Файл compose продукта не прочитан ({', '.join(sorted(live.unread))}): чьё это, не видно.\n"
             f"Чтобы сторож его прочёл: переменные из include и extends запиши в {путь_продукта()}/.env теми значениями,\n"
-            "с которыми проект поднят, а файл по адресу положи на диск и подключи путём. До того свободны контейнеры и проекты stand-<имя> и <имя>-stand.\n")
+            "с которыми проект поднят, а файл по адресу положи на диск и подключи путём.\n"
+            "Файлу из --env-file верни место или право чтения. Канал, устройство или каталог на месте файла замени обычным файлом. До того свободны контейнеры и проекты stand-<имя> и <имя>-stand.\n")
 
 
 def _live_container(name: str, live: _Live) -> bool:
@@ -248,7 +338,7 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live)
     entry = shlex.split(_flag_value(argv, "--entrypoint") or "")
     if compose:
         options, words = compose
-        named = (options.get("-p") or options.get("--project-name") or [env.get("COMPOSE_PROJECT_NAME", "")])[-1]
+        named = (options.get("-p") or [env.get("COMPOSE_PROJECT_NAME", "")])[-1]
         if not words or not (_maybe_live(named, live) or _проект_compose_боевой(
                 options, {"env": env, "каталог": place}, live.projects, путь_продукта())):
             return
@@ -261,7 +351,7 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live)
         return
     for noun, *rest in _after_options(argv[1:]):
         for verb, *args in _after_options(rest) if noun == "container" else [(noun, *rest)]:
-            if verb in ("rm", "remove", "kill") and not _reread_only(verb, args) and any(_live_container(word, live) for word in args):
+            if verb in ("rm", "remove", "kill", "rename") and not _reread_only(verb, args) and any(_live_container(word, live) for word in args):
                 yield f"docker {verb}", None, None
             elif verb == "exec":
                 for target, *inner in _after_options(args):
@@ -340,9 +430,14 @@ def _wipes_rows(sql: str) -> bool:
         not re.search(r"\bwhere\b", sql[found.end():].split(";")[0], re.IGNORECASE) for found in _DELETE_SQL.finditer(sql))
 
 
-def _removed_by_list(cmd: str, compose_listed: bool) -> bool:
-    """Снос по списку: все контейнеры машины (`docker ps -q`) или `compose ps` боевого проекта."""
-    text = кавычки_погашены(heredoc_вырезан(cmd))
+def _removed_by_list(cmd: str, compose_listed: bool, live: _Live) -> bool:
+    """Снос по списку: все контейнеры машины (`docker ps -q`), `compose ps` боевого проекта или выборка с его именем."""
+    # Слово без пробелов в кавычках — то же слово: -f "name=x".
+    text = кавычки_погашены(re.sub(r"""(["'])([\w.^$/=-]+)\1""", r"\2", heredoc_вырезан(cmd)))
+    chosen = _REMOVE_VERB.search(text) and _stopped_selection(text, "", _NAMED_SELECTION)
+    known = live._replace(unread=set())         # слова трубы — не только имена: недоказанное здесь не судится
+    if chosen and any(word in live.projects or _live_container(word, known) for word in re.findall(r"[\w.-]+", chosen[0])):
+        return True
     return bool(_stopped_selection(text, "", _EVERY_CONTAINER) or compose_listed and _REMOVE_VERB.search(text)
                 and _stopped_selection(text, "", _COMPOSE_CONTAINERS))
 
@@ -365,14 +460,14 @@ def _live_damage(cmd: str, место: str | None, live: _Live) -> tuple[str, st
             if inner is None:
                 if argv[-1] == "--help" and "--" not in argv:
                     continue
-                return action, "контейнеры"
+                return action, "имя" if action == "docker rename" else "контейнеры"
             workdir = _flag_value(argv, "-w", "--workdir")
             for words, here, fed in _inner_links(shlex.join(inner), workdir, _fed_texts(cmd)):
                 if any(_hits_live_files(target, here, mounts) for target in _erased(words)):
                     return action, "файлы"
                 if mounts is None and os.path.basename(words[0]) in _SQL_CLIENTS and any(map(_wipes_rows, [*words[1:], *fed])):
                     return action, "строки"
-    return ("снос по списку контейнеров", "контейнеры") if _removed_by_list(cmd, compose_listed) else None
+    return ("снос по списку контейнеров", "контейнеры") if _removed_by_list(cmd, compose_listed, live) else None
 
 
 _LIVE_REFUSALS = {
@@ -381,12 +476,27 @@ _LIVE_REFUSALS = {
                   "Остановить и запустить без сноса (stop, start) можно свободно. Свой стенд называй\n"
                   "иначе (docker compose -p <имя>-stand …) — он этим правилом не задет. Перечитать настройки:\n"
                   "docker kill -s HUP <контейнер>. Список контейнеров сужай фильтром по своему имени.\n",
+    "имя": "переименовывает контейнер живого проекта продукта — инвариант И-1: под новым именем его снос не узнать,\n"
+           "а службы и выкат ищут прежнее.\n",
     "файлы": "стирает файлы живого проекта продукта, в его контейнере или томе, — инвариант И-1:\n"
              "там база и загрузки, отката из сессии нет. Свободно: удаление в /tmp контейнера,\n"
              "чтение и том, смонтированный только на чтение (:ro).\n",
     "строки": "стирает строки базы живого проекта продукта (TRUNCATE или DELETE без WHERE) — инвариант И-1:\n"
               "вернуть их можно только из копии. Назови строки: DELETE FROM … WHERE …\n",
 }
+
+
+def _guessed_note(cmd: str, место: str | None, live: _Live) -> str:
+    """Дорога для своего стенда, если отказ держится лишь на файле compose, взятом по маске."""
+    if not live.guessed or _live_damage(cmd, место, _live_project(masks=False)):
+        return ""
+    listed = ", ".join(sorted(live.guessed))
+    if _compose_in(путь_продукта()):
+        return (f"Живым сочтён и файл compose без своего имени проекта ({listed}): каким файлом выкат поднимает продукт, harness.conf\n"
+                "не говорит. Если это файл твоего стенда, впиши в него первой строкой name: <имя стенда>, не имя продукта, —\n"
+                "и его проект, контейнеры и база свободны. Файлу, которым поднят продукт, имени не меняй.\n")
+    return (f"Живыми сочтены все файлы compose каталога продукта ({listed}): каким из них выкат поднимает продукт, harness.conf\n"
+            "не говорит. Назови его в STACK_UP_CMD (docker compose -f <файл> up -d) — остальные станут свободны.\n")
 
 
 def live_project_refusal(cmd: str, место: str | None = "") -> str | None:
@@ -396,6 +506,8 @@ def live_project_refusal(cmd: str, место: str | None = "") -> str | None:
     if not damage:
         return None
     action, loss = damage
-    return (f"«{action}» {_LIVE_REFUSALS[loss]}{_unread_note(live)}"
+    # Этот отказ встаёт раньше правила о выборке, а имя продукта, по которому она взята, называет оно.
+    named = гашение_по_выборке(cmd) if action == "снос по списку контейнеров" else None
+    return (f"«{action}» {_LIVE_REFUSALS[loss]}{named + chr(10) if named else ''}{_guessed_note(cmd, место, live)}{_unread_note(live)}"
             "Кнопки «Да» на эту команду нет: дверь удаления открывает только пути и тома.\n"
             "Если это правда нужно, команду выполняет сам владелец на сервере.")

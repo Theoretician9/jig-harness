@@ -177,6 +177,8 @@ def referred_letters(cfg: Settings, names: list) -> set:
     me = cfg.project_name
     found = git_run(cfg.clone, "grep", "-h", "-o", "-F", *(x for name in names for x in ("-e", name)),
                     "refs/remotes/origin/main", "--", f":(glob)почта/*/*-{me}-*.md", f":(glob)находки/{me}/*.md")
+    if found.returncode > 1:        # 1 — «не нашлось»; отказ, принятый за него, запомнился бы на весь день
+        raise GitError(f"git grep код {found.returncode}")
     return set(found.stdout.decode(errors="replace").splitlines())
 
 
@@ -228,7 +230,26 @@ def unanswered_letters(cfg: Settings) -> list:
     return [(day, sender, sender not in hosts and answers_outside(cfg, read(path))) for day, sender, path in waiting if Path(path).name not in named]
 
 
+UNANSWERED_MEMORY = Path("parallel-tasks") / "unanswered-letters.json"
+
+
 def unanswered_command(cfg: Settings) -> int:
+    """Счёт — полсотни вызовов git, а зовут его в конце каждого хода: готовый ответ служит,
+    пока те же письма (вершина origin/main), день, имя копии и код."""
+    place = cfg.log_dir / UNANSWERED_MEMORY
+    inputs = [git_text(cfg.clone, "rev-parse", "refs/remotes/origin/main"), datetime.date.today().isoformat(),
+              cfg.role, cfg.project_name, hashlib.sha256("".join(PART_TEXTS.values()).encode()).hexdigest()]
+    kept = paper_versions.read_json(place)
+    if kept.get("inputs") != inputs:
+        kept = {"inputs": inputs, "text": unanswered_text(cfg)}
+        with contextlib.suppress(OSError):      # память ускоряет, для ответа не нужна
+            paper_versions.write_json(place, kept)
+    if kept["text"]:
+        print(kept["text"])
+    return 0
+
+
+def unanswered_text(cfg: Settings) -> str:
     letters = unanswered_letters(cfg)
     waiting = [letter for letter in letters if not letter[2]]
     border = (datetime.date.today() - datetime.timedelta(days=LETTER_OLD_DAYS)).isoformat()
@@ -239,9 +260,7 @@ def unanswered_command(cfg: Settings) -> int:
     if fresh:
         head = (f"{len(fresh)}, самое старое — от {min(fresh)[0]}; "
                 f"отправители: {', '.join(sorted({visible(sender) for _, sender, _ in fresh}))}{old and f'; и ещё {old}'}")
-    if letters:
-        print(f"⚠ письма копий без ответа: {head}{outside and f'; и ещё {outside}'}")
-    return 0
+    return f"⚠ письма копий без ответа: {head}{outside and f'; и ещё {outside}'}" if letters else ""
 
 
 def letter_wake_text(waiting: list) -> str:

@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime
 import difflib
 import fcntl
@@ -79,6 +80,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import cards  # noqa: E402
 import events  # noqa: E402
 import owner_word  # noqa: E402
+import paper_versions  # noqa: E402
 from config import agent_state_dir, agent_state_path, heartbeat_dir, make_agent_state_dir, конфиг, путь_harness_conf  # noqa: E402
 from git_redirect import CLONE_REDIRECT  # noqa: E402
 

@@ -264,6 +264,24 @@ for variant in "пустой список|checks: []" "нет ключа checks|
 import json, sys
 print("нет" if any(json.loads(l).get("красных", 0) == 0 for l in sys.stdin if l.strip()) else "да")')"
 done
+echo "── 3в. БОЛЬНОЙ СЛУЧАЙ: автовходы кэша быстрый прогон не считает ──"
+# Команды быстрых ворот идут через bash -c и в кэш не ложатся, а разбор всего дерева ради ключа
+# стоил больше минуты процессора на прогон. Свидетель пишет, какие разборы звали ворота.
+printf 'checks:\n  - name: пустышка\n    cmd: "true"\n' > "$HK_YAML"
+mv "$TREE/scripts/gates_cache.py" "$TREE/scripts/gates_cache_real.py"
+cat > "$TREE/scripts/gates_cache.py" <<'PY'
+import os, sys
+with open(os.environ["CACHE_CALLS"], "a", encoding="utf-8") as fh:
+    fh.write(sys.argv[1] + "\n")
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gates_cache_real.py")
+os.execv(sys.executable, [sys.executable, "-I", real, *sys.argv[1:]])
+PY
+: > "$STAND/cache-calls"
+CACHE_CALLS="$STAND/cache-calls" GATES_AUTO_INPUTS=1 run_gates
+case_check "прогон зелёный, свидетель жив: разбор входов позван" "0|ок|да" \
+    "$GATES_RC|$(status_of 'пустышка')|$(grep -qx inputs "$STAND/cache-calls" && echo да || echo нет)"
+case_check "автовходы не считались" "0" "$(grep -cx auto "$STAND/cache-calls")"
+mv "$TREE/scripts/gates_cache_real.py" "$TREE/scripts/gates_cache.py"
 cp "$STAND/gates-hackathon.keep" "$HK_YAML"
 
 # ── часть 2: deploy.sh в режиме — стенд как у test_deploy_product.sh ─────────

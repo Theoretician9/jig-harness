@@ -15,7 +15,8 @@ def _опции(доводы: list[str], с_доводом: frozenset) -> tuple[
         elif not равно and имя in с_доводом and i + 1 < len(доводы):
             i += 1
             значение = доводы[i]
-        опции.setdefault(имя, []).append(значение)
+        # Длинный и короткий ключ compose — один ключ: действует последний из обоих.
+        опции.setdefault({"--project-name": "-p", "--file": "-f"}.get(имя, имя), []).append(значение)
         i += 1
     return опции, доводы[i:]
 

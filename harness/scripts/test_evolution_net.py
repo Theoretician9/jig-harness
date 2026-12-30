@@ -3572,6 +3572,20 @@ def mail_unanswered(base: Path, keys: Keys) -> None:
     del GIT_ENV["GIT_COMMITTER_DATE"]
     # MU7 — краснеет, если письмо старше недели гасит моё, отправленное в тот же день раньше него
     check("MU7 письмо десятидневной давности моим прежним того же дня не снято", (0, 1), count())
+    memory = b.log / "parallel-tasks" / "unanswered-letters.json"
+    kept = read_bytes(memory) or b""
+    # MU8 — краснеет, если счёт повторяется при тех же письмах: он стоит полсотни вызовов git в конце каждого хода
+    memory.parent.mkdir(exist_ok=True)
+    memory.write_bytes(kept.replace("без ответа: 1".encode(), "без ответа: 7".encode()))
+    check("MU8 писем не прибавилось — ответ готовый", (0, 7), count())
+    # MU9 — краснеет, если вчерашний ответ служит сегодня: от даты зависит, какие письма старые
+    today = time.strftime("%Y-%m-%d")
+    memory.write_bytes(memory.read_bytes().replace(today.encode(), b"2026-01-01"))
+    check("MU9 наступил новый день — счёт заново", (True, (0, 1)), (today.encode() in kept, count()))
+    memory.write_bytes(kept.replace("без ответа: 1".encode(), "без ответа: 7".encode()))
+    st.add({f"почта/{MAIL_B}/{today}-{MAIL_A}-fresh.md": entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
+    # MU10 — краснеет, если новое письмо не отменяет готовый ответ
+    check("MU10 УСТАРЕВШИЙ: пришло письмо — счёт заново", (0, 2), count())
 
 
 def mail_host_answers(base: Path, keys: Keys) -> None:

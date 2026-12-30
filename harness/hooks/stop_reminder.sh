@@ -92,9 +92,20 @@ if rotation_now; then
   exit 0
 fi
 
-# Счёт писем копий идёт рядом с остальными шагами: сам он — секунды, а срок хука один на всех,
-# и убитый сроком хук не ставит метку конца хода.
+# Свод падает на битой карте, а под нагрузкой не укладывается в срок хука. Сообщение владельца
+# с ним не пропадает: вместо свода называется число файлов.
+inbox_digest() {
+  [ -f "$project_dir/scripts/inbox-digest.py" ] || return 0
+  timeout 14 python3 -I "$project_dir/scripts/inbox-digest.py" 2>/dev/null && return 0
+  local waiting
+  waiting=$(find "${LOG_DIR:-}/inbox" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l)
+  [ "$waiting" -eq 0 ] || echo "входящие владельца: $waiting не разобрано, свод не вышел — прочитай ${LOG_DIR:-}/inbox/"
+}
+
+# Счёт писем копий и свод входящих идут рядом с остальными шагами: сами они — секунды, а срок хука
+# один на всех, и убитый сроком хук не ставит метку конца хода.
 exec {letters_fd}< <(timeout 10 python3 -I "$project_dir/scripts/evolution-net.py" --без-ответа 2>/dev/null)
+exec {digest_fd}< <(inbox_digest)
 
 msgs=()
 # 1 — пункт обязан прозвучать при каждом показе, судья повтора его не гасит.
@@ -279,10 +290,8 @@ esac
 # каждом сообщении идёт сразу (дверь scripts/lib/pane.sh); свод страхует то,
 # что сессия не взяла сама. Свод считает scripts/inbox-digest.py: порядок он
 # берёт у work-queue.py, второй сортировщик разошёлся бы с первым молча.
-svodka=""
-if [ -f "$project_dir/scripts/inbox-digest.py" ]; then
-  svodka=$(python3 -I "$project_dir/scripts/inbox-digest.py" 2>/dev/null || true)
-fi
+svodka=$(cat <&"$digest_fd")
+exec {digest_fd}<&-
 
 # Заметки («идёт», «ждёт») информируют и ход не блокируют.
 # Метка сказанного: что хук говорил в прошлый раз и когда. Повтор того же набора

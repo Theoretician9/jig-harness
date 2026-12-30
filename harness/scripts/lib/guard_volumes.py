@@ -2,6 +2,7 @@
 
 Отдельно не импортируется: точка входа исполняет её в своём пространстве имён по кортежу PARTS.
 """
+import errno
 
 _COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml",
                   "compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -54,13 +55,21 @@ def _docker_elsewhere() -> str | None:
             return f"в окружении стоит {name}"
     config = os.path.expanduser("~/.docker/config.json")
     try:
-        with open(config, encoding="utf-8") as fh:
-            context = json.load(fh).get("currentContext") or "default"
+        context = json.loads(_regular_text(config)).get("currentContext") or "default"
     except FileNotFoundError:
         return None
     except (OSError, ValueError, AttributeError):
         return f"{config} не прочитан: машина назначения не доказана"
     return None if context == "default" else f"docker настроен на контекст «{context}», а не на эту машину"
+
+
+def _regular_text(path: str, errors: str = "strict", limit: int = -1) -> str:
+    """Текст файла compose, .env или настроек docker. Канал, устройство и гнездо — OSError без открытия:
+    открытие канала ждёт писателя дольше любого срока сторожа."""
+    if os.path.exists(path) and not os.path.isfile(path):
+        raise OSError(errno.EINVAL, "не обычный файл", path)
+    with open(path, encoding="utf-8", errors=errors) as fh:
+        return fh.read(limit)
 
 
 def _compose_strays(project: str, place: str) -> str | None:
@@ -72,13 +81,11 @@ def _compose_strays(project: str, place: str) -> str | None:
         while True:
             env_file = os.path.join(place, ".env")
             if os.path.lexists(env_file):
-                with open(env_file, encoding="utf-8") as fh:
-                    if re.search(r"\b(?:COMPOSE|DOCKER)_\w+\s*[=:]", fh.read()):
-                        return f"{env_file} задаёт COMPOSE_… или DOCKER_…"
+                if re.search(r"\b(?:COMPOSE|DOCKER)_\w+\s*[=:]", _regular_text(env_file)):
+                    return f"{env_file} задаёт COMPOSE_… или DOCKER_…"
             files = [path for name in _COMPOSE_FILES if os.path.lexists(path := os.path.join(place, name))]
             for path in files:
-                with open(path, encoding="utf-8") as fh:
-                    spec = yaml_fast.load_compose(fh) or {}
+                spec = yaml_fast.load_compose(_regular_text(path)) or {}
                 names = [volume["name"] for volume in (spec.get("volumes") or {}).values() if volume and "name" in volume]
                 if "include" in spec or not all(str(name).startswith(f"{project}_") for name in names):
                     return f"{path} называет тома прямым именем или через include"
@@ -86,7 +93,7 @@ def _compose_strays(project: str, place: str) -> str | None:
                 return None
             place = os.path.dirname(place)
     except Exception as failure:      # не прочитан или разобран не так — чужой том не исключён
-        return f"файлы compose рядом не прочитаны ({type(failure).__name__})"
+        return f"файлы compose рядом не прочитаны ({getattr(failure, 'filename', None) or type(failure).__name__})"
 
 
 def _links_with_substitutions(cmd: str, место: str | None = ""):

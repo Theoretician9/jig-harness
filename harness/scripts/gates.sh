@@ -198,6 +198,9 @@ echo "=== ворота харнеса: $(date '+%d.%m %H:%M') ==="
 if [ "${1:-}" = "--хакатон" ]; then
     REZHIM="хакатон"
     export ROOT
+    # Команды списка идут через bash -c и в кэш не ложатся, а автовходы ради его ключа разбирают
+    # всё дерево — дольше самих проверок.
+    GATES_AUTO_INPUTS=0
     # Список читается ДО прогона: нечитаемый или пустой состав — отказ, а не
     # «ноль красных»: пустые быстрые ворота пускали бы выкат без единой проверки.
     HK_LIST=$(mktemp)
@@ -281,6 +284,7 @@ done
 проверка "выбор: новый файл"      python3 scripts/test_select_checks_added.py
 проверка "выбор: сходимость"      python3 scripts/test_select_checks_converge.py
 проверка "выбор: предмет двери"   python3 scripts/test_select_checks_doors.py
+проверка "выбор: кладёт в стенд"  python3 scripts/test_select_checks_stands.py
 проверка "выбор: входы сверок реестра" python3 scripts/test_select_checks_registry_inputs.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py

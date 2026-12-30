@@ -125,7 +125,7 @@ def case_publish_selftest_blanks_kinds(check) -> None:
     # Поломка: самотест publish.sh держит RUNNER_KINDS машины, и ход поезда в его процессе
     # (train_gates → выбор на runner) шлёт sha двора на настоящий runner.
     text = demon_parts.text_at(PUBLISH)
-    start = text.find('if [ "${1:-}" = "--selftest" ]; then')
+    start = text.find("selftest_all() {")
     block = text[start:] if start >= 0 else ""
     blank = re.search(r'^\s*RUNNER_KINDS=""', block, re.MULTILINE)
     train = re.search(r"^\s*train_gates ", block, re.MULTILINE)

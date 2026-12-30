@@ -279,9 +279,9 @@ def pick_with_readers(where: Path, spans: list, direct: bool = False) -> tuple[l
 
 
 def reader_lines(text: str) -> list[str]:
-    """Чего выбор не взял: «читатели:» — отказ правила «читает файл», «не прогнано, тяжёлые» — пробы
-    задетого предмета, которых очередь не гонит. Остальной stderr выбора — шум."""
-    return [line for line in text.splitlines() if line.startswith(("читатели:", select_checks.UNRUN_HEAVY))]
+    """Чего выбор не взял: «читатели:» — отказ правила «читает файл», «не прогнано, тяжёлые» и
+    «не прогнано, долгие» — пробы задетого предмета и стенда, которых очередь не гонит. Остальной stderr выбора — шум."""
+    return [line for line in text.splitlines() if line.startswith(("читатели:", select_checks.UNRUN_HEAVY, select_checks.UNRUN_LONG))]
 
 
 def heavy_flag(heavy: set, names: list) -> str:

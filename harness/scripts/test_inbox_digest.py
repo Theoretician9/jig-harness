@@ -24,6 +24,7 @@ import io
 import os
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 ЗДЕСЬ = Path(__file__).resolve().parent
@@ -90,6 +91,36 @@ def main() -> int:
         except ValueError as ош:
             верно, подробно = False, f"ValueError: {ош}"
         итог(верно, "БОЛЬНОЙ sample-28 08.12: id не число — свод цел, новое первым", подробно)
+
+    # Два письма стоили трёх полных разборов карты, 12–21 с, и хук конца хода снимали по сроку.
+    with tempfile.TemporaryDirectory() as стенд:
+        логи, инбокс, карта = Path(стенд) / "log", Path(стенд) / "inbox", Path(стенд) / "dev-map.yaml"
+        логи.mkdir()
+        инбокс.mkdir()
+        for номер in (1, 2):
+            (инбокс / f"{номер}00.0.txt").write_text("переделать механизм расстановки карточек", encoding="utf-8")
+        карточки = "".join(f"      - id: t.{n}\n        status: plan\n        title: Карточка {n}\n" for n in range(210))
+        текст = (f"queue: []\nlines:\n  - id: core\n    tasks:\n{карточки}      - id: hr.parent\n        status: wip\n"
+                 "        title: Механизм расстановки карточек\n")
+        карта.write_text(текст, encoding="utf-8")
+        было = {имя: os.environ.get(имя) for имя in ("LOG_DIR", "HARNESS_ACTIVE_LINE")}
+        os.environ.update(LOG_DIR=str(логи), HARNESS_ACTIVE_LINE="core")
+        # Подменяется yaml внутри модуля, а не load: load уходит процессам разбора по имени.
+        целиком, настоящий = [], свод.yaml_fast.yaml
+        свод.yaml_fast.yaml = types.SimpleNamespace(YAMLError=настоящий.YAMLError, load=lambda источник, Loader: (
+            целиком.append(str(источник).count("- id: t.")) or настоящий.load(источник, Loader=Loader)))
+        try:
+            первый = свод.свод(инбокс, карта, сейчас=1_800_000_000)
+            второй = свод.свод(инбокс, карта, сейчас=1_800_000_000)
+            карта.write_text(текст.replace("hr.parent", "hr.renamed"), encoding="utf-8")
+            третий = "\n".join(свод.свод(инбокс, карта, сейчас=1_800_000_000))
+        finally:
+            свод.yaml_fast.yaml = настоящий
+            for имя, значение in было.items():
+                os.environ.pop(имя) if значение is None else os.environ.update({имя: значение})
+        итог(max(целиком) < 100, "свод не разбирает карту целиком", f"карточек в разборах: {целиком}")
+        итог("hr.parent" in "\n".join(первый) and первый == второй, "свод из памяти карточек — тот же", f"{первый} / {второй}")
+        итог("hr.renamed" in третий and "hr.parent" not in третий, "УСТАРЕВШИЙ: карта сменилась — свод по новой карте", третий)
 
     print(f"\nвсего путей: {всего}, неудач: {плохо}")
     return 1 if плохо else 0

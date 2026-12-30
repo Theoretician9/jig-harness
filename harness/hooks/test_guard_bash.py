@@ -112,6 +112,7 @@ _BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_BASE.parent / "lib"))
 import guard_consent_cases  # noqa: E402
 import guard_fallback_cases  # noqa: E402
+import guard_forks  # noqa: E402
 import guard_live_project_cases  # noqa: E402
 import guard_protected_cases  # noqa: E402
 import guard_value_cases  # noqa: E402
@@ -2966,12 +2967,19 @@ def проверить_пробу_мимо_места() -> tuple[int, int]:
 ДВЕРЬ_ЧТЕНИЯ = "механизм харнеса"
 
 
+def _judged_by_entry(call: dict, env: dict | None = None, place: str | None = None) -> subprocess.CompletedProcess:
+    """Боевой вход, срок с запасом: судится правило, а не загрузка машины. Коды — сторожа: 0 и 2."""
+    p = guard_forks.run(["python3", str(_BASE / "guard_entry.py"), GUARD[1], "100"], json.dumps(call), env, place)
+    p.returncode = {40: 0, 42: 2}.get(p.returncode, p.returncode)
+    return p
+
+
 def _зов_хука(инструмент: str, вход: dict, env: dict, agent_id: str = "") -> tuple[int, str]:
     """Сторож процессом с входом PreToolUse любого инструмента: Read судит main(), не check()."""
     вызов = {"tool_name": инструмент, "tool_input": вход, "session_id": "proba-sekretov"}
     if agent_id:
         вызов["agent_id"] = agent_id
-    p = subprocess.run(GUARD, input=json.dumps(вызов), capture_output=True, text=True, env=env)
+    p = _judged_by_entry(вызов, env)
     return p.returncode, (p.stderr or "") + (p.stdout or "")
 
 
@@ -3543,11 +3551,7 @@ def проверить_прогон_в_сессии() -> int:
     """
     плохо = 0
     for ждём_отказ, описание, cmd in ФОНОВЫЕ_СЛУЧАИ:
-        p = subprocess.run(
-            GUARD,
-            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
-            capture_output=True, text=True,
-        )
+        p = _judged_by_entry({"tool_name": "Bash", "tool_input": {"command": cmd}})
         отказ = p.returncode == 2 and ПРИЧИНА_В_СЕССИИ in p.stderr
         if отказ == ждём_отказ:
             print(f"  ок  прогон фоном: {описание}")
@@ -3736,11 +3740,8 @@ def _зов_помощника(cmd: str, env: dict, место: str, agent_id: s
              "cwd": место}
     if agent_id:
         вызов["agent_id"] = agent_id
-    if сторож == tuple(GUARD):      # боевой вход, срок с запасом: судится правило, а не загрузка машины
-        сторож = ("python3", str(_BASE / "guard_entry.py"), GUARD[1], "100")
-    p = subprocess.run([*сторож], input=json.dumps(вызов), capture_output=True, text=True,
-                       env=env, cwd=место)
-    return {40: 0, 42: 2}.get(p.returncode, p.returncode), (p.stderr or "") + (p.stdout or "")
+    p = _judged_by_entry(вызов, env, место) if сторож == tuple(GUARD) else guard_forks.run([*сторож], json.dumps(вызов), env, место)
+    return p.returncode, (p.stderr or "") + (p.stdout or "")
 
 
 ПРИМЕТА_УДАЛЕНИЯ_ПОМОЩНИКА = "Помощнику удалять это нельзя"
@@ -4234,12 +4235,8 @@ def проверить_подсказку_pgrep() -> tuple[int, int]:
             плохо += 1
     # Боевой путь целиком: отказ на составной команде, и в тексте — рабочая форма.
     путей += 1
-    p = subprocess.run(
-        GUARD,
-        input=json.dumps({"tool_name": "Bash", "tool_input": {
-            "command": 'bash scripts/gates.sh --всё & while pgrep -af "[g]ates.sh"; do sleep 5; done'}}),
-        capture_output=True, text=True,
-    )
+    p = _judged_by_entry({"tool_name": "Bash", "tool_input": {
+            "command": 'bash scripts/gates.sh --всё & while pgrep -af "[g]ates.sh"; do sleep 5; done'}})
     если_литерал = "[[]" in p.stderr
     if p.returncode == 2 and 'pgrep -af "[g]ates.sh"' in p.stderr and not если_литерал:
         print("  ок  БОЛЬНОЙ СЛУЧАЙ: в отказе рабочая форма, а не литерал «[[]g]…»")
@@ -4254,12 +4251,8 @@ def проверить_подсказку_pgrep() -> tuple[int, int]:
     # отменил. Подсказка обязана назвать, ЧТО совпало (литерал в другом
     # звене), и не обещать, что класс поможет: он уже стоит.
     путей += 1
-    p = subprocess.run(
-        GUARD,
-        input=json.dumps({"tool_name": "Bash", "tool_input": {
-            "command": 'while pgrep -af "[t]g-dispatcher"; do sleep 5; done; echo "нет tg-dispatcher"'}}),
-        capture_output=True, text=True,
-    )
+    p = _judged_by_entry({"tool_name": "Bash", "tool_input": {
+            "command": 'while pgrep -af "[t]g-dispatcher"; do sleep 5; done; echo "нет tg-dispatcher"'}})
     своя_часть = p.stderr.split("Сторож отменяет ВСЮ")[0]
     назвал_литерал = "«tg-dispatcher»" in своя_часть
     обещает_класс = "ломает самосовпадение" in своя_часть
@@ -4374,11 +4367,11 @@ def run_вывод(cmd: str, tool: str = "Bash", env: dict | None = None,
     внутри процесса, а текст отказа сторож печатает в свой stderr.
     `стенд` — судье носитель стенда из паспорта env (обёртка), а не машины.
     """
-    p = subprocess.run(
-        зов_обёртки(GUARD[1], env) if стенд else GUARD,
-        input=json.dumps({"tool_name": tool, "tool_input": {"command": cmd}}),
-        capture_output=True, text=True, env=env,
-    )
+    вызов = {"tool_name": tool, "tool_input": {"command": cmd}}
+    if стенд:       # пропуск гасит нажатую кнопку: повтор ради сверки увидел бы уже другой стенд
+        p = subprocess.run(зов_обёртки(GUARD[1], env), input=json.dumps(вызов), capture_output=True, text=True, env=env)
+    else:
+        p = _judged_by_entry(вызов, env)
     return p.returncode, (p.stderr or "") + (p.stdout or "")
 
 
@@ -4990,16 +4983,9 @@ def check_own_deadline() -> tuple[int, int]:
     return bad + (not ok), len(cases) + 1
 
 
-def main() -> int:
+def _check_base_cases() -> tuple[int, int]:
     bad = 0
     total = 0
-    # Тест гоняет боевого сторожа сотни раз, и часть путей — БЕЗ конфига, то
-    # есть с боевым LOG_DIR по умолчанию. Без этой переменной прогон засорял
-    # журнал отмен: 137 записей за час, из них ~120 наделал сам тест, и метрика
-    # «сколько раз сторож помешал работе» врала в разы (10.09.2026).
-    # Проба следа ниже снимает переменную у себя — ей запись как раз нужна.
-    os.environ["HARNESS_GUARD_NOLOG"] = "1"
-
     with tempfile.TemporaryDirectory() as tmp:
         env_чисто = среда_без_ротации(tmp)
         for want, name, cmd in CASES:
@@ -5047,11 +5033,12 @@ def main() -> int:
         else:
             print("  ок  БОЛЬНОЙ СЛУЧАЙ: данных учёта нет — правил учёта нет (fail-open)")
 
-    for check_gate in (check_gate_cases, check_deploy_force_hook, check_own_deadline, check_linear_prefixes):
-        gate_bad, gate_paths = check_gate()
-        bad += gate_bad
-        total += gate_paths
+    return bad, total
 
+
+def _check_input_and_packs() -> tuple[int, int]:
+    bad = 0
+    total = 0
     # не-Bash и битый вход не должны мешать
     total += 1
     if run("что угодно", tool="Read") != 0:
@@ -5166,7 +5153,35 @@ def main() -> int:
         print("  ПЛОХО  запреты.list мобильной возможности не найден рядом — правила не проверены")
         bad += 1
         total += 1
+    return bad, total
 
+
+def check_forks() -> tuple[int, int]:
+    """Прибор самой пробы: оборванная часть и расхождение fork с запуском с нуля — неудача, а не тишина."""
+    quiet = dict(os.environ, HARNESS_GUARD_NOLOG="1")
+
+    def judge(body: str) -> str:
+        fake.write_text(f"import os, sys\nstart = os.getpid()\ncase = sys.stdin.read()\nforked = os.getpid() != start\n{body}\n")
+        try:
+            return " ".join(str(guard_forks.run(["python3", str(fake)], case, quiet).returncode) for case in ("ls", "rm", "ls", "rm"))
+        except RuntimeError as error:
+            return str(error).partition(", ")[0]
+
+    with tempfile.TemporaryDirectory() as yard, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        fake = pathlib.Path(yard, "guard.py")
+        rows = [("коды те же, что с нуля", judge("print(forked)\nsys.exit(2 * (case == 'rm'))"), "0 2 0 2"),
+                ("код разошёлся", judge("sys.exit((case == 'rm') * (5 if forked else 2))"), "запуск с нуля дал код 2"),
+                ("потомок убит", judge("if case == 'rm' and forked: os.kill(os.getpid(), 9)"), "запуск с нуля дал код 0"),
+                ("часть упала", guard_forks.run_parts([lambda: (0, 5), lambda: 1 // 0, lambda: (0, 7)]), (1, 12)),
+                ("часть вышла без итога", guard_forks.run_parts([lambda: (0, 5), lambda: os._exit(0)]), (1, 5))]
+    for name, got, want in rows:
+        print(f"  {'ок ' if got == want else 'ПЛОХО'} потомки: {name} — {got}")
+    return sum(got != want for _, got, want in rows), len(rows)
+
+
+def _check_live_pytest() -> tuple[int, int]:
+    bad = 0
+    total = 0
     # В-3 живьём: при РАБОТАЮЩЕМ pytest настоящая команда блокируется,
     # а grep по слову pytest — нет (паттерн заякорен на позицию команды).
     # Здесь ps настоящий: условие создано самой пробой, чужой прогон рядом его не портит.
@@ -5196,71 +5211,31 @@ def main() -> int:
         fake.terminate()
         fake.wait()
 
-    bad += проверить_прогон_в_сессии()
-    _плохо_т, _путей_т = проверить_гнездо_tmux()
-    bad += _плохо_т
-    total += _путей_т
-    _плохо_у, _путей_у = проверить_гнездо_по_uid()
-    bad += _плохо_у
-    total += _путей_у
-    _плохо_п, _путей_п = проверить_подсказку_pgrep()
-    bad += _плохо_п
-    total += _путей_п
-    _плохо_с, _путей_с = проверить_совет_проходит()
-    bad += _плохо_с
-    total += _путей_с
-    _плохо_н, _путей_н = проверить_подсказку_носителя()
-    bad += _плохо_н
-    total += _путей_н
-    _плохо, _путей = проверить_публикацию_мимо_двери()
-    bad += _плохо
-    total += _путей
-    _плохо_к, _путей_к = проверить_коммит_мимо_обёртки()
-    bad += _плохо_к
-    total += _путей_к
-    _плохо_м, _путей_м = проверить_пробу_мимо_места()
-    bad += _плохо_м
-    total += _путей_м
-    _плохо_чт, _путей_чт = map(sum, zip(проверить_чтение_секретов(), check_door_traces()))
-    bad += _плохо_чт
-    total += _путей_чт
-    _плохо_сеть, _путей_сеть = проверить_сеть_мимо_двери()
-    bad += _плохо_сеть
-    total += _путей_сеть
-    _плохо_г, _путей_г = проверить_гашение_по_выборке()
-    bad += _плохо_г
-    total += _путей_г
-    _плохо_c11, _путей_c11 = проверить_дерево_c11()
-    bad += _плохо_c11
-    total += _путей_c11
-    _плохо_уд, _путей_уд = проверить_удаление_помощника()
-    bad += _плохо_уд
-    total += _путей_уд
-    _плохо_сб, _путей_сб = проверить_сброс_дерева()
-    bad += _плохо_сб
-    total += _путей_сб
-    _плохо_д, _путей_д = проверить_дверь_previous()
-    _плохо_дан, _путей_дан = проверить_дверь_dannyh()
-    bad += _плохо_д
-    total += _путей_д
-    bad += _плохо_дан
-    total += _путей_дан
-    for check_holes in (check_protected_paths, check_delete_door_targets, check_docker_volumes_and_force_push,
-                        lambda: guard_live_project_cases.check(run, ГВАРД), lambda: guard_protected_cases.check(run, ГВАРД), check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes,
-                        check_train_log_writes, check_train_consent_writer,
-                        check_train_doors_wrapped, check_code_brakes, check_escaped_comment, check_events_door_consent_logs, проверить_окружение_контейнера, проверить_фон_за_выводом,
-                        lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил), lambda: guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases)):
-        holes_bad, holes_paths = check_holes()
-        bad += holes_bad
-        total += holes_paths
-    total += len(ФОНОВЫЕ_СЛУЧАИ)
+    return bad, total
 
-    плохо_пуш, путей_пуш = check_push_subject_hook()
-    bad += плохо_пуш
-    total += путей_пуш
-    bad += прогоны_ворот()
-    total += ЧИСЛО_ПУТЕЙ_ВОРОТ
 
+def main() -> int:
+    guard_parts = (
+        _check_base_cases, check_gate_cases, check_deploy_force_hook, check_own_deadline, check_linear_prefixes,
+        _check_input_and_packs, lambda: (проверить_прогон_в_сессии(), len(ФОНОВЫЕ_СЛУЧАИ)),
+        проверить_гнездо_tmux, проверить_гнездо_по_uid, проверить_подсказку_pgrep, проверить_совет_проходит,
+        проверить_подсказку_носителя, проверить_публикацию_мимо_двери, проверить_коммит_мимо_обёртки,
+        проверить_пробу_мимо_места, проверить_чтение_секретов, check_door_traces, проверить_сеть_мимо_двери,
+        проверить_гашение_по_выборке, проверить_дерево_c11, проверить_удаление_помощника, проверить_сброс_дерева,
+        проверить_дверь_previous, проверить_дверь_dannyh, check_protected_paths, check_delete_door_targets,
+        check_docker_volumes_and_force_push, lambda: guard_live_project_cases.check(run, ГВАРД),
+        lambda: guard_protected_cases.check(run, ГВАРД), check_consent_log_writes,
+        lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes, check_train_log_writes,
+        check_train_consent_writer, check_train_doors_wrapped, check_code_brakes, check_escaped_comment,
+        check_events_door_consent_logs, проверить_окружение_контейнера, проверить_фон_за_выводом,
+        lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил),
+        check_push_subject_hook, lambda: (прогоны_ворот(), ЧИСЛО_ПУТЕЙ_ВОРОТ),
+    )
+    # Живой pytest — отдельно и до остальных: рядом с ним ворота выката сочли бы машину занятой и пропустили свои пути.
+    counts = [check_forks(), guard_forks.run_parts((_check_live_pytest,)), guard_forks.run_parts(guard_parts),
+              # Запасной суд — самая долгая часть: он сам делит свои команды между теми же процессами.
+              guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases)]
+    bad, total = map(sum, zip(*counts))
     print(f"\nвсего путей: {total}, неудач: {bad}")
     return 1 if bad else 0
 
@@ -5548,6 +5523,12 @@ def прогоны_ворот() -> int:
 if __name__ == "__main__":
     # SIGTERM питон обрывает без finally: стенды в /tmp и /var/tmp оставались бы лежать.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # Тест гоняет боевого сторожа сотни раз, и часть путей — БЕЗ конфига, то
+    # есть с боевым LOG_DIR по умолчанию. Без этой переменной прогон засорял
+    # журнал отмен: 137 записей за час, из них ~120 наделал сам тест, и метрика
+    # «сколько раз сторож помешал работе» врала в разы (10.09.2026).
+    # Проба следа ниже снимает переменную у себя — ей запись как раз нужна.
+    os.environ["HARNESS_GUARD_NOLOG"] = "1"
     # Группа случаев отдельно: весь прогон сторожа долог для приёмки одной задачи.
     groups = {
         "дорога": (lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил),), "цели": (check_delete_door_targets,),
@@ -5560,7 +5541,7 @@ if __name__ == "__main__":
         "секреты": (проверить_чтение_секретов, check_door_traces),
         "окружение": (проверить_окружение_контейнера, проверить_фон_за_выводом),
         "защита": (check_protected_paths,), "выборка": (проверить_гашение_по_выборке,),
-        "входящие": (check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes), "запасной": (lambda *only: guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases, *only),), "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
+        "входящие": (check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes), "запасной": (lambda *only: guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases, *only),), "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "потомки": (check_forks,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
     }
     if sys.argv[1:2] == ["--случай"] and sys.argv[2:3] and sys.argv[2] in groups:
         # Доводы после имени группы берёт сама группа (сброс — имя одного стенда).

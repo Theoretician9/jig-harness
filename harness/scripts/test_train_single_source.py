@@ -91,7 +91,6 @@ SLICE_NAMES = re.compile(r'TRAIN_SLICE_(PROJECT|PACKAGE)=|["\']срез_(про�
 SLICE_SOURCES = re.compile(r'rev-parse|train_journal_find|\brows\(')
 CALLS_TAGS = re.compile(r"\brelease_tags\b")
 CALLS_CUT = re.compile(r'\bcut_slice\b|train_journal\.py"?\s+cut\b')
-SELFTEST_START = re.compile(r'^if \[ "\$\{1:-\}" = "--selftest" \]; then')
 # Определения-потребители: файл, где есть одно из них, обязан звать общий модуль.
 TAG_CONSUMERS = re.compile(r'^\s*(def (previous_release|прошлый_тег|release_steps)\(|(train_previous_release|lock_typical_copy)\(\) \{)')
 CUT_CONSUMERS = re.compile(r'^\s*(def (journal_cut|carried)\(|(train_cut_slice|checklist_live)\(\) \{)')
@@ -118,18 +117,9 @@ def product_sources() -> list[Path]:
 
 
 def code_lines(path: Path) -> list[tuple[int, str]]:
-    """Строки кода без комментариев; у publish.sh — без блока --selftest (до его «fi»)."""
-    lines, in_selftest = [], False
-    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        if SELFTEST_START.match(line):
-            in_selftest = True
-        if in_selftest:
-            in_selftest = line != "fi"
-            continue
-        if line.lstrip().startswith("#"):
-            continue
-        lines.append((number, line))
-    return lines
+    """Строки кода без комментариев и без самотеста двери."""
+    return [(number, line) for number, line in demon_parts.product_lines(path.read_text(encoding="utf-8", errors="replace"))
+            if not line.lstrip().startswith("#")]
 
 
 def rel(path: Path) -> str:

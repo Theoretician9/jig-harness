@@ -503,7 +503,7 @@
   - "mq-presubmit-"          # scripts/lib/merge_queue_presubmit.py
   - "pre-commit-runner-"     # scripts/pre-commit-runner.py:111
   - "promise-carriers-"      # scripts/check-promise-carriers.py:240
-  - "publish-typical-run-"   # scripts/publish.sh:112
+  - "publish-typical-run-"   # scripts/publish.sh:121
   - "publish-typical-toy-"   # scripts/lib/publish_typical.sh
   - "mq-judge-"              # scripts/lib/merge_queue_gates.py: живёт весь суд master на runner
   - "harness-outgoing-"      # scripts/lib/outgoing_secrets.py: живёт одну проверку уходящих слов

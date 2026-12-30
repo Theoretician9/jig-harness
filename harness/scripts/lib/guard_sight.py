@@ -158,7 +158,7 @@ def _окружение_на_вид(cmd: str) -> bool:
 _ТОМА_НА_ВИД = ((re.compile(r"\bvolume\s"), re.compile(r"\b(?:rm|remove|prune)\b")),
                 (re.compile(r"\b(?:down|rm|remove|prune)\b"), re.compile(r"\s-(?:-volumes\b|\w*v)")))
 _ПОДЪЁМ_НА_ВИД = (re.compile(r"\bcompose\b"), re.compile(r"\s(?:up|pull)\b"))
-_LIVE_AT_SIGHT = re.compile(r"(?<![\w-])(?:down|rm|remove|kill|unlink|shred|truncate|delete\s+from)(?![\w-])|-delete\b", re.IGNORECASE)
+_LIVE_AT_SIGHT = re.compile(r"(?<![\w-])(?:down|rm|remove|kill|rename|unlink|shred|truncate|delete\s+from)(?![\w-])|-delete\b", re.IGNORECASE)
 
 
 _CHANGE_AT_SIGHT = re.compile(r"(?<![\w-])(?:stop|start|restart|exec|pause|unpause|update|rename|cp|run|create|commit|export|attach|diff|connect|disconnect|build|tag|import|load|up|pull|prune|xargs)(?![\w-])")
@@ -275,6 +275,27 @@ def _path_at_sight(text: str) -> bool:
     return False
 
 
+# Кого звено docker стирает: `rm` и `kill` — все слова после глагола, `exec` — первое, compose — имя после -p.
+_INTO_CONTAINER_AT_SIGHT = re.compile(r"(?<![\w./-])(?:down|rm|remove|kill|rename|exec)(?![\w-])|\srun\s.*\s(?:-\w*v|--volume|--mount)")
+_TARGETS_AT_SIGHT = tuple(re.compile(r"[\s({]*(?:sudo\s+)?docker" + form) for form in (
+    r"\s+(?:container\s+)?(?:rm|remove|kill|rename)((?:\s+(?!\d>)[\w./-]+)+)\s*(?:\d?>\s*(?:/dev/null)?\s*)?$",
+    r"\s+(?:container\s+)?exec(?:\s+-(?:[uwe]\s+\S+|[itd]+))*(\s+[\w.-]+)\s",
+    r"(?:\s+|-)compose\s+-p(\s+[\w.-]+)(?=\s)(?!.*\s(?:-p|--project-name))"))
+
+
+def _hidden_target_at_sight(text: str) -> bool:
+    """Есть ли звено docker, которое сносит контейнер или входит в него, а из слов не видно, что все его цели — стенды."""
+    for link in re.split(r"[\n;|&]", text.translate(_QUOTES_AT_SIGHT)):
+        # Глагол и саму программу прячет и переменная: `$D rm -f x`, `docker $v x`.
+        if not (("docker" in link or _RUNS_VARIABLE.search(link)) and _INTO_CONTAINER_AT_SIGHT.search(link) or re.search(r"\bdocker\s+\$", link)):
+            continue
+        found = next(filter(None, (form.match(link) for form in _TARGETS_AT_SIGHT)), None)
+        names = [word for word in found[1].split() if not word.startswith("-")] if found else []
+        if not names or not all(map(_names_a_stand, names)):
+            return True
+    return False
+
+
 def _live_project_at_sight(cmd: str) -> bool:
     """Стирающее слово рядом с docker, у PROTECTED_PROJECTS — и любое меняющее, а боевой проект назван командой или местом запуска. Рассказ в heredoc не судится."""
     text, strict = _executed_text(cmd), _protected_projects()
@@ -288,6 +309,8 @@ def _live_project_at_sight(cmd: str) -> bool:
     names = strict
     if erases:
         live = _live_project()
+        if live.unread and _hidden_target_at_sight(text):
+            return True
         names = {name.lower() for name in live.projects | live.containers | live.volumes}
     places = f"{text}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}".lower()
     return any(re.search(rf"(?:(?<![a-z0-9])|(?<=\s-p)){re.escape(name)}(?![a-z0-9])", places) for name in names)

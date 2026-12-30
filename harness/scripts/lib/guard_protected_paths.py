@@ -141,12 +141,16 @@ def _code_danger(code: str, scene: _Scene) -> str | None:
 def _dotenv(path: str) -> dict[str, str] | None:
     """Переменные файла .env; не прочитан — None."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.read(_COMPOSE_MAX_BYTES).splitlines()
+        lines = _regular_text(path, limit=_COMPOSE_MAX_BYTES).splitlines()
     except (OSError, ValueError):
         return None
     pairs = (re.match(r"""\s*(?:export\s+)?(\w+)\s*[=:]\s*(?:"([^"]*)"|'([^']*)'|(.*?))\s*(?:\s#.*)?$""", line) for line in lines)
     return {pair[1]: pair[2] or pair[3] or pair[4] or "" for pair in pairs if pair}
+
+
+def _hidden_dotenv(path: str) -> bool:
+    """На месте .env канал, устройство или гнездо: значения есть, но не видны. Каталог compose пропускает сам."""
+    return os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path)
 
 
 def _interpolated(text: str, values: dict[str, str]) -> str:
@@ -175,12 +179,12 @@ def _compose_files(options: dict[str, list[str]], env: dict[str, str], scene: _S
     """Файлы compose так, как их найдёт он сам: -f, COMPOSE_FILE, иначе каталог проекта и выше."""
     place = scene.place or "/"
     outer = {**os.environ, **scene.exported, **env}
-    named = options.get("-f", []) + options.get("--file", []) or [name for name in outer.get("COMPOSE_FILE", "").split(":") if name]
+    named = options.get("-f") or [name for name in outer.get("COMPOSE_FILE", "").split(":") if name]
     folder = _реальный_путь(options["--project-directory"][-1], place) if options.get("--project-directory") else ""
     paths = [_реальный_путь(name, place) for name in named]
     if not named:
         look = folder or os.path.realpath(place)
-        while not (paths := [path for name in _COMPOSE_FILES if os.path.isfile(path := os.path.join(look, name))]) and look != "/":
+        while not (paths := [path for name in _COMPOSE_FILES if os.path.exists(path := os.path.join(look, name))]) and look != "/":
             look = os.path.dirname(look)
     folder = folder or (os.path.dirname(paths[0]) if paths else os.path.realpath(place))
     values, hidden = {}, scene.place is None or any(name == "-" or "$" in name for name in named)
@@ -188,15 +192,17 @@ def _compose_files(options: dict[str, list[str]], env: dict[str, str], scene: _S
         found = _dotenv(_реальный_путь(name, place))
         hidden |= found is None
         values |= found or {}
-    values = {**(values if options.get("--env-file") else _dotenv(os.path.join(folder, ".env")) or {}), **outer}
+    if not options.get("--env-file"):
+        dotenv = os.path.join(folder, ".env")
+        values, hidden = _dotenv(dotenv) or {}, hidden or _hidden_dotenv(dotenv)
+    values = {**values, **outer}
     specs = []
     for path in paths:
         try:
             import yaml_fast
             if os.path.getsize(path) > _COMPOSE_MAX_BYTES:
                 raise ValueError("файл длиннее предела")
-            with open(path, encoding="utf-8") as fh:
-                spec = yaml_fast.load_compose(fh) or {}
+            spec = yaml_fast.load_compose(_regular_text(path)) or {}
             specs.append(spec if isinstance(spec, dict) else {})
         except Exception:           # чужой вид файла не роняет сторожа: что в нём, не видно
             hidden = True
@@ -205,8 +211,7 @@ def _compose_files(options: dict[str, list[str]], env: dict[str, str], scene: _S
 
 def _compose_project(options: dict[str, list[str]], env: dict[str, str], scene: _Scene) -> tuple[str | None, _ComposeFiles | None]:
     """(опасность проекта, прочитанные файлы). Порядок имени — как у compose: -p, COMPOSE_PROJECT_NAME, name:, каталог."""
-    explicit = (options.get("-p") or options.get("--project-name")
-                or [env.get("COMPOSE_PROJECT_NAME") or scene.exported.get("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_PROJECT_NAME", "")])[-1]
+    explicit = (options.get("-p") or [env.get("COMPOSE_PROJECT_NAME") or scene.exported.get("COMPOSE_PROJECT_NAME") or os.environ.get("COMPOSE_PROJECT_NAME", "")])[-1]
     if explicit:
         names = _expanded(explicit, scene)
         known = [name if _UNKNOWN.search(name) or name == _OWN else _имя_compose(name) for name in names]

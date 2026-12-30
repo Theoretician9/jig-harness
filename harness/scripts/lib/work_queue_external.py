@@ -8,15 +8,16 @@
 ОЧЕРЕДЬ_МУТАЦИЙ = "очередь-мутаций"
 ВИД_ВЫПУСКА = "публикация"
 ДВЕРЬ_ВЫПУСКА = b"scripts/publish.sh"
+RETESTS_MEMORY = Path(parallel_tasks.CARDS_MEMORY).with_name("retests.json")
+
+
+def _git(корень: str, *доводы: str) -> str:
+    """Вывод git; отказ — исключение: «не ответил» и «коммитов нет» — разные ответы."""
+    return subprocess.run(["git", "-C", корень, *доводы], capture_output=True, text=True, timeout=10, check=True).stdout
 
 
 def _git_после(корень: str, после: float, *доводы: str) -> list[str]:
-    try:
-        вышло = subprocess.run(["git", "-C", корень, "log", f"--since=@{int(после)}", *доводы],
-                               capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return вышло.stdout.split("\x02") if вышло.returncode == 0 else []
+    return _git(корень, "log", f"--since=@{int(после)}", *доводы).split("\x02")
 
 
 def повтор_приёмки(задача: dict, журналы: Path, корень: str, history=None) -> str | None:
@@ -45,6 +46,49 @@ def повтор_приёмки(задача: dict, журналы: Path, кор
         if sha:
             return f"повтор приёмки: после провала коммит {sha} в пробу — помощник не нужен"
     return None
+
+
+def retests(failed: list[dict], logs: Path, root: str, history=None) -> dict[str, str]:
+    """{id: причина} провалов, после которых карточку или её пробу правили.
+
+    На карточку до двух `git log`, а хук конца хода спрашивает это каждый раз. Ответ помнится,
+    пока те же HEAD, время провала и команда; отказ git не запоминается.
+    """
+    def ask(card: dict) -> str | None:
+        return повтор_приёмки(card, logs, root, history)
+
+    if history is not None:
+        return {card.get("id"): why for card in failed if (why := ask(card))}
+
+    def question(card: dict) -> list:
+        try:
+            moment = (logs / "priyomka" / f"{card.get('id')}.вывод").stat().st_mtime
+        except OSError:
+            moment = None
+        return [moment, str((card.get("проверка") or {}).get("команда") or "")]
+
+    def answered(card: dict) -> list | None:
+        asked = question(card)
+        try:
+            return [asked, ask(card)]
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    try:
+        head = _git(root, "rev-parse", "HEAD").strip()
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    kept = paper_versions.read_json(logs / RETESTS_MEMORY)
+    answers = kept["answers"] if kept.get("head") == head else {}
+    new = [card for card in failed if answers.get(card["id"], [None])[0] != question(card)]
+    if new:
+        for card in new:
+            answers.pop(card["id"], None)
+        with ThreadPoolExecutor(8) as pool:
+            answers.update({card["id"]: answer for card, answer in zip(new, pool.map(answered, new)) if answer})
+        with contextlib.suppress(OSError):      # память ускоряет, для ответа не нужна
+            paper_versions.write_json(logs / RETESTS_MEMORY, {"head": head, "answers": answers})
+    return {card["id"]: answers[card["id"]][1] for card in failed if answers.get(card["id"], [0, None])[1]}
 
 
 def _конверты(путь: Path) -> list[dict]:
@@ -145,8 +189,5 @@ def внешние_ожидания(data: dict, history=None) -> dict[str, str]:
     провалы = [задача for line in data.get("lines") or [] for задача in line.get("tasks") or []
                if задача.get("status") == "test" and задача.get("провал_проверки")]
     итог.update(stale_alert_failures(провалы, журналы))
-    # На карточку до двух `git log`: подряд они стоили 8–16 с на нагруженной машине.
-    with ThreadPoolExecutor(8) as пул:
-        причины = пул.map(lambda задача: повтор_приёмки(задача, журналы, корень, history), провалы)
-        итог.update({з.get("id"): п for з, п in zip(провалы, причины) if п})
+    итог.update(retests(провалы, журналы, корень, history))
     return итог

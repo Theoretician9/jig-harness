@@ -62,6 +62,9 @@ TRAIN_STOPS = (
     ("устройство-самотест", "scripts/compare-with-package.py"),
     ("доустановка", "scripts/lib/layout_parts.sh"),
     ("установка: один список предпосылок", "scripts/lib/layout_parts.sh"),
+    ("двери согласия", "scripts/publish.sh"),
+    ("слово владельца: носитель", "scripts/publish.sh"),
+    ("слово владельца: носитель", "scripts/lib/publish_train.sh"),
 )
 # Стенд этой пробы — копии живых файлов: новый импорт в любом из них роняет её, и поезд не уходит.
 TREES_PROBE = "scripts/test_tg_send_commit_trees.sh"

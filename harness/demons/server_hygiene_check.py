@@ -54,7 +54,8 @@ PROJECT_DIR — то есть из каталога ХАРНЕСА. Осмотр
    Prometheus: выше 80% — сервис вырос, ниже 20% — потолок ни от чего не
    защищает.
 
-5. **Машина:** место на диске, своп, свободная память, нагрузка за 5 минут,
+5. **Машина:** место на диске, своп, свободная память, нагрузка за 5 минут
+   (без той части, что объясняет работа харнеса по журналу диспетчера процессов),
    vm.swappiness.
 
 6. **Сертификаты сайтов** (CERT_HOSTS) — живым рукопожатием, а не файлом в
@@ -102,6 +103,8 @@ def _загрузчик():
 _конф = _загрузчик()
 import docker_road  # noqa: E402 — scripts/lib в пути после загрузчика
 import layout_shelter  # noqa: E402
+import process_library  # noqa: E402
+import process_load  # noqa: E402
 INSTALL_CONF = Path(_конф.путь_install_conf())
 HARNESS_CONF = Path(_конф.путь_harness_conf())
 
@@ -235,6 +238,8 @@ try:
     # не быть вовсе, и тогда проверка свопа молчит, а память кончается молча.
     ПОРОГ_ПАМЯТИ = int(КОНФИГ.get("MEM_MIN_FREE_PCT", "10"))
     ПОРОГ_НАГРУЗКИ = float(КОНФИГ.get("LOAD_MAX_PER_CPU", "2.0"))
+    SPIN_MIN_CPU_S = int(КОНФИГ.get("SPIN_MIN_CPU_SEC", "7200"))
+    SPIN_MIN_SHARE = float(КОНФИГ.get("SPIN_MIN_SHARE", "0.5"))
     # За сколько дней до конца срока сертификата звать владельца: выпуск
     # Let's Encrypt идёт за 30 дней, и 14 — это уже «обновление не прошло».
     ПОРОГ_СЕРТИФИКАТА = int(КОНФИГ.get("CERT_MIN_DAYS", "14"))
@@ -452,6 +457,37 @@ def тревога_диска_отправлена(сейчас: float | None = 
     return когда.astimezone().strftime("%H:%M") if 0 <= возраст_ч < повтор_ч else None
 
 
+LOADAVG = Path("/proc/loadavg")
+LOAD_WINDOW_H = 1 / 6
+LOAD_COVER_MIN_S = 300      # меньше половины окна — диспетчер стоял или замеры негодны
+
+
+def harness_share() -> float | None:
+    """Доля процессора машины, занятая работой харнеса за последние 10 минут, по журналу диспетчера
+    процессов; журнала нет или он отстал — None. Свободный процессор и чужие процессы в долю не входят."""
+    now = dt.datetime.now().timestamp()
+    seen = process_load.aggregate(process_load.read_since(_конф.log_dir(), "process-load", now - LOAD_WINDOW_H * 3600),
+                                  now, LOAD_WINDOW_H)
+    if seen["covered_с"] < LOAD_COVER_MIN_S:
+        return None
+    # Без слоя установки: в нём бывают процессы продукта, а их нагрузка — повод.
+    library = json.loads((process_library._каталог_конфигов() / "process-library.json").read_text(encoding="utf-8"))
+    ours = {record["id"] for record in library["процессы"] if record["класс"] != "сторонний"}
+    return sum(used["cpu_с"] for name, used in seen["ids"].items() if name in ours) / seen["capacity_с"]
+
+
+def spinning(run) -> list[str]:
+    """Процессы, занятые всю жизнь: один цикл порога нагрузки не достигает, а доля харнеса его прячет.
+    Командная строка не спрашивается: в доводах бывают секреты."""
+    done = run(("ps", "-eo", "pid=,etimes=,times=,comm="), capture_output=True, text=True, timeout=10)
+    rows = [line.split(None, 3) for line in done.stdout.splitlines()]
+    if done.returncode or not rows:
+        raise RuntimeError(f"ps ответил кодом {done.returncode}, строк {len(rows)}")
+    return [f"процесс {pid} ({name}) крутится без остановки: {int(used) / 3600:.1f} ч процессора за {int(age) / 3600:.1f} ч жизни"
+            for pid, age, used, name in rows
+            if int(used) > SPIN_MIN_CPU_S and int(used) > SPIN_MIN_SHARE * int(age)]
+
+
 def проверить_машину(запуск=subprocess.run) -> list[str]:
     беды: list[str] = []
     try:
@@ -487,13 +523,24 @@ def проверить_машину(запуск=subprocess.run) -> list[str]:
     try:
         # Пятиминутное среднее, а не мгновенное: минутное скачет от любой
         # сборки и звало бы владельца на пустом месте.
-        за_пять = float(Path("/proc/loadavg").read_text().split()[1])
+        за_пять = float(LOADAVG.read_text().split()[1])
         ядер = os.cpu_count() or 1
         if за_пять > ПОРОГ_НАГРУЗКИ * ядер:
-            беды.append(f"нагрузка за 5 минут {за_пять:.2f} на {ядер} ядра "
-                        f"(порог {ПОРОГ_НАГРУЗКИ} на ядро)")
+            # Смена и помощники держат нагрузку выше порога часами: повод — та её часть, что не их.
+            доля = harness_share()
+            слова = (f"нагрузка за 5 минут {за_пять:.2f} на {ядер} ядра (порог {ПОРОГ_НАГРУЗКИ} на ядро), "
+                     + ("чем занят процессор, не измерено" if доля is None
+                        else f"работа харнеса занимает {доля:.0%} процессора"))
+            if за_пять * (1 - (доля or 0)) > ПОРОГ_НАГРУЗКИ * ядер:
+                беды.append(слова)
+            else:
+                print(f"  ({слова}: не тревога)")
     except Exception:                                       # noqa: BLE001
         беды.append("нагрузка: замерить не вышло")
+    try:
+        беды += spinning(запуск)
+    except Exception as error:                              # noqa: BLE001
+        беды.append(f"зациклившиеся процессы: не проверено ({error})")
     try:
         s = int(Path("/proc/sys/vm/swappiness").read_text().strip())
         if s > СВАППИНЕСС:
@@ -638,6 +685,61 @@ def _shelter_cases(check) -> None:
         finally:
             os.environ.clear()
             os.environ.update(before)
+
+
+def _load_cases(check) -> None:
+    """Повод тревоги о нагрузке — та её часть, которую не объясняет работа харнеса."""
+    import tempfile
+    cores = os.cpu_count() or 1
+
+    def alarms(groups: dict, minutes_ago: int = 0) -> int:
+        """Тревог о нагрузке при 3,25 на ядро и замерах диспетчера; groups — {процесс: доля ёмкости}."""
+        with tempfile.TemporaryDirectory(prefix="hygiene-load-") as stand:
+            loadavg, now = Path(stand, "loadavg"), dt.datetime.now().astimezone()
+            loadavg.write_text(f"1.0 {3.25 * cores} 1.0 1/1 1\n", encoding="utf-8")
+            rows = [{"ts": (now - dt.timedelta(minutes=minutes_ago + n)).isoformat(timespec="seconds"),
+                     "event": "process.sample", "data": {"окно_с": 60, "ядер": 8, "остаток": {}, "группы": [
+                         {"id": name, "cpu_с": 60 * 8 * share, "rss_мб": 1.0} for name, share in groups.items()]}}
+                    for n in range(9, -1, -1)]
+            Path(stand, "process-load.jsonl").write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+            before = globals()["LOADAVG"], os.environ.get("LOG_DIR")
+            globals()["LOADAVG"], os.environ["LOG_DIR"] = loadavg, stand
+            try:
+                return sum("нагрузка" in trouble for trouble in проверить_машину())
+            finally:
+                globals()["LOADAVG"] = before[0]
+                os.environ.pop("LOG_DIR") if before[1] is None else os.environ.update(LOG_DIR=before[1])
+
+    check("БОЛЬНОЙ 28–30.12: процессор заняли смена и помощники — не тревога", 0,
+          alarms({"helpers": 0.35, "claude-session-commands": 0.3, "release-train": 0.2, "cgroup-корень": 0.04}))
+    check("НАСТОЯЩАЯ БЕДА: нагрузка держится, работы харнеса нет — тревога", 1, alarms({"miner.service": 0.95}))
+    check("чужое делит процессор с харнесом поровну — тревога", 1, alarms({"helpers": 0.35, "miner.service": 0.6}))
+    check("процессор свободен, а нагрузка держится (ждут диска) — тревога", 1, alarms({"helpers": 0.1}))
+    check("диспетчер процессов давно не меряет — тревога, как без замера", 1, alarms({"helpers": 0.9}, minutes_ago=30))
+
+
+def _spin_cases(check) -> None:
+    """Зациклившийся процесс; строки — вид `ps -eo pid=,etimes=,times=,comm=` с живой машины."""
+    calm = "     71  532182   16637 kcompactd0\n"
+
+    def said(rows: str, code: int = 0) -> list[str]:
+        def answer(command, **_):
+            is_ps = command[0] == "ps"
+            return subprocess.CompletedProcess(command, code if is_ps else 0, rows if is_ps else "Use%\n 1%\n", "")
+        return [trouble for trouble in проверить_машину(answer) if "процесс" in trouble]
+
+    found = said(calm + "3901234   10800   10790 python3\n")
+    check("БОЛЬНОЙ: процесс крутится три часа — тревога с pid, именем и часами", (1, True),
+          (len(found), all(word in "".join(found) for word in ("3901234", "python3", "3.0 ч"))))
+    check("потоки заняли больше ядра — тревога", 1, len(said("3901234   10800   40000 node\n")))
+    check("БОЛЬНОЙ: машина загружена, циклу досталось 0,83 ядра (замер: 58 с из 70) — тревога", 1,
+          len(said("3901234   10800    8949 python3\n")))
+    check("долгий процесс занят на 0,18 ядра — молчание", [], said("3901234   86400   15552 node\n"))
+    check("живёт шестые сутки, занят на 3 % — молчание", [], said(calm))
+    check("на полном ядре, но моложе двух часов — молчание", [], said("3901234    7000    6990 python3\n"))
+    check("ps не ответил — «не проверено», а не «чисто»", True, "не проверено" in "".join(said("", code=1)))
+    check("ps ответил пусто — «не проверено»", True, "не проверено" in "".join(said("")))
 
 
 def _самотест() -> int:
@@ -922,6 +1024,8 @@ def _самотест() -> int:
 
     проба("запас сторожа без укладки — код 1, карточка смене", 1, _код([здоровый], shelter=["запас"]))
     _shelter_cases(проба)
+    _load_cases(проба)
+    _spin_cases(проба)
 
     print(f"самотест: всё зелено (проб {всего})" if not плохо else f"самотест: красных {плохо} из {всего}")
     return 1 if плохо else 0

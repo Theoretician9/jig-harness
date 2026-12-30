@@ -39,6 +39,12 @@
      замера — называет в stderr строкой `не прогнано, тяжёлые…`: её гонит постоянный прогон master.
      При `--поезд` правило молчит; `--поезд --тяжёлые-предметы` — только тяжёлые пробы правила,
      отдельная ступень прогона master. Файлы `читатели_по_ключу:` правило не судит — их судят читатели ключа.
+  9. диапазон добавил в F импорт (import, source) файла дерева, а проба кладёт в свой стенд поимённо
+     (cp, shutil.copy, ссылка) сам F или файл, который импортирует F: нового соседа в стенде нет.
+     Правка F без нового импорта пробу не берёт. Правило входит и в `--прямые`; берёт пробы с медианой
+     замеров не больше `выбор: стенд_до_с` (release-train.yaml). Дольше или без замера — строка
+     `не прогнано, долгие…` в stderr: цена неизвестна, а новую пробу и так берёт правило 1. С `--всё`
+     порога нет; при `--поезд` и без диапазона (`--файлы`, `--наборы`) правило молчит.
 Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
 объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
 судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
@@ -99,6 +105,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
 import demon_parts  # noqa: E402
+import stand_copies  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 GATES = "scripts/gates.sh"
@@ -335,6 +342,10 @@ def rule_door(check: Check, f: str, inputs: dict) -> bool:
     return f in inputs["doors"].get(check_file(check.words), ())
 
 
+def rule_stand(check: Check, f: str, inputs: dict) -> bool:
+    return f in inputs["stands"].get(check.name, ())
+
+
 DECLARED_LABEL, READS_LABEL = "объявление ворот", "читает объявления"
 CONVERGE_RULE = ("сходимость", rule_converge)
 
@@ -366,14 +377,16 @@ RULES = (
     ("кто зовёт", rule_called),
     ("читает файл", rule_reads),
     ("предмет двери", rule_door),
+    ("кладёт в стенд", rule_stand),
     CONVERGE_RULE,
 )
 
 
 # Правила, где проверка названа самой правкой: файл пробы, её самотест, входы проб, новый файл
-# (сверщики реестров судят его дёшево), предмет двери подмены. «Кто зовёт» и входы механизма сюда не входят — они дают
+# (сверщики реестров судят его дёшево), предмет двери подмены, новый импорт файла стенда. «Кто зовёт» и входы механизма сюда не входят — они дают
 # основную массу выбора.
-DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "предмет двери", "входы проб", "новый файл")) + (CONVERGE_RULE,)
+DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "предмет двери", "кладёт в стенд",
+                                                   "входы проб", "новый файл")) + (CONVERGE_RULE,)
 
 # Правила без графа вызовов, переписи читателей и дверей — одна секунда на всё дерево. Ими предпроверка
 # очереди (merge-queue.py) решает, какие из `предпроверка_по_входам:` звать: сверка реестра, чей вход
@@ -414,7 +427,7 @@ def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):
 def select(checks: list, files: list, always_all: list, inputs: dict, heavy: bool, direct: bool = False) -> list:
     """Строки (проверка, правило, файл) в порядке gates.sh."""
     regular = [c for c in checks if heavy or not c.heavy or c.name in inputs["converge"]]
-    regular += [c for c in checks if c.name in inputs["heavy_doors"]]
+    regular += [c for c in checks if c.name in inputs["heavy_doors"] or c.name in inputs["stands"]]
     # Пробу, названную в данных судьёй узла, выбрал человек, а не догадка правил: тяжесть её не
     # снимает, иначе правку двери согласия в поезде не судил бы никто.
     pool = [c for c in checks if c in regular or check_file(c.words) in inputs["probes"]]
@@ -454,6 +467,29 @@ def changed_lines(root: Path, spans: list, f: str) -> list:
                                span, "--", f], capture_output=True, text=True, check=True).stdout
         lines += [line[1:] for line in diff.partition("\n@@")[2].splitlines() if line[:1] in ("+", "-")]
     return lines
+
+
+# Для git diff -G: строка, которая подключает другой файл.
+IMPORT_LINE = r"^[[:space:]]*(from|import|source|\.)[[:space:]]"
+
+
+def files_with_new_import(root: Path, spans: list) -> list:
+    """Файлы кода, в которые диапазоны добавили импорт файла дерева; переставленная строка — не новый."""
+    found, names = {}, None
+    for span in spans:
+        diff = ["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "--no-color"]
+        listed = subprocess.run([*diff, "--name-only", "-z", "--diff-filter=M", "-G", IMPORT_LINE, span,
+                                 "--", "*.py", "*.sh"], capture_output=True, text=True, check=True).stdout
+        for f in filter(None, listed.split("\0")):
+            whole = subprocess.run([*diff, "-U1000000", span, "--", f], capture_output=True, text=True, errors="replace",
+                                   check=True).stdout.partition("\n@@")[2].splitlines()[1:]
+            before, after = (stand_copies.imported_names(
+                who_module().без_слов("\n".join(line[1:] for line in whole if line[:1] in (" ", side)), Path(f).suffix),
+                Path(f).suffix) for side in "-+")
+            names = names or tree_names(root)
+            if any(Path(name).name in names for name in after - before):
+                found[f] = True
+    return list(found)
 
 
 def is_blank_or_comment(line: str) -> bool:
@@ -518,16 +554,21 @@ def who_module():
     return who
 
 
-def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset()) -> dict:
+def code_texts(root: Path) -> dict:
+    """Файл кода харнеса → текст без комментариев."""
+    who = who_module()
+    return {str(p.relative_to(root)): who.без_слов(p.read_text(encoding="utf-8", errors="replace"), p.suffix)
+            for p in who.файлы_населения(root)}
+
+
+def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset(), texts: dict | None = None) -> dict:
     """Файл проверки → файлы, которые он зовёт, глубина ≤ depth, обход в ширину.
 
     Звено «A зовёт B» — то же, что считает check-who-calls.py: в тексте A без комментариев
     есть форма вызова имени B. Множество посещённых режет цикл (B зовёт A обратно).
     """
     who = who_module()
-    paths = who.файлы_населения(root)
-    texts = {str(p.relative_to(root)): who.без_слов(p.read_text(encoding="utf-8", errors="replace"), p.suffix)
-             for p in paths}
+    texts = texts or code_texts(root)
     lines_by_word = {rel: index_lines(text) for rel, text in texts.items()}
     by_word = {}
     for rel in texts:
@@ -630,6 +671,16 @@ def door_subjects(root: Path, owns: set, files: list) -> dict:
                 if len(same) == 1 or f in fits:
                     result.setdefault(own, set()).add(f)
     return result
+
+
+def stands_of(root: Path, checks: list, files: list, texts: dict | None = None) -> dict:
+    """Имя проверки → файлы из files, которые её проба кладёт в стенд (разбор — stand_copies.py)."""
+    texts = texts or code_texts(root)
+    owns = {check_file(c.words) for c in checks} - {None}
+    texts = texts | {own: who_module().без_слов((root / own).read_text(encoding="utf-8", errors="replace"), Path(own).suffix)
+                     for own in owns - set(texts) if (root / own).is_file()}
+    subjects = stand_copies.stand_subjects(texts, owns, files, tree_paths(root))
+    return {c.name: subjects[check_file(c.words)] for c in checks if check_file(c.words) in subjects}
 
 
 def tree_paths(root: Path) -> list:
@@ -812,12 +863,12 @@ def median_seconds(root: Path, names: list) -> dict:
     return {name: sum(measured[s] for s in own) for name, own in shards.items() if all(s in measured for s in own)}
 
 
-def unrun_line(names: list, seconds: dict, root: Path) -> str:
-    """Строка о тяжёлых пробах, которых выбор не взял. Обещание прогона master — только там, где он включён."""
+def unrun_line(head: str, names: list, seconds: dict, root: Path) -> str:
+    """Строка о пробах, которых выбор не взял по цене. Обещание прогона master — только там, где он включён."""
     master = os.environ.get("MASTER_GATES") or config.из_файла(config.путь_harness_conf()).get("MASTER_GATES")
-    promise = ", уйдут в прогон master" if master == "1" else ""
+    promise = ", уйдут в прогон master" if master == "1" and head == UNRUN_HEAVY else ""
     shown = [n + ("" if name in seconds else " (без замера)") for name in names for n in shard_names(name, root)]
-    return f"{UNRUN_HEAVY}{promise}: {'|'.join(shown)}"
+    return f"{head}{promise}: {'|'.join(shown)}"
 
 
 def with_entries(files: list) -> list:
@@ -832,7 +883,8 @@ class Gathered:
     train_data: dict
     inputs: dict
     doored: list      # тяжёлые пробы, чья дверь называет один из файлов
-    seconds: dict     # их медианы; пусто, когда тяжёлые берутся и без замера
+    stood: list       # пробы, которые кладут в стенд файл с новым импортом, при любой цене
+    seconds: dict     # медианы тех и других; пусто, когда берутся и без замера
 
 
 def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: list | None = None,
@@ -881,7 +933,8 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
         raise LookupError(f"сходимость в {CONVERGE}: нет проверки {', '.join(unlisted)} в {GATES}")
     inputs["package_files"] = package_files(files) if inputs["converge"] else set()
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
-    inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
+    texts = code_texts(root)
+    inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all), texts)
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"]}
     ceiling = train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)
     # Ключи видны только в диффе: у `--файлы` диапазона нет, файл ключей судят все его читатели.
@@ -895,11 +948,16 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
     inputs["doors"] = ({} if train and not heavy_subjects
                        else door_subjects(root, files_of_checks - {None}, subjects))
     doored = [c.name for c in checks if c.heavy and check_file(c.words) in inputs["doors"]]
-    # С --всё тяжёлая проба двери берётся при любой медиане: журналы замеров читать незачем.
-    seconds = median_seconds(root, doored) if doored and not train and not heavy else {}
-    limit = (train_data.get("выбор") or {}).get("тяжёлая_до_с", 0)
+    importing = files_with_new_import(root, spans) if spans and not train else []
+    stands = stands_of(root, checks, importing, texts) if importing else {}
+    # С --всё проба двери и стенда берётся при любой медиане: журналы замеров читать незачем.
+    seconds = median_seconds(root, [*doored, *stands]) if (doored or stands) and not train and not heavy else {}
+    limits = train_data.get("выбор") or {}
+    limit = limits.get("тяжёлая_до_с", 0)
     inputs["heavy_doors"] = {n for n in doored if (heavy_subjects if train else seconds.get(n, limit + 1) <= limit)}
-    return Gathered(checks, train_data, inputs, doored, seconds)
+    inputs["stands"] = {n: put for n, put in stands.items()
+                        if heavy or (n in seconds and seconds[n] <= limits.get("стенд_до_с", 0))}
+    return Gathered(checks, train_data, inputs, doored, list(stands), seconds)
 
 
 def run_sets(root: Path, sets: list) -> list:
@@ -923,13 +981,14 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     train = train or live
     files = with_entries(files)
     tree = gather(root, files, heavy, train, spans, name_readers, heavy_subjects)
-    checks, train_data, inputs, doored, seconds = tree.checks, tree.train_data, tree.inputs, tree.doored, tree.seconds
+    checks, train_data, inputs = tree.checks, tree.train_data, tree.inputs
     rows = select(checks, files, train_data.get("всегда_всё") or [], inputs, heavy and not train, direct)
     if not train:
         picked = {c.name for c, _, _ in rows}
-        unrun = [n for n in doored if n not in picked]
-        if unrun:
-            print(unrun_line(unrun, seconds, root), file=sys.stderr)
+        for head, names in ((UNRUN_HEAVY, tree.doored), (UNRUN_LONG, [n for n in tree.stood if n not in tree.doored])):
+            unrun = [n for n in names if n not in picked]
+            if unrun:
+                print(unrun_line(head, unrun, tree.seconds, root), file=sys.stderr)
         return rows
     if heavy_subjects:
         rows = [r for r in rows if r[0].name in inputs["heavy_doors"]]
@@ -942,8 +1001,9 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     return [r for r in rows if r[0].name not in living]
 
 
-# Начало строки stderr о тяжёлых пробах задетого предмета; очередь переносит её в свой итог.
+# Начала строк stderr о непрогнанных пробах задетого предмета и стенда; очередь переносит их в свой итог.
 UNRUN_HEAVY = "не прогнано, тяжёлые"
+UNRUN_LONG = "не прогнано, долгие"
 SHARDS = "harness/config/check-shards.yaml"
 
 

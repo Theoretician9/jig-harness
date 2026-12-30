@@ -6,6 +6,8 @@ import contextlib
 import io
 import os
 import pathlib
+import signal
+import socket
 import tempfile
 import time
 from unittest import mock
@@ -34,7 +36,7 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             # Сигнал, который завершает процесс, и перечитывание рядом со сносом.
             "docker kill --signal=TERM proda-db-1", "docker kill -s HUP proda-web-1; docker kill proda-db-1",
             "docker kill -s HUP -s KILL proda-db-1", "docker compose -p proda kill -s KILL web")),
-        (2, "Гашение контейнеров по выборке", "docker kill -s HUP -s KILL $(docker ps -q --filter name=proda)"),
+        (2, removes, "docker kill -s HUP -s KILL $(docker ps -q --filter name=proda)"),
         *((0, "", command) for command in (
             "docker compose -p proda-stand down", "docker compose -p other kill",
             f"docker compose -p proda-stand -f {product}/compose.yaml down",
@@ -170,6 +172,156 @@ def _check_interpolation(product: pathlib.Path, judged, env: dict, report) -> No
     (product / ".env").unlink()
 
 
+def _check_deploy_files(guard, yard: pathlib.Path, judged, env: dict, report) -> None:
+    """Живой проект — тот, что поднимает выкат: файлы compose называют команды STACK_*_CMD, а без них — каталог продукта."""
+    product = yard / "ship/proda"
+    (product / "deploy").mkdir(parents=True)
+    main, prod = "name: paylive\nservices: {web: {}}\n", "services: {db: {container_name: main_pg}}\n"
+    wipes = ("docker rm -f main_pg", "docker exec main_pg psql -c 'TRUNCATE users'")
+    free = ("docker rm -f other-db-1", "docker rm -f proda-stand-db-1", "docker compose -p mine down")
+    release = "STACK_RELEASE_CMD='docker compose {} up -d'\n"
+    shipx, own = ("docker compose -p shipx down", "docker rm -f shipx-db-1"), "name: shop-test\nservices: {db: {container_name: shop_test_pg}}\n"
+    own_work = ("docker rm -f shop_test_pg", "docker exec shop_test_pg psql -c 'TRUNCATE users'", "docker compose -p shop-test down",
+                "docker ps -aqf name=^shop-test | xargs docker rm -f")
+    chosen = ("docker ps -aqf name=main_pg | xargs docker rm -f", 'docker rm -f $(docker ps -aqf "name=main_pg")', "echo main_pg | xargs docker rm -f",
+              "docker rename main_pg old", "docker compose -p stand-x --project-name paylive down")
+    for name, conf, files, blocked, passed in (
+            ("ключей нет", "", {"compose.prod.yaml": prod}, wipes, free),
+            ("выкат зовёт сценарий", "STACK_RELEASE_CMD='bash deploy/up.sh'\n", {"docker-compose.prod.yml": prod}, wipes, free),
+            ("ключей нет, файл стенда", "", {"compose.stand.yaml": "name: proda-stand\nservices: {db: {container_name: proda-stand-pg}}\n"},
+             (), ("docker rm -f proda-stand-pg", "docker compose -p proda-stand down", *free)),
+            ("ключей нет, у стенда своё имя", "", {"compose.test.yaml": own}, (), (*own_work, *free)),
+            ("ключей нет, имя живого", "", {"compose.prod.yaml": "name: paylive\n" + prod}, wipes, free),
+            ("ключей нет, файл с другим именем подключён", "", {"compose.yaml": main + "include: [compose.db.yaml]\n", "compose.db.yaml": "name: shipx\n" + prod}, wipes, free),
+            ("сценарий называет файл", "STACK_RELEASE_CMD='bash deploy/up.sh'\n", {"compose.prod.yaml": "name: shipx\n" + prod,
+             "compose.test.yaml": own, "deploy/up.sh": "docker compose -f compose.prod.yaml up -d\n"}, (*wipes, *shipx), (*own_work, *free)),
+            ("-p", release.format("-p shipx -f compose.prod.yaml"), {"compose.prod.yaml": prod}, (*wipes, *shipx), free),
+            ("COMPOSE_PROJECT_NAME в команде", "STACK_UP_CMD='COMPOSE_PROJECT_NAME=shipx docker compose -f compose.prod.yaml up -d'\n",
+             {"compose.prod.yaml": prod}, (*wipes, *shipx), free),
+            ("имя проекта в --env-file", release.format("--env-file prod.env -f compose.prod.yaml"),
+             {"compose.prod.yaml": prod, "prod.env": "COMPOSE_PROJECT_NAME=shipx\n"}, (*wipes, *shipx), free),
+            ("--env-file, файла нет", release.format("--env-file prod.env"), {}, (*wipes, free[0]), free[1:2]),
+            ("-f", release.format("-f compose.prod.yaml"), {"compose.prod.yaml": prod}, (*wipes, *chosen), free),
+            ("-f, рядом чужой файл", release.format("-f compose.yaml"), {"compose.dev.yaml": prod}, (), (*wipes, *free)),
+            ("-f вторым", release.format("-f compose.yaml --file=deploy/prod.yml"), {"deploy/prod.yml": prod}, wipes, free),
+            ("-f через ключ", 'STACK_UP_CMD="docker compose -f ${PRODUCT_PATH}/deploy/prod.yml up -d"\n', {"deploy/prod.yml": prod}, wipes, free),
+            ("-f от PRODUCT_REPO", f'PRODUCT_REPO="{product}/deploy"\n' + release.format("-f prod.yml"), {"deploy/prod.yml": prod}, wipes, free),
+            ("cd", "STACK_UP_CMD='cd deploy && docker compose up -d'\n", {"deploy/compose.yaml": prod}, wipes, free),
+            ("COMPOSE_FILE в команде", "STACK_UP_CMD='COMPOSE_FILE=compose.yaml:deploy/prod.yml docker compose up -d'\n", {"deploy/prod.yml": prod}, wipes, free),
+            ("--env-file", release.format("--env-file prod.env -f compose.yaml"),
+             {"compose.yaml": prod.replace("main_pg", "${DB}"), ".env": "DB=other-db-1\n", "prod.env": "DB=main_pg\n"}, wipes, free[1:]),
+            ("проверка на стенде", release.format("") + "STACK_BUILD_CMD='docker compose -p stand-x -f compose.smoke.yaml build'\n",
+             {"compose.smoke.yaml": prod}, (), (*wipes, *free)),
+            ("смоук под своим именем", release.format("") + "STACK_SMOKE_CMD='docker compose -p shop-test -f compose.test.yaml run --rm t'\n",
+             {"compose.test.yaml": own}, (), (*own_work, *free)),
+            ("Makefile называет файл", "STACK_UP_CMD='make deploy'\n", {"compose.prod.yaml": "name: shipx\n" + prod,
+             "Makefile": "deploy:\n\tdocker compose -f compose.prod.yaml up -d\n"}, (*wipes, *shipx), free),
+            ("-f, файла нет", release.format("-f compose.prod.yaml"), {}, (*wipes, free[0]), free[1:2]),
+            ("COMPOSE_FILE, файла нет", "", {".env": "COMPOSE_FILE=compose.yaml:gone.yaml\n"}, (*wipes, free[0]), free[1:2])):
+        for path, text in {"compose.yaml": main, **files}.items():
+            (product / path).write_text(text, encoding="utf-8")
+        for mode, projects in (("", ""), (", строгий", 'PROTECTED_PROJECTS="proda"\n')):
+            (yard / "ship.conf").write_text(f'PRODUCT_DIR="proda"\nPRODUCT_PATH="{product}"\n{projects}{conf}', encoding="utf-8")
+            here = env | {"HARNESS_CONF": str(yard / "ship.conf")}
+            for want, commands in ((2, blocked), (0, passed)):
+                for command in (*commands, *(("docker stop main_pg",) if projects and want and blocked else ())):
+                    got, said = judged(command, here)
+                    report(got == want and (not want or "файла нет" not in name or "не прочитан" in said),
+                           f"файлы выката, {name}{mode}: ждали {want}, вышло {got}: {command}")
+        with mock.patch.dict(os.environ, here, clear=True):
+            started = time.process_time()
+            guard._deploy_files(str(product))
+            report(time.process_time() - started < 0.05, f"файлы выката, {name}: ключи разобраны быстрее 50 мс")
+            report(not blocked or guard._docker_at_sight(wipes[0]), f"файлы выката, {name}: снос виден и по словам")
+        for path in {"compose.yaml": main, **files}:
+            (product / path).unlink()
+    # Отказ, который держится лишь на файле по маске, называет дорогу; прочим отказам она не нужна.
+    (yard / "ship.conf").write_text(f'PRODUCT_DIR="proda"\nPRODUCT_PATH="{product}"\n', encoding="utf-8")
+    here = env | {"HARNESS_CONF": str(yard / "ship.conf")}
+    for name, files, command, road in (
+            ("основной есть", {"compose.yaml": main, "compose.test.yaml": prod}, wipes[0], "впиши в него первой строкой name:"),
+            ("основного нет", {"compose.prod.yaml": "name: shipx\n" + prod, "compose.test.yaml": own}, wipes[0], "Назови его в STACK_UP_CMD"),
+            ("живой и без файла", {"compose.yaml": main, "compose.test.yaml": prod}, "docker compose -p proda down", "")):
+        for path, text in files.items():
+            (product / path).write_text(text, encoding="utf-8")
+        got, said = judged(command, here)
+        report(got == 2 and (road in said if road else "harness.conf\nне говорит" not in said), f"дорога для стенда, {name}: вышло {got}")
+        for path in files:
+            (product / path).unlink()
+
+
+def _check_unusual_files(guard, yard: pathlib.Path, judged, env: dict, report) -> None:
+    """Канал, устройство, гнездо и каталог на месте файла compose или .env не открываются: чтение канала ждёт вечно.
+
+    У каждого суда свой предел: зависший сторож красит случай, а не вешает пробу."""
+    product, side = yard / "www/proda", yard / "side"
+    side.mkdir()
+    (yard / "strict.conf").write_text(f'PRODUCT_PATH="{product}"\nPROTECTED_PROJECTS="proda"\n', encoding="utf-8")
+    whole = "name: paylive\nservices: {db: {container_name: pay_main_pg}}\n"
+    stranger, stand = "docker rm -f other-db-1", "docker rm -f proda-stand-db-1"
+    own_wipe = "docker compose -p harness-sreda-proba-7 down -v"
+
+    def channel(path: pathlib.Path) -> None:
+        os.mkfifo(path)
+
+    def listener(path: pathlib.Path) -> None:
+        with socket.socket(socket.AF_UNIX) as sock:
+            os.chdir(path.parent)       # полный путь гнезда бывает длиннее предела
+            sock.bind(path.name)
+
+    def device(path: pathlib.Path) -> None:
+        path.symlink_to("/dev/null")
+
+    def regular_link(path: pathlib.Path) -> None:
+        (path.parent / "real").write_text("services: {side: {container_name: side_pg}}\n", encoding="utf-8")
+        path.symlink_to("real")
+
+    include, extends = whole + "include: [part.yaml]\n", whole.replace("}}", "}, x: {extends: {file: part.yaml, service: x}}}")
+    strict, usual = "strict.conf", "both.conf"
+    before = signal.signal(signal.SIGALRM, guard._срок_вышел)
+    for name, main, dotenv, place, make, conf, rows in (
+            ("include, канал", include, "", product / "part.yaml", channel, usual, ((2, stranger), (2, "docker rm -f pay_main_pg"), (0, stand))),
+            ("include, гнездо", include, "", product / "part.yaml", listener, usual, ((2, stranger),)),
+            ("include, устройство", include, "", product / "part.yaml", device, usual, ((2, stranger),)),
+            ("include, каталог", include, "", product / "part.yaml", pathlib.Path.mkdir, usual, ((2, stranger),)),
+            ("include, ссылка на обычный", include, "", product / "part.yaml", regular_link, usual, ((2, "docker rm -f side_pg"), (0, stranger))),
+            ("extends, канал", extends, "", product / "part.yaml", channel, usual, ((2, stranger),)),
+            ("COMPOSE_FILE, канал", whole, "COMPOSE_FILE=compose.yaml:part.yaml\n", product / "part.yaml", channel, usual, ((2, stranger),)),
+            ("сам файл, канал", None, "", product / "compose.yaml", channel, usual, ((2, stranger),)),
+            (".env, канал", whole, None, product / ".env", channel, usual, ((2, stranger), (0, stand))),
+            (".env, каталог", whole, None, product / ".env", pathlib.Path.mkdir, usual, ((0, stranger), (2, "docker rm -f pay_main_pg"))),
+            ("env_file у include, канал", whole + "include: [{path: ok.yaml, env_file: db.env}]\n", "", product / "db.env", channel, usual, ((2, stranger),)),
+            ("снос томов, файл рядом, канал", whole, "", side / "compose.yaml", channel, usual, ((2, own_wipe),)),
+            ("снос томов, .env рядом, канал", whole, "", side / ".env", channel, usual, ((2, own_wipe),)),
+            ("строгий, файл рядом, канал", whole, "", side / "compose.yaml", channel, strict, ((2, "docker compose stop"),)),
+            ("строгий, .env рядом, канал", whole, "", side / ".env", channel, strict, ((2, "docker compose stop"),)),
+            ("строгий, --env-file, канал", whole, "", side / "x.env", channel, strict, ((2, "docker compose --env-file x.env stop"),))):
+        (product / "ok.yaml").write_text("services: {}\n", encoding="utf-8")
+        for path, text in ((product / "compose.yaml", main), (product / ".env", dotenv)):
+            if text is not None:
+                path.write_text(text, encoding="utf-8")
+        place.unlink(missing_ok=True)       # остался от соседних случаев
+        make(place)
+        for want, command in rows:
+            os.chdir(side)
+            signal.setitimer(signal.ITIMER_REAL, 5)
+            try:
+                got, said = judged(command, env | {"HARNESS_CONF": str(yard / conf)})
+            except guard.СрокВышел:
+                got, said = "висит", ""
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            # Строгий режим имён файлов не печатает: в отказе только его правило.
+            named = conf == strict or want == 0 or "pay_main_pg" in command or "side_pg" in command or str(place) in said
+            report(got == want and named, f"необычный файл, {name}: ждали {want}, вышло {got}: {command}")
+        for path in (place, product / "real", product / "compose.yaml", product / ".env"):
+            if path.is_dir():
+                path.rmdir()
+            else:
+                path.unlink(missing_ok=True)
+    signal.signal(signal.SIGALRM, before)
+
+
 def check(run, guard) -> tuple[int, int]:
     """Живой проект продукта (И-1): снос контейнеров, стирание файлов в контейнере и томе, строк базы — отказ.
 
@@ -277,6 +429,11 @@ def check(run, guard) -> tuple[int, int]:
             compose_file.write_text("name: paylive\nservices:\n  a: {image: '${IMG}', environment: {URL: 'http://x/y.yaml'}}\nx: [\n", encoding="utf-8")
             report(judged("docker rm -f other-db-1", declared)[0] == 0, "подстановка и адрес вне include: чужой контейнер свободен")
             _check_long_text(guard, compose_file, named, lambda command: judged(command, declared)[0], report)
+            compose_file.unlink()
+            _check_deploy_files(guard, yard, judged, env, report)
+            _check_unusual_files(guard, yard, judged, env, report)
+            os.chdir(yard)
+            compose_file.write_text(named, encoding="utf-8")
             # Файл есть, а прочесть его нельзя: чужой контейнер не доказан, свободен только назвавшийся стендом.
             compose_file.unlink()
             compose_file.symlink_to("net-takogo.yaml")
@@ -287,6 +444,10 @@ def check(run, guard) -> tuple[int, int]:
                                   (0, "docker rm -f proda-stand-db-1"), (0, "docker stop other-db-1"), (0, "docker exec other-db-1 ls /")):
                 got, said = judged(command, declared)
                 report(got == want and (not want or "не прочитан" in said), f"файл compose не прочитан: ждали {want}: {command}")
+            said = io.StringIO()
+            with mock.patch.dict(os.environ, declared, clear=True), contextlib.redirect_stderr(said):
+                got = guard._не_успел("docker rm -f pay_main_pg")
+            report(got == 2 and str(compose_file) in said.getvalue(), "файл compose не прочитан, срок вышел: отказ называет путь")
             compose_file.unlink()
             compose_file.write_text(named, encoding="utf-8")
             for want, command in ((2, f"docker compose -f {yard}/b.yaml -f {product}/compose.yaml down"),

@@ -101,6 +101,10 @@
   - harness/scripts/lib/publish_queue.sh
   - harness/scripts/lib/publish_rewrite.sh
   - harness/scripts/lib/publish_seals.sh
+  - harness/scripts/lib/publish_selftest.sh
+  - harness/scripts/lib/publish_selftest_build.sh
+  - harness/scripts/lib/publish_selftest_train.sh
+  - harness/scripts/lib/publish_selftest_train_gates.sh
   - harness/scripts/lib/publish_train.sh
   - harness/scripts/lib/publish_typical.sh
   - harness/hooks/guard_entry.py

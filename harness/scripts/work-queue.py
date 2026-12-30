@@ -35,6 +35,7 @@ import os
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import subprocess
 import sys
 
@@ -44,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф                                    # noqa: E402
 import cards as карточки_общие                           # noqa: E402
+import paper_versions                                    # noqa: E402
 import parallel_tasks                                    # noqa: E402
 import yaml_fast                                         # noqa: E402
 

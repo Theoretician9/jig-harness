@@ -30,6 +30,7 @@
 
 Прогон: python3 scripts/test_sample_config_keys.py
 """
+import importlib.util
 import os
 import re
 import subprocess
@@ -235,6 +236,19 @@ def live_cases() -> None:
     in_jobs = (jobs.get("ключи") or {}).get("DAEMON_OWNED_PATHS")
     check("ЖИВОЙ: DAEMON_OWNED_PATHS в system-jobs.yaml — тот же, что в образце",
           bool(in_sample) and in_jobs == in_sample, f"доустановка {in_jobs!r}, образец {in_sample!r}")
+    # Копия, ставившая выпуск с MERGE_QUEUE_BISECT_MAX: ключ остался в её конфиге, а имя его
+    # в коде называет одна проба очереди. Доустановка снимает его, и гейт у копии зелёный.
+    spec = importlib.util.spec_from_file_location("install_new", ROOT / "scripts" / "install-new.py")
+    install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install)
+    with tempfile.TemporaryDirectory() as tmp:
+        live = Path(tmp) / "live.conf"
+        live.write_text(install.снять_ключи(SAMPLE.read_text(encoding="utf-8") + 'MERGE_QUEUE_BISECT_MAX="3"\n',
+                                            sorted(removed)), encoding="utf-8")
+        rc, out = run_gate(["--sample", str(SAMPLE), "--live", str(live), "--jobs", str(JOBS),
+                            "--code-root", str(ROOT)])
+    check("БОЛЬНОЙ: снятый MERGE_QUEUE_BISECT_MAX в конфиге копии доустановка убирает — rc 0", rc == 0,
+          f"rc {rc}: {out.strip()[:300]}")
     if GATE.is_file():
         rc, out = run_gate(["--sample", str(SAMPLE), "--jobs", str(JOBS), "--code-root", str(ROOT)])
         check("ЖИВОЙ: гейт на настоящих образце, живом конфиге и коде — rc 0", rc == 0,

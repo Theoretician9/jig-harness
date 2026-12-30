@@ -49,7 +49,6 @@ LOCK_NAME = "merge-queue.lock"
 TAKER_MARKS = (LOCK_NAME, "queue_lock", "MERGE_QUEUE_LOCK_HELD")
 # Зов модуля, а не подстрока: merge_queue_lock и take_merge_queue_lock — свои реализации.
 CALLS_LIB = re.compile(r"\bqueue_lock\b")
-SELFTEST_START = re.compile(r'^if \[ "\$\{1:-\}" = "--selftest" \]; then')
 
 checked = 0
 failed = 0
@@ -74,18 +73,9 @@ def product_sources() -> list[Path]:
 
 
 def code_lines(path: Path) -> list[tuple[int, str]]:
-    """Строки кода без комментариев; у publish.sh — без блока --selftest (до его «fi»)."""
-    lines, in_selftest = [], False
-    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        if SELFTEST_START.match(line):
-            in_selftest = True
-        if in_selftest:
-            in_selftest = line != "fi"
-            continue
-        if line.lstrip().startswith("#"):
-            continue
-        lines.append((number, line))
-    return lines
+    """Строки кода без комментариев и без самотеста двери."""
+    return [(number, line) for number, line in demon_parts.product_lines(path.read_text(encoding="utf-8", errors="replace"))
+            if not line.lstrip().startswith("#")]
 
 
 def lock_sites() -> dict[Path, list[tuple[int, str]]]:

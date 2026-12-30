@@ -543,6 +543,18 @@
   "scripts/lib/publish_seals.sh":
     класс: C3
     причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_selftest.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_selftest_build.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_selftest_train.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_selftest_train_gates.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
   "scripts/lib/publish_train.sh":
     класс: C3
     причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
@@ -956,6 +968,8 @@
   "scripts/lib/events.py":
     класс: C2
   "scripts/lib/events.sh":
+    класс: C2
+  "scripts/lib/stand_copies.py":
     класс: C2
   "scripts/lib/yaml_fast.py":
     класс: C2

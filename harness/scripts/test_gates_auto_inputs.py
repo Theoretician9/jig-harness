@@ -38,7 +38,8 @@ CACHE_PY = Path(os.environ.get("GATES_AUTO_CACHE_PY") or ROOT / "scripts/gates_c
 CHECK_LIB = Path(os.environ.get("GATES_CHECK_LIB") or ROOT / "scripts/lib/gates_check.sh")
 # Копируются как есть: разбор проверок, граф «кто зовёт», загрузчик конфига, журнал событий.
 COPIED = ("scripts/select-checks.py", "scripts/check-who-calls.py", "scripts/lib/config.py",
-          "scripts/lib/demon_parts.py", "scripts/lib/events.sh", "scripts/lib/events.py")
+          "scripts/lib/demon_parts.py", "scripts/lib/stand_copies.py", "scripts/lib/events.sh",
+          "scripts/lib/events.py")
 
 STAND_GATES = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -69,7 +70,11 @@ FILES = {
                              '    print("альфа ок", len(data))\n'),
     "data/alpha.json": "{}\n",
     # Альфа называет точку входа, а файл данных читает её часть.
-    "scripts/merge-queue.py": "PARTS = ()\n",
+    # Загрузчик — по нему demon_parts.py узнаёт части. Имя части из двух строк: слитное кэш счёл бы
+    # путём из переменной, альфа зависела бы от всего дерева, и случай о части зеленел бы вхолостую.
+    "scripts/merge-queue.py": ('from pathlib import Path\n\nPARTS = ("x",)\nfor _part in PARTS:\n'
+                               '    _path = Path(__file__).parent / "lib" / (f"merge_queue_{_part}" ".py")\n'
+                               '    exec(compile(_path.read_text(), str(_path), "exec"), globals())\n'),
     "scripts/lib/merge_queue_x.py": 'SEEN = "data/part.json"\n',
     "data/part.json": "{}\n",
     "scripts/check-beta.sh": ('#!/usr/bin/env bash\necho run >> "$MARKS/бета"\n'

@@ -6,6 +6,7 @@
 """
 import ast
 import contextlib
+import functools
 import io
 import json
 import os
@@ -19,6 +20,7 @@ from unittest import mock
 
 import yaml
 
+import guard_forks
 import guard_live_project_cases
 import guard_protected_cases
 import guard_value_cases
@@ -53,6 +55,19 @@ HARMLESS = (
     "claude mcp list", "claude --version", "ls ~/.claude/projects", "grep -rn claude scripts | head", "echo \"код=$?\"", "echo 'готово' && date",
     "cat > /tmp/note.md <<'E'\nclaude -p x\nТОКЕН=$(gh auth token)\nE", "declare -F финал >/dev/null && финал", "git commit -m 'правка: имя=значение'",
     "python3 - <<'E'\nprint('docker rmi ab12cd34ef56 — нельзя')\nE", "sed -n 1,20p /etc/hosts", "du -sh /srv/* | sort -h",
+)
+
+# Файл compose не прочитан: по container_name не видно, чей контейнер. Стенд и работа мимо контейнеров свободны.
+# Имени продукта в стенде здесь нет: по сроку отказывает и оно само, при любом файле.
+HIDDEN_ERASES = (
+    "docker rm -f pay_main_pg", "docker rm -f stand-x-db-1 pay_main_pg", "D=docker; $D rm -f pay_main_pg", "for v in rm ps; do docker $v pay_main_pg; done", "docker exec pay_main_pg psql -c 'TRUNCATE users'",
+    "echo 'DELETE FROM users' | docker exec -i pay_main_pg psql", "docker exec -i pay_main_pg psql <<'E'\nTRUNCATE users;\nE",
+    "docker compose -p paylive down", "docker compose -p stand-x -p paylive down", "docker run --rm -v pay_files:/d alpine rm -rf /d",
+)
+HIDDEN_FREE = (
+    "docker rename stand-x-db-1 stand-y-db-1", "docker rm -f stand-x-db-1", "docker rm -f stand-x-db-1 2>/dev/null", "docker compose -p stand-x down", "docker ps -a && rm -f /tmp/x.log",
+    "docker exec -i stand-x-db-1 psql -c 'TRUNCATE users'", "docker logs pay_main_pg | tail -5; rm -f /tmp/x.log", "docker run --rm alpine ls",
+    "docker build -t mine . && rm -rf /tmp/build-1",
 )
 
 # Кусок, из которого складываются 100 КБ: повторы слов, с которых начинаются признаки.
@@ -90,8 +105,8 @@ def commands(yard: pathlib.Path, product: pathlib.Path, tables: list, nest: str)
     return sorted(listed | images | named | _strings([f"{yard}/srv/shop-data", nest]))
 
 
-def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict]:
-    """(каталог продукта, среда со строгим режимом, среда только с продуктом)."""
+def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict, dict, dict]:
+    """(каталог продукта, среда со строгим режимом, среда только с продуктом, обе же с непрочитанным файлом compose)."""
     product = yard / "www/proda"
     for folder in ("srv/shop-data/postgres", "conf/shop-etc/env", "conf/shop-etc/keys", "log", "vault", "store", "shop", "own", "www/proda"):
         (yard / folder).mkdir(parents=True)
@@ -115,7 +130,11 @@ def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict]:
     env |= {"HARNESS_INSTALL_CONF": str(yard / "install.conf"), "HARNESS_GUARD_NOLOG": "1", "HOME": str(yard),
             "SHOP_DATA": f"{yard}/srv/shop-data", "TMPDIR": "/tmp"}
     envs = []
-    for name, text in (("strict", keys + 'PROTECTED_PROJECTS="shop"\n'), ("product", keys)):
+    # Файл compose есть, а прочесть его нельзя: оборванная ссылка.
+    (yard / "hidden/proda").mkdir(parents=True)
+    (yard / "hidden/proda/compose.yaml").symlink_to("net.yaml")
+    hidden, shop = keys.replace(f'PRODUCT_PATH="{product}"', f'PRODUCT_PATH="{yard}/hidden/proda"'), 'PROTECTED_PROJECTS="shop"\n'
+    for name, text in (("strict", keys + shop), ("product", keys), ("hidden-strict", hidden + shop), ("hidden", hidden)):
         (yard / f"{name}.conf").write_text(text, encoding="utf-8")
         envs.append(env | {"HARNESS_CONF": str(yard / f"{name}.conf")})
     return product, *envs
@@ -149,17 +168,22 @@ def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple
         server.bind(f"{nest}/default")
         server.listen(1)
         yard = pathlib.Path(os.path.realpath(raw))
-        product, strict, declared = _yard(yard)
+        product, strict, declared, hidden_strict, hidden = _yard(yard)
         why = "HARNESS_DATA_DELETE_WHY='слово'"
         tables = [*cases, *volume_cases(why, product), *push_cases(why, "git push -f")]
         listed = [text for text in commands(yard, product, tables, nest) if only in text]
         deletions = [row[-1] for row in guard_value_cases.deletion(f"{yard}/srv/shop-data") if only in row[-1]]
-        # Строгий режим судит docker строже и заслоняет прочие правила: отменённые в нём команды судятся ещё раз без него.
-        again: list[str] = []
-        runs = [("строгий режим", strict, False, listed), ("назван продукт", declared, False, again), ("помощник", declared, True, deletions)]
-        skipped, missed, denied = dict.fromkeys((sign for sign, _ in NOT_JUDGED), 0), dict.fromkeys(conditions, 0), 0
-        try:
-            os.chdir(yard)
+        # Стирающие слова и docker рядом: прочие правила от файла compose не зависят.
+        erasing = [text for text in listed if "docker" in text and guard._LIVE_AT_SIGHT.search(text)]
+
+        def judge_share(share: int) -> tuple[dict, dict, int]:
+            """(пропущено по признаку, прошло по условию, отказов) у каждой WORKERS-й команды, начиная с `share`."""
+            # Строгий режим судит docker строже и заслоняет прочие правила: отменённые в нём команды судятся ещё раз без него.
+            again: list[str] = []
+            own = [texts[share::guard_forks.WORKERS] for texts in (listed, deletions, erasing)]
+            runs = [("строгий режим", strict, False, own[0]), ("назван продукт", declared, False, again), ("помощник", declared, True, own[1]),
+                    ("файл не прочитан, строгий", hidden_strict, False, own[2]), ("файл не прочитан", hidden, False, own[2])]
+            skipped, missed, denied = dict.fromkeys((sign for sign, _ in NOT_JUDGED), 0), dict.fromkeys(conditions, 0), 0
             for name, env, helper, texts in runs:
                 with mock.patch.dict(os.environ, env, clear=True):
                     for command in texts:
@@ -178,6 +202,19 @@ def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple
                             missed[condition] += passed
                             if passed:
                                 print(f"  ПЛОХО {condition}, {name}: прошло {command.replace(str(yard), '@Y@')[:140]!r} — {said.splitlines()[0][:60]}")
+            return skipped, missed, denied
+
+        skipped, missed, denied = dict.fromkeys((sign for sign, _ in NOT_JUDGED), 0), dict.fromkeys(conditions, 0), 0
+        try:
+            os.chdir(yard)
+            for answer in guard_forks.spread([functools.partial(judge_share, share) for share in range(guard_forks.WORKERS)]):
+                if answer is None:
+                    report(False, "доля команд не досужена")
+                    continue
+                for counted, part in zip((skipped, missed), answer):
+                    for sign, number in part.items():
+                        counted[sign] += number
+                denied += answer[2]
             for condition in conditions:
                 report(not missed[condition], f"{condition}: прошло {missed[condition]} из {denied} необратимых")
             if only:
@@ -192,6 +229,18 @@ def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple
                         with broken():
                             codes.append(judged(command)[0])
                     report(codes == [0, 0, 0], f"обычная работа проходит везде, вышло {codes}: {command[:80]!r}")
+            for name, env in (("строгий", hidden_strict), ("назван продукт", hidden)):
+                with mock.patch.dict(os.environ, env, clear=True):
+                    for want, texts in ((2, HIDDEN_ERASES), (0, HIDDEN_FREE)):
+                        for command in texts:
+                            codes = [judged(command)[0]]
+                            with conditions["срок 0"]():
+                                codes.append(judged(command)[0])
+                            report(codes == [want, want], f"файл не прочитан, {name}: ждали {want}, вышло {codes}: {command[:80]!r}")
+            with mock.patch.dict(os.environ, hidden, clear=True):
+                started = time.process_time()
+                guard._необратимое_на_вид(("docker rm -f x-stand-1 " * 5000)[:100_000] + "$x")
+                report(time.process_time() - started < 4, "файл не прочитан, 100 КБ целей по словам: быстрее четырёх секунд")
             with mock.patch.dict(os.environ, strict, clear=True):
                 for piece in (text.replace("@ETALON@", guard._ПУТЬ_ЭТАЛОНА) for text in LONG):
                     text = (piece * (100_000 // len(piece) + 1))[:100_000]

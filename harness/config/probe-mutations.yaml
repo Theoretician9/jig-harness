@@ -1678,6 +1678,31 @@
     - 'стадия начата до отказа — отказ не снимает, толчок'
     - 'предел 58 мин не вышел, но отметок нет 26 мин — толчок'
     - 'предел 17 мин вышел, конца нет — толчок'
+  # server_hygiene_check.py: нагрузка — повод только в той части, что не работа харнеса.
+  scripts/../harness/demons/././server_hygiene_check.py#load:
+    механизм: harness/demons/server_hygiene_check.py
+    доказательство: python3 scripts/../harness/demons/././server_hygiene_check.py --selftest
+    подмена: из-копии
+    мутация:
+    - 's@за_пять \* (1 - (доля or 0))@за_пять@'
+    - 's@за_пять \* (1 - (доля or 0))@за_пять * (1 - (1 if доля is None else доля))@'
+    - 's@ for name, used in seen\["ids"\].items() if name in ours)@ for name, used in seen["ids"].items())@'
+    - 's@ / seen\["capacity_с"\]@ / sum(used["cpu_с"] for used in seen["ids"].values())@'
+    - 's@^        беды += spinning(запуск)$@        spinning(запуск)@'
+    - 's@ and int(used) > SPIN_MIN_SHARE \* int(age)@@'
+    - 's@"SPIN_MIN_SHARE", "0.5"@"SPIN_MIN_SHARE_OFF", "0.9"@'
+    - 's@if int(used) > SPIN_MIN_CPU_S and @if @'
+    - 's@^    if done.returncode or not rows:$@    if False:@'
+    мутация_случай:
+    - 'БОЛЬНОЙ 28–30.12: процессор заняли смена и помощники — не тревога'
+    - 'диспетчер процессов давно не меряет — тревога, как без замера'
+    - 'НАСТОЯЩАЯ БЕДА: нагрузка держится, работы харнеса нет — тревога'
+    - 'процессор свободен, а нагрузка держится (ждут диска) — тревога'
+    - 'БОЛЬНОЙ: процесс крутится три часа — тревога с pid, именем и часами'
+    - 'живёт шестые сутки, занят на 3 % — молчание'
+    - 'БОЛЬНОЙ: машина загружена, циклу досталось 0,83 ядра (замер: 58 с из 70) — тревога'
+    - 'на полном ядре, но моложе двух часов — молчание'
+    - 'ps не ответил — «не проверено», а не «чисто»'
   # server_hygiene_check.py: основа образа базы по Config.Env (PG_MAJOR/MYSQL_MAJOR/MARIADB_MAJOR).
   # Ключ через scripts/: копия демона ищет scripts/lib/config.py вверх по дереву,
   # и «из-копии» тогда кладёт рядом scripts/ вместе с harness/. «./» перед именем — чтобы путь
@@ -5790,6 +5815,10 @@
     - 's@; rotation_in_progress )@; true )@'
     # счёт писем начат позже остальных шагов хука
     - 's@^exec {letters_fd}< <(timeout 10 .*$@exec {letters_fd}< <(sleep 16; timeout 10 python3 "$project_dir/scripts/evolution-net.py" --без-ответа 2>/dev/null)@'
+    # свод начат позже остальных шагов; упавший или долгий свод молчит о сообщении владельца
+    - 's@^  timeout 14 python3@  sleep 16; timeout 14 python3@'
+    - 's@^  \[ "$waiting" -eq 0 \] ||@  true ||@'
+    - 's@^  timeout 14 python3@  python3@'
     мутация_случай:
     - 'судья: хук спросил судью «--пути» о scripts/work.sh'
     - 'БОЛЬНОЙ 3.4: изменён только память/.tasks-triaged (пишет демон) — не «работа без коммита»'
@@ -5810,7 +5839,10 @@
     - 'пуш: ворота закрыты — напоминание ведёт к кнопке через ask-consent'
     - 'БОЛЬНОЙ 19.11: ротация в ходу — хук хода не держит (код 0)'
     - 'ротация отменена дверью — хвосты держат ход, как без ротации (код 2)'
-    - 'письма считаются одновременно с остальными шагами хука'
+    - 'письма и свод входящих считаются одновременно с остальными шагами хука'
+    - 'письма и свод входящих считаются одновременно с остальными шагами хука'
+    - 'свод не вышел (raise SystemExit(1)) — о сообщении владельца сказано'
+    - 'свод не вышел (import time; time.sleep(40)) — о сообщении владельца сказано'
   # Большая карта разбирается не целиком: полный разбор под нагрузкой съедал срок хука.
   scripts/hooks/test_stop_reminder.sh#cards_memory:
     механизм: scripts/hooks/stop_reminder.sh
@@ -6205,10 +6237,12 @@
     - 's/\.details-triaged/.детали-разобрано/'
     - 's/\.details-triaged/.detali-razobrano/'
     - 's#{с.strip() for с in путь.read_text(encoding="utf-8").splitlines() if с.strip()}#{с.strip() for с in (путь.parent / ".old-name").read_text(encoding="utf-8").splitlines() if с.strip()}#'
+    - 's/yaml_fast.load_map(place.read_text(encoding="utf-8"),/(lambda text, _: yaml_fast.load(text))(place.read_text(encoding="utf-8"),/'
     мутация_случай:
     - 'БОЛЬНОЙ 3.10: имя спутника отказов — латиница (оно едет в контекст модели)'
     - 'имя спутника отказов — английские слова, не транслит'
     - 'читатель видит записанный отказ — писатель и читатель на одном имени'
+    - 'свод не разбирает карту целиком'
   scripts/hooks/test_guard_bash.py:
     механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_consent.py, scripts/lib/guard_release.py, scripts/lib/guard_runs.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py
@@ -6464,7 +6498,7 @@
     - "тома и push силой: ждали=2 получили=0  'git push -f'"
   # Живой проект продукта: каждое из четырёх правил снято по одному.
   scripts/hooks/test_guard_bash.py#live_project:
-    механизм: [scripts/lib/guard_live_project.py, scripts/lib/guard_docker.py, scripts/lib/guard_release.py]
+    механизм: [scripts/lib/guard_live_project.py, scripts/lib/guard_docker.py, scripts/lib/guard_release.py, scripts/lib/guard_volumes.py, scripts/lib/guard_protected_paths.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай живой
     подмена: из-копии
     мутация:
@@ -6494,6 +6528,32 @@
     - 's/, filled(entry.get("env_file")))$/, ())/'
     - 's/^    live.projects.update({_имя_compose(project)} - {""})$/    pass/'
     - 's/ for known in readings if (name := / for known in readings[1:] if (name := /'
+    - 's/^    if os.path.exists(path) and not os.path.isfile(path):$/    if False:/'
+    - 's/{home_env, \*(path for link in links for path in link.env_files)}/[]/'
+    - 's/^            live.unread.update(filter(_hidden_dotenv, env_files))$/            pass/'
+    - 's/ and not os.path.isdir(path)$//'
+    - 's/ if os.path.exists(path := os.path.join(look, name))\]/ if os.path.isfile(path := os.path.join(look, name))]/'
+    - 's/, hidden or _hidden_dotenv(dotenv)$/, hidden/'
+    - 's/{getattr(failure, .filename., None) or type(failure).__name__}/{type(failure).__name__}/'
+    - 's/^    return found if seen else None$/    return None/'
+    - 's/ if deployed is None and masks else ()$/ if False else ()/'
+    - 's/^    live.unread.update(link.path for link in links if .*$/    pass/'
+    - 's/^        named = {name for name in named if not (path in guessed .*$/        pass/'
+    - 's/ for name in options.get("--env-file", \[\]))/ for name in [])/'
+    - 's/^            text = re.sub(.*conf.get(name\[1\].*$/            pass/'
+    - 's/if options is None or _names_a_stand(project):$/if options is None:/'
+    - 's/ and main_known and named and not named & live.projects:$/ and False:/'
+    - 's/ for path in guessed if os.path.basename(path) not in scripts}$/ for path in guessed}/'
+    - 's/(?!SMOKE_|SCAN_)//'
+    - 's/ if argv and os.path.basename(argv\[0\]) == "make" else \[\]$/ if False else []/'
+    - 's/ for name in (link.project, known/ for name in ("", known/'
+    - 's/(link.project, known.get("COMPOSE_PROJECT_NAME", ""))/(link.project, "")/'
+    - 's/ and _dotenv(path) is None)$/ and False)/'
+    - 's/^            unproven.discard(.*$/            pass/'
+    - 's/"kill", "rename") and/"kill") and/'
+    - 's/^    if chosen and any(word/    if False and any(word/'
+    - 's/{"--project-name": "-p", "--file": "-f"}.get(имя, имя)/имя/'
+    - 's/^    if not live.guessed or .*$/    if True:/'
     мутация_случай:
     - "живой проект: ждали=2 получили=0  'docker compose -p proda down'"
     - "живой проект: ждали=2 получили=0  'docker rm -f proda-db-1'"
@@ -6521,6 +6581,32 @@
     - 'подстановка из .env, include, env_file: ждали 2: docker rm -f side_pg'
     - 'подстановка из .env, COMPOSE_PROJECT_NAME: ждали 2: docker compose -p side down'
     - 'подстановка из .env, include: ждали 2: docker rm -f pay_main_pg'
+    - 'необычный файл, include, канал: ждали 2'
+    - 'необычный файл, .env, канал: ждали 2'
+    - 'необычный файл, env_file у include, канал: ждали 2'
+    - 'необычный файл, .env, каталог: ждали 0'
+    - 'необычный файл, строгий, файл рядом, канал: ждали 2'
+    - 'необычный файл, строгий, .env рядом, канал: ждали 2'
+    - 'необычный файл, снос томов, файл рядом, канал: ждали 2'
+    - 'файлы выката, -f вторым: ждали 2'
+    - 'файлы выката, ключей нет: ждали 2'
+    - 'файлы выката, -f, файла нет: ждали 2'
+    - 'файлы выката, ключей нет, файл стенда: ждали 0'
+    - 'файлы выката, --env-file: ждали 2'
+    - 'файлы выката, -f через ключ: ждали 0'
+    - 'файлы выката, проверка на стенде: ждали 0'
+    - 'файлы выката, ключей нет, у стенда своё имя: ждали 0'
+    - 'файлы выката, сценарий называет файл: ждали 2'
+    - 'файлы выката, смоук под своим именем: ждали 0'
+    - 'файлы выката, Makefile называет файл: ждали 2'
+    - 'файлы выката, -p: ждали 2'
+    - 'файлы выката, имя проекта в --env-file: ждали 2'
+    - 'файлы выката, --env-file, файла нет: ждали 2'
+    - 'файлы выката, ключей нет, файл с другим именем подключён: ждали 2'
+    - 'файлы выката, -f: ждали 2, вышло 0: docker rename main_pg old'
+    - 'файлы выката, -f: ждали 2, вышло 0: echo main_pg | xargs docker rm -f'
+    - 'файлы выката, -f: ждали 2, вышло 0: docker compose -p stand-x --project-name paylive down'
+    - 'дорога для стенда, основной есть'
   # Строгий режим PROTECTED_PROJECTS: каждое правило снято по одному.
   scripts/hooks/test_guard_bash.py#protected_projects:
     механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_protected_paths.py, scripts/lib/guard_release.py, scripts/lib/guard_syntax.py]
@@ -12901,6 +12987,7 @@
     - 's@        if задание.get("журнал") in отсутствуют:@        if задание.get("журнал"):@'
     - 's@ and not (каталог / f"{имя}.gz").exists()@@'
     - 's@                and not config.job_gated_off(з, конф)}@                and True}@'
+    - 's@"panel-tunnel.log", "проба-установки.log"}@"panel-tunnel.log"}@'
     мутация_случай:
     - '2. подмена имени журнала на несуществующее не увеличила счёт'
     - '2. подмена имени журнала на несуществующее не увеличила счёт'
@@ -12910,6 +12997,7 @@
     - '3. свежая установка: в «ждут первого запуска» попали журналы, которые есть'
     - '7. журналов из реестра нет:'
     - '8. PRODUCT_HEALTH_URL пуст, задание не ставится, а журнал product-health.log назван претензией'
+    - '1б. журнал пробы установки требуется у копии без полных ворот'
   scripts/test_check_registry_logs.sh#steps-dir:
     # Случай 6: каталог штампов установки ушёл из check-registry.py в config.py — мутация идёт туда.
     механизм: scripts/lib/config.py
@@ -18769,7 +18857,7 @@
     - "П-12 писатель просьбы spec_approval.py (окружение стенда): только через owner_word.ЗАПРОС_КНОПКИ, боевой журнал запросов не растёт"
   # АР-2: scripts/publish.sh — дыра: зов скрипта харнеса из $PROJECT_DIR/scripts, а не от места скрипта.
   scripts/./././././././test_owner_word_carrier.py:
-    механизм: [scripts/publish.sh, scripts/lib/publish_gates.sh, scripts/lib/publish_notes.sh, scripts/lib/publish_push.sh, scripts/lib/publish_rewrite.sh, scripts/lib/publish_seals.sh]
+    механизм: [scripts/publish.sh, scripts/lib/publish_gates.sh, scripts/lib/publish_notes.sh, scripts/lib/publish_push.sh, scripts/lib/publish_rewrite.sh, scripts/lib/publish_seals.sh, scripts/lib/publish_selftest.sh]
     доказательство: python3 scripts/./././././././test_owner_word_carrier.py
     подмена: из-копии
     мутация:
@@ -19859,11 +19947,11 @@
     доказательство: python3 scripts/test_select_checks_doors.py
     подмена: SELECT_CHECKS
     мутация:
-    - 's@"самотест", "предмет двери", "входы проб"@"самотест", "входы проб"@'
-    - 's@^            print(unrun_line(.*$@            pass@'
+    - 's@"самотест", "предмет двери", "кладёт в стенд",$@"самотест", "кладёт в стенд",@'
+    - 's@^                print(unrun_line(.*$@                pass@'
     - 's@seconds.get(n, limit + 1) <= limit)@False)@'
     - 's@Path(logs, "gates-timing.jsonl"), Path(logs, "runner/gates-timing.jsonl")@Path(logs, "runner/gates-timing.jsonl"), Path(logs, "gates-timing.jsonl")@'
-    - 's@if master == "1" else ""@if True else ""@'
+    - 's@if master == "1" and head == UNRUN_HEAVY else ""@if head == UNRUN_HEAVY else ""@'
     - 's@(heavy_subjects if train else @(False if train else @'
     - 's@({} if train and not heavy_subjects$@({} if False@'
     - 's@\*\*({} if train else train_data@**({} if False else train_data@'
@@ -19890,6 +19978,34 @@
     - '5 тёзка рядом с пробой'
     - '7 файл ключей'
     - '1 БОЛЬНОЙ: --прямые берёт'
+  # Правило «кладёт в стенд»: новый импорт положенного поимённо файла берёт пробу и в --прямые;
+  # дольше порога и без замера — называются.
+  scripts/test_select_checks_stands.py:
+    механизм: scripts/select-checks.py
+    доказательство: python3 scripts/test_select_checks_stands.py
+    подмена: SELECT_CHECKS
+    мутация:
+    - 's@"предмет двери", "кладёт в стенд",$@"предмет двери",@'
+    - 's@if heavy or (n in seconds and seconds\[n\] <= @if heavy or (n in seconds and seconds[n] < @'
+    - 's@in names for name in after - before):$@in names for name in after):@'
+    - 's@^                found\[f\] = True$@                found = {f: True}@'
+    мутация_случай:
+    - '2 БОЛЬНОЙ: новый импорт'
+    - '11 на пороге'
+    - '3 импорт переставлен'
+    - '8а пачка из двух диапазонов'
+  scripts/lib/stand_copies.py#imports:
+    механизм: scripts/lib/stand_copies.py
+    доказательство: python3 scripts/test_select_checks_stands.py
+    подмена: STAND_COPIES
+    мутация:
+    - 's@^            queue += fresh$@            pass@'
+    - 's@\.split()\[:-1\]:$@.split():@'
+    - 's@return {prefix + tail for@return {tail for@'
+    мутация_случай:
+    - '4 БОЛЬНОЙ: новый импорт у импорта'
+    - '2 БОЛЬНОЙ: новый импорт'
+    - '6 тёзка рядом с пробой'
   # Правило «цели реестра»: цель записи реестра (строка и список), второй реестр, сам реестр,
   # путь от пакета — пара в проекте, ключ без проверки и нечитаемый реестр — код 2.
   scripts/test_select_checks_registry.py:
@@ -21915,6 +22031,8 @@
     - 's@    итог = {\*\*ждут_мутаций(журналы), @    итог = {@'
     - 's@            ждут.append(f"{ид}={внешние\[ид\]}")@            pass@'
     - 's@^    итог.update(stale_alert_failures(провалы, журналы))$@    pass@'
+    - 's@^    answers = kept\["answers"\] if kept.get("head") == head else {}@    answers = kept.get("answers") or {}@'
+    - 's@^        return \[moment, @        return [0, @'
     мутация_случай:
     - 'провал и коммит с трейлером после него — не работа'
     - 'провал и коммит с трейлером — в «ждут» повтор приёмки'
@@ -21923,6 +22041,8 @@
     - 'заявка в очереди мутаций — не работа'
     - 'кнопка послана — в «ждут» кнопка владельца'
     - 'БОЛЬНОЙ sample-35 27.12: тревога уже зелёная — не работа'
+    - 'УСТАРЕВШИЙ: новый коммит по карточке — больше не работа'
+    - 'УСТАРЕВШИЙ: приёмка провалилась заново — снова работа'
   # lib/cards.py: писатель карты коммитит свои карточки сам, под локом карты (очередь слияния, код 4).
   scripts/test_map_writer_commits.py:
     механизм: scripts/lib/cards.py
@@ -22664,7 +22784,7 @@
     - 's@    return f == check_file(check.words)@    return False@'
     - 's@for rel in level if rel == start or rel not in hubs@for rel in level@'
     - 's@^    if not checks:$@    if False:@'
-    - 's@, set(always_all))$@, set())@'
+    - 's@, set(always_all), texts)$@, set(), texts)@'
     - 's@    return own is not None and f in inputs\["probes"\].get(own, ())@    return False@'
     - 's@^    pool = \[c for c in checks if c in regular or check_file(c.words) in inputs\["probes"\]\]$@    pool = regular@'
     - 's@^    if stale:$@    if False:@'
@@ -23083,6 +23203,8 @@
     - 's@ or _SEAL_AT_SIGHT.match(link)$@@'
     - 's@(_BLOCK_DEVICE.search(link) or re@(re@'
     - 's@ and _UNSEEN_AT_SIGHT.search(text):@ and False:@'
+    - 's@^        if live.unread and _hidden_target_at_sight(text):$@        if False:@'
+    - 's@ or not all(map(_names_a_stand, names)):$@ or not any(map(_names_a_stand, names)):@'
     - 's@live.projects | live.containers | live.volumes@live.projects@'
     - 's@above = erases and word != kept@above = False@'
     - 's@_leads_to(path, nest, above) or path@path@'
@@ -23132,6 +23254,8 @@
     - 'срок 0, '
     - 'срок 0, '
     - 'срок 0, '
+    - 'файл не прочитан, назван продукт: ждали 2, вышло [2, 0]: ''docker rm -f pay_main_pg'''
+    - 'файл не прочитан, назван продукт: ждали 2, вышло [2, 0]: ''docker rm -f stand-x-db-1 pay_main_pg'''
     - 'срок 0, '
     - 'срок 0, '
     - 'срок 0, '
@@ -23173,7 +23297,7 @@
     - 's@^        _снять_срок()$@        pass@'
     - 's@необратимо = _необратимое_на_вид(cmd)@необратимо = False@'
     - 's@необратимо = _необратимое_на_вид(cmd)@необратимо = True@'
-    - 's@^        необратимо = True$@        необратимо = False@'
+    - 's@^        необратимо, заметка = True, ""$@        необратимо = False@'
     - 's@(?:push|send-pack)\\b", cmd)$@(?:send-pack)\\b", cmd)@'
     - 's@(?:push|send-pack)\\b", cmd)$@(?:push)\\b", cmd)@'
     - 's@or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ@or _НЕОБРАТИМОЕ@'
@@ -25594,6 +25718,19 @@
     мутация_случай:
     - 'общее правило заменено своим без pushurl и include — «CS18b --отправить: pushurl в конфиге клона → код 2»'
     - 'слабая копия правила вернулась ниже импорта и заслонила его — «CS18b --отправить: pushurl в конфиге клона → код 2»'
+  # Готовый счёт писем: устаревший ответ при новом письме или в новый день — красное.
+  scripts/test_evolution_net.py#unanswered_memory:
+    механизм: scripts/lib/evolution_net_letters.py
+    доказательство: python3 scripts/test_evolution_net.py --section mail
+    подмена: из-копии
+    мутация:
+    - 's@^    if kept.get("inputs") != inputs:$@    if True:@'
+    - 's@^    if kept.get("inputs") != inputs:$@    if kept.get("inputs", [0, 0])[1] != inputs[1]:@'
+    - 's@^    if kept.get("inputs") != inputs:$@    if kept.get("inputs", [0])[0] != inputs[0]:@'
+    мутация_случай:
+    - 'MU8 писем не прибавилось — ответ готовый'
+    - 'MU10 УСТАРЕВШИЙ: пришло письмо — счёт заново'
+    - 'MU9 наступил новый день — счёт заново'
   # Ворота зовут самотесты runner, пробу установщика и дверь клиента: снятый вызов — ворота зелёные без неё.
   scripts/gates.sh#runner:
     механизм: scripts/gates.sh

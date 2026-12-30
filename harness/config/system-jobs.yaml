@@ -539,6 +539,7 @@
   - MUTATIONS_CHANGED_MAX_MIN          # то же
   - MUTATIONS_CHANGED_PASS_MAX_MIN     # то же
   - MUTATIONS_CHANGED_SETTLE_MIN       # то же
+  - MERGE_QUEUE_BISECT_MAX   # запас поиска пополам считает сама очередь слияния, ключ никто не читает
 
 # Сторожа, снятые насовсем. Тревогу снимает только сторож, поэтому тревога снятого
 # висела бы вечно; `alert-task.py --drain` гасит открытые тревоги этих сторожей

@@ -724,24 +724,38 @@ letters_stand 'raise SystemExit(1)'
 out=$(run_hook)
 verdict "$([ -z "$out" ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
     "счётчик писем упал — хук молчит, ход закончен" "код $(cat "$T/rc"), сказал: $out"
-# Счёт писем — секунды; вставший в очередь за остальными шагами, он убивал хук сроком settings.json
-# раньше метки конца хода. Судится одновременность, а не секунды: очередь работы ждёт начала счёта.
+# Счёт писем и свод входящих — секунды; вставший в очередь за остальными шагами, он убивал хук сроком settings.json
+# раньше метки конца хода. Судится одновременность, а не секунды: очередь работы ждёт начала обоих.
 letters_stand 'import pathlib; (pathlib.Path(__file__).parents[2] / "began").touch(); print("⚠ письма копий без ответа: 3")'
+printf 'import pathlib; (pathlib.Path(__file__).parents[2] / "digest-began").touch(); print("свод стенда")\n' \
+    > "$T/repo/scripts/inbox-digest.py"
 printf 'version: 1\n' > "$T/repo/dev-map.yaml"
 cat > "$T/repo/scripts/work-queue.py" <<'PY'
 import pathlib, time
 stand = pathlib.Path(__file__).parents[2]
 border = time.time() + 15
-while not (stand / "began").exists() and time.time() < border:
+began = lambda: (stand / "began").exists() and (stand / "digest-began").exists()
+while not began() and time.time() < border:
     time.sleep(0.05)
-if (stand / "began").exists():
+if began():
     (stand / "met").touch()
 PY
 git -C "$T/repo" add -A
 git -C "$T/repo" commit -q -m 'карта и очередь'
 out=$(run_hook)
-verdict "$([ -e "$T/met" ] && grep -qF "письма копий без ответа: 3" <<< "$out" && echo 1 || echo 0)" \
-    "письма считаются одновременно с остальными шагами хука" "в стенде: $(ls "$T" | tr '\n' ' '); сказал: ${out:-ничего}"
+verdict "$([ -e "$T/met" ] && grep -qF "письма копий без ответа: 3" <<< "$out" && grep -qF "свод стенда" <<< "$out" && echo 1 || echo 0)" \
+    "письма и свод входящих считаются одновременно с остальными шагами хука" "в стенде: $(ls "$T" | tr '\n' ' '); сказал: ${out:-ничего}"
+# Сообщение владельца не пропадает вместе со сводом: свод падает на битой карте, а под нагрузкой не укладывается в срок.
+mkdir -p "$T/log/inbox"
+printf 'останови выкат\n' > "$T/log/inbox/100.0.txt"
+for sick in 'raise SystemExit(1)' 'import time; time.sleep(40)'; do
+    printf '%s\n' "$sick" > "$T/repo/scripts/inbox-digest.py"
+    rm -f "$T"/log/stop-reminder*.seen
+    began_at=$SECONDS
+    out=$(run_hook)
+    verdict "$([ $((SECONDS - began_at)) -lt 30 ] && grep -qF "входящие владельца: 1 не разобрано" <<< "$out" && echo 1 || echo 0)" \
+        "свод не вышел ($sick) — о сообщении владельца сказано" "за $((SECONDS - began_at)) с сказал: ${out:-ничего}"
+done
 
 echo
 echo "всего путей: $total, неудач: $bad"

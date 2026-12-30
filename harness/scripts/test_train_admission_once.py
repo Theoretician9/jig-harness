@@ -52,7 +52,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 PUBLISH = SCRIPTS / "publish.sh"
 QUEUE_LOCK = SCRIPTS / "lib" / "queue_lock.py"
-SELFTEST_START = re.compile(r'^if \[ "\$\{1:-\}" = "--selftest" \]; then')
 FUNC_START = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{")
 FUNC_ONE_LINE = re.compile(r"\{ [^#].*;\s*\}\s*(#.*)?$")
 DOOR = '"$SCRIPTS_REAL/deploy_guard.py"'
@@ -178,15 +177,10 @@ def case_stop_during_gates_recounted(root: Path) -> None:
 # ───────────────────── шаг 5: зовы допуска в publish.sh (разбор) ─────────────────────
 
 def publish_code() -> list[tuple[int, str, str]]:
-    """(строка, логическая строка, функция) publish.sh без комментариев и без блока --selftest;
+    """(строка, логическая строка, функция) publish.sh без комментариев и без самотеста;
     строки с «\\» в конце склеены — зов двери занимает несколько строк."""
-    found, buf, start, func, in_selftest = [], "", 0, "", False
-    for number, line in enumerate(demon_parts.text_at(PUBLISH).splitlines(), 1):
-        if SELFTEST_START.match(line):
-            in_selftest = True
-        if in_selftest:
-            in_selftest = line != "fi"
-            continue
+    found, buf, start, func = [], "", 0, ""
+    for number, line in demon_parts.product_lines(demon_parts.text_at(PUBLISH)):
         if not buf:
             start = number
             opened = FUNC_START.match(line)
