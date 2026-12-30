@@ -637,6 +637,130 @@ def run_case(name, func):
         print(f"  ПЛОХО {name}: {err or err.__class__.__name__}")
 
 
+OTHER = "t.neighbour"
+NEIGHBOUR = {"other.py": 'headers = {"Access-Control-Allow-Origin": "y"}\n'}
+
+
+class GateTree(Stand):
+    """Дерево ворот очереди: HEAD — основа диапазона, в индексе — вершина пачки."""
+
+    def __init__(self, added="requests.get(u, timeout=9)\n"):
+        super().__init__(with_paper=False)
+        self.base = self.sha
+        commit(self.root, {"net.py": self.code["net.py"] + added})
+        self.write_paper()
+        self.seal()
+        self.skill()
+        self.tip = commit(self.root, {})
+
+    def debts_in_range(self, *restored, added=None, judge=None):
+        """restored — файлы индекса из основы (суд версией master); added — правки индекса вне вершины;
+        judge — кто судит вместо гейта закрытия."""
+        git(self.root, "checkout", "-q", "--detach", self.base)
+        git(self.root, "read-tree", "--reset", "-u", self.tip)
+        if restored:
+            git(self.root, "checkout", self.base, "--", *restored)
+        for name, text in (added or {}).items():
+            (self.root / name).write_text(text, encoding="utf-8")
+            git(self.root, "add", name)
+        gate, real = pipeline(), pipeline()._карта_из
+        gate._карта_из = lambda _rev: {"lines": [{"tasks": [{"id": i, "status": "test"} for i in (TASK, OTHER)]}]}
+        os.environ["HARNESS_GATE_RANGE"] = f"{self.base}..{self.tip}"
+        try:
+            return (judge or self.debts)()
+        finally:
+            gate._карта_из = real
+            del os.environ["HARNESS_GATE_RANGE"]
+
+
+def c19_pack_neighbour_is_not_own_code():
+    stand = GateTree()
+    stand.tip = commit(stand.root, NEIGHBOUR, task=OTHER)
+    green(stand.debts_in_range())
+
+
+def c19b_judge_file_taken_from_master():
+    green(GateTree().debts_in_range("net.py"))
+
+
+def c19c_own_code_after_signing_in_range():
+    stand = GateTree()
+    stand.tip = commit(stand.root, NEIGHBOUR)
+    only(stand.debts_in_range(), "stale")
+
+
+def c19d_commit_without_card_is_charged():
+    stand = GateTree()
+    stand.tip = commit(stand.root, NEIGHBOUR, task="t.not-on-the-map")
+    only(stand.debts_in_range(), "stale")
+
+
+def c19f_trailer_with_a_list_is_charged():
+    stand = GateTree()
+    stand.tip = commit(stand.root, NEIGHBOUR, task=f"{OTHER}, {TASK}")
+    only(stand.debts_in_range(), "stale")
+
+
+def c19e_index_beyond_the_tip_is_judged():
+    only(GateTree().debts_in_range(added=NEIGHBOUR), "stale")
+
+
+def closed_card_debts(stand):
+    """Долги карточек, закрытых ещё до пачки: перехода в test у них нет, статус в карте уже test."""
+    os.environ["LOG_DIR"] = str(stand.log)
+    gate = pipeline()
+    cfg = {**gate._модуль_цены().конфиг(), "шаги_включены": {}}
+    return stand.debts_in_range(judge=lambda: gate.range_security_debts(gate._модуль_цены(), cfg, stand.root))
+
+
+def c19g_closed_card_with_fresh_paper():
+    stand = GateTree(added=NEIGHBOUR["other.py"])
+    assert closed_card_debts(stand) == []
+
+
+def c19h_closed_card_code_after_signing():
+    stand = GateTree(added=NEIGHBOUR["other.py"])
+    stand.tip = commit(stand.root, NEIGHBOUR)
+    debts = closed_card_debts(stand)
+    assert [i for i, _ in debts] == [TASK], debts
+    only([text for _, text in debts], "stale")
+
+
+def c19j_harmless_ownerless_commit_keeps_closed_card_paper():
+    stand = GateTree(added=NEIGHBOUR["other.py"])
+    stand.tip = commit(stand.root, {"plain.py": "x = 1\n"}, task=f"{OTHER}, {TASK}")
+    assert closed_card_debts(stand) == [], closed_card_debts(stand)
+
+
+def c19k_board_and_range_judge_agree():
+    """Свой код после подписи не пускают ни ворота, ни доска; чужую правку строк задачи ворота прощают,
+    а мерка закрытия (closing) называет и в диапазоне, как доска."""
+    changed = {"net.py": 'headers = {"Access-Control-Allow-Origin": "z"}\nrequests.get(u, timeout=5)\n'}
+    for task, by_gate, by_closing in ((None, None, None), (TASK, "stale", "stale"), (OTHER, None, "stale")):
+        stand = GateTree()
+        if task:
+            stand.tip = commit(stand.root, changed, task=task)
+        os.environ["LOG_DIR"] = str(stand.log)
+        board = pipeline().security_debts(stand.card, stand.root, staged=False, closing=True)
+        gate = stand.debts_in_range()
+        closing = stand.debts_in_range(judge=lambda: pipeline().security_debts(stand.card, stand.root, closing=True))
+        for debts, reason in ((gate, by_gate), (closing, by_closing), (board, by_closing)):
+            only(debts, reason) if reason else green(debts)
+
+
+def c19i_merge_commit_is_not_ownerless_code():
+    # Предпроверка судит ветку до rebase: слияние в ней несёт чужой файл, правленный с обеих сторон.
+    stand = GateTree()
+    rows = [f"x{n} = {n}\n" for n in range(9)]
+    fork = commit(stand.root, {"common.py": "".join(rows)}, task=OTHER)
+    side = commit(stand.root, {"common.py": "".join(["first = 1\n", *rows])}, task=OTHER)
+    git(stand.root, "checkout", "-q", "--detach", fork)
+    commit(stand.root, {"common.py": "".join([*rows, "last = 1\n"])}, task=OTHER)
+    git(stand.root, "merge", "-q", "--no-ff", "-m", "слияние", side)
+    stand.tip = git(stand.root, "rev-parse", "HEAD")
+    green(stand.debts_in_range())
+
+
 def main():
     cases = [
         ("C0 полный файл — зелёный", c0),
@@ -679,6 +803,18 @@ def main():
         ("C12 после бумаги только служебные файлы — не устарел", c12),
         ("C18 бумага без fingerprint_version судится формулой 1; переподпись — v2", c18_paper_without_version_is_judged_by_v1),
         ("C13 классов не задето — бумаги не требует", c13),
+        ("C19 код соседа по пачке бумагу не старит", c19_pack_neighbour_is_not_own_code),
+        ("C19b суд версией master: файл суда в индексе из основы — зелёный", c19b_judge_file_taken_from_master),
+        ("C19c свой код после подписи в диапазоне — старит", c19c_own_code_after_signing_in_range),
+        ("C19d коммит пачки без карточки карты вменён каждой", c19d_commit_without_card_is_charged),
+        ("C19e правка индекса, которой нет на вершине, судится", c19e_index_beyond_the_tip_is_judged),
+        ("C19f коммит с трейлером-списком вменён каждой", c19f_trailer_with_a_list_is_charged),
+        ("C19g закрытая карточка: опасный коммит со свежей бумагой — зелёный", c19g_closed_card_with_fresh_paper),
+        ("C19h закрытая карточка: опасный коммит после подписи — старит", c19h_closed_card_code_after_signing),
+        ("C19i слияние в ветке — не ничей код", c19i_merge_commit_is_not_ownerless_code),
+        ("C19j безобидный ничей коммит бумагу закрытой карточки не старит",
+         c19j_harmless_ownerless_commit_keeps_closed_card_paper),
+        ("C19k доска и ворота очереди: мерка закрытия в диапазоне не теряется", c19k_board_and_range_judge_agree),
         ("C14 характер «починка» шаг не снимает", c14),
         ("C15 git молчит — красный none_read", c15),
         ("D1 начата до даты включения — зелёная", d1),

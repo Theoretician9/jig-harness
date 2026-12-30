@@ -24,6 +24,32 @@ def read_result(ctx: Context, name: str) -> dict | None:
         return None
 
 
+def last_result(ctx: Context, branch: str) -> tuple[float, dict]:
+    """(время, отчёт) последнего итога ветки из каталога итогов; нет — (0, {}). Отказ предпроверки
+    итогом не лежит, и повторная предпроверка не заслоняет слов ворот."""
+    last = (0.0, {})
+    for path in (ctx.queue_dir / "итоги").glob("*.json"):
+        try:
+            moment, fields = path.stat().st_mtime, json.loads(path.read_text(encoding="utf-8"))["отчёт"]
+        except (OSError, ValueError, KeyError, TypeError):    # убран уборкой или оборван
+            continue
+        if fields.get("ветка") == branch and moment > last[0]:
+            last = (moment, fields)
+    return last
+
+
+def say_last_refusal(ctx: Context, branch: str) -> None:
+    """Прошлый отказ ворот — словами гейта: имя не говорит, что чинить."""
+    moment, fields = last_result(ctx, branch)
+    if fields.get("код") != 3 or not fields.get("хвост"):
+        return
+    judge = f" (суд {fields['суд']})" if fields.get("суд") else ""
+    say(f"прошлый отказ {dt.datetime.fromtimestamp(moment):%d.%m %H:%M}{judge}: "
+        f"{', '.join(fields.get('красные') or []) or fields.get('причина')}")
+    for line in fields["хвост"]:
+        say(f"  | {line}")
+
+
 def stalled_refusal(ctx: Context, requested: float, journal: bool) -> QueueStop:
     return QueueStop(8, f"очередь не двигалась дольше {ctx.wait_seconds / 60:g} мин, заявка снята",
                      {"ожидание_с": round(time.time() - requested, 1), "предел_с": ctx.wait_seconds},

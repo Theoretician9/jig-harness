@@ -2260,6 +2260,41 @@
     - s/^                    agent_kick "Пауза снята владельцем/                    true "Пауза снята владельцем/
     мутация_случай:
     - з) входящие пусты — смена всё равно получила слово о снятии паузы
+  # Вкладка «План, ветки, выпуски»: что сказано о ветке, о выпуске и о плане.
+  scripts/test_branch_flow.py:
+    механизм: scripts/lib/branch_flow.py
+    доказательство: python3 scripts/test_branch_flow.py
+    подмена: из-копии
+    мутация:
+    - 's/if self.held(server_turn.TRAIN) and not self.held(server_turn.PACK):/if False:/'
+    - 's/if not any(self.held(lock) for lock in RELEASE_LOCKS):/if False:/'
+    - 's/^        return scrubbed(view, self.scrub), past$/        return view, past/'
+    - 's/for name, tip, tasks in rows if tip in own}/for name, tip, tasks in rows}/'
+    мутация_случай:
+    - 'второй сервер у выпуска — так и сказано'
+    - 'ход открыт, а замка нет — оборвался'
+    - 'на страницу не уходит: sample-35'
+    - 'ветка без своих коммитов — не преемница'
+  scripts/test_branch_flow_plan.py:
+    механизм: scripts/lib/branch_flow_plan.py
+    доказательство: python3 scripts/test_branch_flow_plan.py
+    подмена: из-копии
+    мутация:
+    - 's/^CHECKED = frozenset({"done", "принято"})/CHECKED = frozenset({"test", "done", "принято"})/'
+    - 's/"просрочен": now >= end and not finished,/"просрочен": False,/'
+    мутация_случай:
+    - 'сделанное, но не проверенное — отдельным числом'
+    - 'осталось и сделано по статусам, срок прошёл — просрочен'
+  harness/panel/test_live_map_flow_js.js:
+    механизм: harness/panel/live_map_flow.js
+    доказательство: node harness/panel/test_live_map_flow_js.js
+    подмена: из-копии
+    мутация:
+    - 's/const isStale = (ui) => ui.refused || ageOf(ui)/const isStale = (ui) => ageOf(ui)/'
+    - 's/!card\[.зачем.\] \&\& card\[.правка.\] ?/false ?/'
+    мутация_случай:
+    - 'ответ 503: показанное на месте, помечено устаревшим'
+    - 'ветки одной задачи различимы'
   scripts/test_live_map.py:
     механизм: scripts/live-map.py
     доказательство: python3 scripts/test_live_map.py
@@ -7815,6 +7850,35 @@
     мутация_случай:
     - 'C1 r2: находка правила не задевает класс — гейт не требует бумаги → C16, C17'
     - 'M2 r2: секрет в коммите задачи не виден правилу — гейт не требует бумаги → C17'
+  # Бумага безопасности в воротах очереди: судится история вершины, ничей коммит вменён каждой карточке.
+  harness/../scripts/test_security_gate.py#range:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 harness/../scripts/test_security_gate.py
+    подмена: из-копии
+    мутация:
+    - 's/^    if judged is None:$/    if True:/'
+    - 's/^    if None in (off_tip, changed, unowned) or .*$/    if None in (off_tip, changed, unowned):/'
+    - 's/^                              for debt in _security_debts(card, root, staged=False)\]$/                              for debt in ()]/'
+    - 's/^                with sec.history_at(tip): .*$/                with sec.history_at(*ranged):/'
+    - 's/^        return _security_debts(карточка, корень, staged=False, closing=closing)$/        return _security_debts(карточка, корень, staged=False)/'
+    мутация_случай:
+    - 'C19: судится индекс пачки — код соседа старит бумагу'
+    - 'C19e: правка индекса вне вершины не судится'
+    - 'C19h: закрытая карточка с устаревшей бумагой прошла'
+    - 'C19j: безобидный ничей коммит старит бумагу закрытой карточки'
+    - 'C19k: мерка закрытия потеряна в диапазоне ворот — доска и ворота расходятся'
+  harness/../scripts/test_security_gate.py#history-tip:
+    механизм: scripts/check-security.py
+    доказательство: python3 harness/../scripts/test_security_gate.py
+    подмена: из-копии
+    мутация:
+    - 's/^    before, _history = _history, History(tip, tuple(unowned))$/    before, _history = _history, History("HEAD", tuple(unowned))/'
+    - 's/ if not set(cards_of(body)) & set(known)\]$/ if False]/'
+    - 's/"log", "--no-merges", "--format=%x1e%H%x1f%B"/"log", "--format=%x1e%H%x1f%B"/'
+    мутация_случай:
+    - 'C19c: история читается от HEAD — своего кода ветки суд не видит'
+    - 'C19d: коммит без карточки карты не вменён никому'
+    - 'C19i: слияние в ветке вменено карточке'
   scripts/hooks/test_artifact_seal.py:
     механизм: scripts/hooks/artifact_seal.py
     доказательство: python3 scripts/hooks/test_artifact_seal.py
@@ -14831,11 +14895,13 @@
     - 's@session\["account"\] != account or @@'
     - 's@ or snapshot\["ts"\] < (session.get("started") or 0):@:@'
     - 's@{"ts": snapshot.get("measured_ts"), @{"ts": snapshot["ts"], @'
+    - 's@if key in m\["windows"\]), key=lambda m: m\["ts"\] or 0@if key in m["windows"]), key=lambda m: m["windows"][key][0]@'
     - 's@^        failed = status == .*@        failed = False@'
     мутация_случай:
     - 'последней писала s-old: 26 % у новой смены, 3 % у прежней'
     - 'снимок старше процесса сессии (продолжена на другом аккаунте) не показан'
     - 'молчащая сессия не закрывает замер /usage: 53 %, возраст 5 минут'
+    - 'сервер снизил расход в том же окне: 5 %, а не прежние 90 %'
     - 'сорванный замер назван словами, аккаунт в сводке'
   # ── hr.speed-modes Ч9: строка состояния пишет файл лимитов подписки ──
   # Дверь STATUSLINE_LIMITS_BIN несёт копию скрипта; случаи пробы — каждый на своём стенде.
@@ -14844,10 +14910,8 @@
     доказательство: python3 scripts/test_statusline_limits.py
     подмена: STATUSLINE_LIMITS_BIN
     мутация:
-    - 's@^    tmp = f"{path}.tmp"@    tmp = path@'
     - 's@^    rates = raw.get("rate_limits") if isinstance(raw, dict) else None@    rates = (raw.get("rate_limits") if isinstance(raw, dict) else None) or {}@'
     - 's@^MODE = 0o640@MODE = 0o664@'
-    - 's@^        os.unlink(tmp)@        pass@'
     - 's@^    except Exception:@    except ValueError:@'
     - 's@found\[key\] = {"used_percentage": cell\["used_percentage"\]}@found[key] = {"used_percentage": round(cell["used_percentage"])}@'
     - 's@^    now = time.time()@    time.sleep(0.25); now = time.time()@'
@@ -14858,10 +14922,8 @@
     - 's@ if now - cell\["ts"\] < KEEP_S}@}@'
     - 's@^        fcntl.flock(lock, fcntl.LOCK_EX)@        pass@'
     мутация_случай:
-    - 'атомарность: запись поверх файла держит inode — читатель видит полфайла'
     - 'нет_rate_limits: прежний файл затёрт пустым снимком'
     - 'оба_окна: права файла 664 вместо 640'
-    - 'каталог_без_записи: временный файл остался после упавшей замены'
     - 'каталог_без_записи: ошибка записи вылетает наружу — строки состояния нет'
     - 'целое_и_дробное: процент округлён в файле'
     - 'скорость: задержка 250 мс сверх голого интерпретатора'
@@ -14871,6 +14933,35 @@
     - 'две_сессии: последняя записавшая затирает чужую запись'
     - 'две_сессии: запись молчащей двое суток сессии остаётся'
     - 'две_сессии: одновременная запись теряет чужую'
+  # Сама замена файла — общая events.atomic_write.
+  scripts/test_statusline_limits.py#запись:
+    механизм: scripts/lib/events.py
+    доказательство: python3 scripts/test_statusline_limits.py
+    подмена: из-копии
+    мутация:
+    - 's@^    tmp = draft or .*@    tmp = path@'
+    - 's@^        os.unlink(tmp)$@        pass@'
+    мутация_случай:
+    - 'атомарность: запись поверх файла держит inode — читатель видит полфайла'
+    - 'каталог_без_записи: временный файл остался после упавшей замены'
+  scripts/test_account_connector.py#запись:
+    механизм: scripts/lib/events.py
+    доказательство: python3 scripts/test_account_connector.py
+    подмена: из-копии
+    мутация:
+    - 's@os.O_CREAT | os.O_EXCL, 0o600)@os.O_CREAT | os.O_TRUNC, 0o600)@'
+    - 's@^            os.fchmod(fd, mode)$@            pass@'
+    мутация_случай:
+    - 'account-status.json: ссылка перед самым созданием — жертва цела'
+    - 'account-status.json: права 0640 и группа панели — панель читает'
+  scripts/test_account_connector.py#вход:
+    механизм: harness/panel/mcp_connector.py
+    доказательство: python3 scripts/test_account_connector.py
+    подмена: MCP_CONNECTOR_UNDER_TEST
+    мутация:
+    - 's@except (ValueError, RecursionError):@except ValueError:@'
+    мутация_случай:
+    - 'глубоко вложенный JSON — 400 и -32700, не обрыв'
   scripts/test_spec_review.py:
     # Одна проба судит место ревью (spec_review.py) и обоих его судей; механизм
     # у ключа один, поэтому судьи — под ключами «scripts/./…» и «scripts/././…».
@@ -15380,7 +15471,7 @@
     доказательство: python3 harness/panel/test_live_map_page.py
     подмена: из-копии
     мутация:
-    - 's/^        if путь == "\/puls\/snimok":$/        if путь == "\/puls\/snimok":\n            state.mark_viewer()/'
+    - 's/^        if данные in state.LIVE_MAP_FILES:$/        if данные in state.LIVE_MAP_FILES:\n            state.mark_viewer()/'
     - 's|^        return ОБРАМЛЕНИЕ_ПО_УМОЛЧАНИЮ$|        return "\x27self\x27 https://web.telegram.org"|'
     - 's|^            self.send_header("Location", куда if куда in КУДА_ПОСЛЕ_ВХОДА else "/")$|            self.send_header("Location", куда or "/")|'
     мутация_случай:
@@ -15392,7 +15483,7 @@
     доказательство: python3 harness/panel/./test_live_map_page.py
     подмена: из-копии
     мутация:
-    - 's/устарел=age > 3 \* data\["период_с"\])/устарел=age > 5)/'
+    - 's/устарел=age > data.get("порог_с", 3 \* data\["период_с"\])/устарел=age > 5/'
     мутация_случай:
     - 'порог устаревания — постоянные 5 секунд вместо трёх периодов самого снимка'
   harness/panel/././test_live_map_page.py:
@@ -19443,10 +19534,27 @@
     - 's@^        jobs.append(pool.submit(history_findings, .*$@        pass@'
     - 's@^    git(where, "update-ref", "--no-deref", "HEAD", merged)$@    git(where, "update-ref", "--no-deref", "HEAD", master)@'
     - 's@ "--по-истории", "--карточки", \*named\],$@ "--по-истории"],@'
+    - 's@{\*\*env, \*\*gate_env(ctx.project, master, tip)})$@{**env, "HARNESS_GATE_RANGE": f"{master}..{merged}"})@'
     мутация_случай:
     - 'п45: сумма без бумаги — отказ, бумага названа'
     - 'п45: сумма без бумаги — отказ, бумага названа'
     - 'п45: бумага приехала в ветке — чисто'
+    - 'п45: бумага приехала в ветке — чисто'
+  # Прошлый отказ ворот — словами гейта: последний итог этой ветки, после слияния молчит.
+  scripts/test_merge_queue_presubmit.py#last_refusal:
+    механизм: [scripts/lib/merge_queue_presubmit.py, scripts/lib/merge_queue_submit.py]
+    доказательство: python3 scripts/test_merge_queue_presubmit.py --случай last_refusal
+    подмена: из-копии
+    мутация:
+    - 's@^    say_last_refusal(ctx, branch)$@    pass@'
+    - 's@^        if fields.get("ветка") == branch and moment > last\[0\]:$@        if fields.get("ветка") == branch:@'
+    - 's@^        if fields.get("ветка") == branch and moment > last\[0\]:$@        if moment > last[0]:@'
+    - 's@^    if fields.get("код") != 3 or not fields.get("хвост"):$@    if not fields:@'
+    мутация_случай:
+    - 'п46: код 0, названы гейт, суд и слова последнего отказа этой ветки'
+    - 'п46: код 0, названы гейт, суд и слова последнего отказа этой ветки'
+    - 'п46: код 0, названы гейт, суд и слова последнего отказа этой ветки'
+    - 'п46: последний итог — слияние: прошлого отказа нет'
   # «Файлы суда ветки» зовутся из боевого списка предпроверки: без строки красную находит поезд.
   scripts/test_merge_queue_presubmit.py#judge_files:
     механизм: harness/config/release-train.yaml
@@ -19612,6 +19720,21 @@
     - 's@^                                    тяжёлых_с=scratch.fields\["тяжёлых_с"\])$@                                    )@'
     мутация_случай:
     - 'П27т: --json и журнал несут тяжёлых_с узкого прогона'
+  # Возврат из очереди хранит слова красного гейта: без секрета, без цвета и не длиннее предела.
+  scripts/test_merge_queue.py#gate-words:
+    механизм: scripts/lib/merge_queue_gates.py
+    доказательство: env MQ_CASES=case_p2_gate_words python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's/events.mask_secrets(text).splitlines()/text.splitlines()/'
+    - 's/^    text = TERMINAL_CONTROL.sub("", "\\n".join(lines))$/    text = "\\n".join(lines)/'
+    - 's/\[line\[:REFUSAL_LINE_CHARS\] for line in/[line for line in/'
+    - 's/^    return words or output.splitlines()/    return output.splitlines()/'
+    мутация_случай:
+    - 'П2г: слова гейта, секрет вырезан, соседних гейтов нет'
+    - 'П2г: слова гейта, секрет вырезан, соседних гейтов нет'
+    - 'П2г: слова гейта, секрет вырезан, соседних гейтов нет'
+    - 'П2г: слова гейта, секрет вырезан, соседних гейтов нет'
   # Очередь отдаёт выбору диапазоны, не файлы: узкое правило по ключам видит только дифф.
   scripts/test_merge_queue.py#sel-by-key:
     механизм: scripts/lib/merge_queue_gates.py
@@ -22319,6 +22442,23 @@
     - 'В-7 gate_env: двери обеих — обе, каждая раз'
     - 'В-7 gate_env: дверь без трейлера карточки — списка нет, дверь общая'
     - 'В-7 gate_env: дверь на hr.w1 — hr.w2 в списке карточек двери нет'
+  # Слова красного гейта едут в список брошенных веток и приходят с runner.
+  scripts/test_merge_queue_abandoned.py#gate-words:
+    механизм: scripts/lib/abandoned_branches.py
+    доказательство: python3 scripts/test_merge_queue_abandoned.py
+    подмена: HARNESS_ABANDONED_BRANCHES
+    мутация:
+    - 's@"хвост": fields.get("хвост") or \[\], "ts": ts}@"хвост": [], "ts": ts}@'
+    - 's@"хвост": row\["хвост"\] if row else \[\]@"хвост": []@'
+    мутация_случай:
+    - 'б1: слова красного гейта при ветке'
+    - 'б1: слова красного гейта при ветке'
+  scripts/test_merge_queue_runner.py#gate-words:
+    механизм: scripts/lib/merge_queue_runner.py
+    доказательство: env MQR_TEST_ONLY=kinds_red_precommit python3 scripts/test_merge_queue_runner.py
+    подмена: из-копии
+    мутация: 's@report.fields.update(pre_commit_refusal(text))$@report.fields.update(причина="красные", ступень="pre-commit", красные=red_names(text))@'
+    мутация_случай: '(к1) слова красного гейта в записи — и здесь, и с runner'
   # Соседи по реестру — одна пачка очереди; спор за запись — следующая пачка; карта не объединяется.
   scripts/test_merge_queue_green_first.py:
     механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_pack.py]
@@ -22592,6 +22732,23 @@
     - 'П-5 ветка сама объявила свой код собранным — код 1'
     - 'П-1 вменённым он не назван'
     - 'П-6 350 строк руками в частично собранном документе — в цене, код 1'
+  # Опасный код диапазона без хозяина: коммит закрытой карточки и коммит без карточки карты.
+  scripts/test_pipeline_queue_parity.py#closed:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/test_pipeline_queue_parity.py --случай закрытые
+    подмена: PIPELINE_GATE_UNDER_TEST
+    мутация:
+    - 's@^        return беды + \[пара for пара in range_security_debts.*$@        return беды@'
+    - 's@^            if card.get("status") not in CLOSING_STATUSES or причина@            if card.get("status") != "test" or причина@'
+    - 's@ for sha in (ranged\[1\] if ranged else ())$@ for sha in ()@'
+    - 's@^            if card.get("status") not in CLOSING_STATUSES or причина@            if причина@'
+    - 's@^    if ничьи or долги:$@    if долги:@'
+    мутация_случай:
+    - 'З-3 test, рядом закрывается hr.n1: ворота и суд истории — код 1, назван предмет'
+    - 'З-2 done, опасный коммит: ворота и суд истории — код 1, назван предмет'
+    - 'З-4 без трейлера, рядом карточка в работе: ворота и суд истории — код 1, назван предмет'
+    - 'З-7 опасный код карточки в работе, сосед закрывается: ворота и суд истории — код 0'
+    - 'З-1 test, опасный коммит: ворота и суд истории — код 1, назван предмет'
   scripts/test_pipeline_queue_parity.py#price:
     механизм: scripts/pipeline.py
     доказательство: python3 scripts/test_pipeline_queue_parity.py

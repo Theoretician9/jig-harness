@@ -163,7 +163,7 @@ def runner_pre_commit(report: Report, same: str, steps: dict, folder: Path) -> N
     if pre.get("код"):
         text = read_log(folder, "pre-commit")
         say_tail(text)
-        report.fields.update(причина="красные", ступень="pre-commit", красные=red_names(text))
+        report.fields.update(pre_commit_refusal(text))
         raise Stop(3, "ворота красные")
 
 

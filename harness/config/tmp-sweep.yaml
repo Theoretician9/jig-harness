@@ -466,6 +466,7 @@
   - "shift-snapshot-"
   - "status-picture."
   - "stop-line-probe-"
+  - "test-branch-flow-"
   - "test-live-map-"
   - "test-live-map-browser-"
   - "test-trigger-runner-"

@@ -583,13 +583,78 @@ def _findings_debts(данные, корень, id_задачи):
     return беды
 
 
+def gate_range() -> tuple:
+    """(основа, вершина) диапазона ворот HARNESS_GATE_RANGE; пустые — диапазона нет."""
+    base, _, tip = (os.environ.get("HARNESS_GATE_RANGE") or "").partition("..")
+    return (base, tip) if base and tip else ("", "")
+
+
+def history_of_range(корень):
+    """(вершина, коммиты без карточки) диапазона ворот очереди слияния; None — судить индекс.
+
+    В индексе дерева ворот лежит вся пачка, а в суде версией master файлы суда — из неё: отпечаток бумаги
+    по нему не сходится, хотя код карточки тот же. Есть в индексе правка вне вершины — судится индекс."""
+    base, tip = gate_range()
+    if not tip:
+        return None
+    off_tip, changed = (_git_out(корень, "diff", "--cached", "--name-only", "--no-renames", "-z", ref)
+                        for ref in (tip, "HEAD"))
+    unowned = _sibling("check_security", "check-security.py").unowned_commits(
+        корень, f"{base}..{tip}", _статусы(_карта_из(":") or {}))
+    if None in (off_tip, changed, unowned) or set(filter(None, off_tip.split("\0"))) & set(changed.split("\0")):
+        return None
+    return tip, unowned
+
+
 def security_debts(карточка, корень=БУМАГИ, staged=True, closing=False) -> list:
+    """Долги шага «безопасность» — по истории вершины в воротах очереди, иначе как велит staged."""
+    judged = history_of_range(корень) if staged else None
+    if judged is None:
+        return _security_debts(карточка, корень, staged, closing)
+    with _sibling("check_security", "check-security.py").history_at(*judged):
+        return _security_debts(карточка, корень, staged=False, closing=closing)
+
+
+def range_security_debts(price, settings, root=None) -> list:
+    """[(id, беда)] опасных коммитов диапазона ворот, которых не судит гейт закрытия: коммит уже закрытой
+    карточки (перехода статуса у неё нет) и коммит без карточки карты (id пуст)."""
+    base, tip = gate_range()
+    if not tip:
+        return []
+    root, span, sec = root or БУМАГИ, f"{base}..{tip}", _sibling("check_security", "check-security.py")
+    by_task, ranged, now = sec.commits_by_task(root, span), history_of_range(root), _карта_из(":")
+    if by_task is None or now is None:
+        return [("", SECURITY_REASONS["none_read"])]
+    known, debts = _статусы(now), []
+    try:
+        checklist = sec.load_checklist()
+        debts += [("", f"коммит {sha[:12]} задел класс безопасности, а карточки карты у него нет: нужен трейлер "
+                       "Dev-Map с одним id") for sha in (ranged[1] if ranged else ())
+                  if sec.commits_touch_class("-", [sha], root, checklist)]
+        for task_id, commits in by_task.items():
+            card = known.get(task_id) or {}
+            if card.get("status") not in CLOSING_STATUSES or причина_полем(card) \
+                    or not sec.commits_touch_class(task_id, commits, root, checklist):
+                continue
+            history = price.история_задач(root, tip, f"--grep=^Dev-Map: {task_id}$", "--extended-regexp")
+            if history is None:
+                raise sec.Unreadable(SECURITY_REASONS["none_read"])
+            own = price.признаки_задачи(task_id, коммиты_задачи=price.коммиты_по_задачам(history))
+            if "безопасность" in шаги_закрытия(price, settings, own, card, root)[1]:
+                with sec.history_at(tip):    # ничьи коммиты названы выше сами: бумаги карточки они не старят
+                    debts += [(task_id, f"{task_id} закрыта, новый коммит задел класс безопасности: {debt}")
+                              for debt in _security_debts(card, root, staged=False)]
+    except sec.Unreadable as err:
+        return [*debts, ("", str(err))]
+    return debts
+
+
+def _security_debts(карточка, корень, staged, closing=False) -> list:
     """Долги шага «безопасность» (9 проверок): пусто — шаг пройден.
 
     staged=False — без индекса: индекс принадлежит коммиту, который делается сейчас,
     а не каждой задаче истории (дерево ворот очереди держит в индексе всю ветку).
-    closing — тоже без индекса, но задача ещё не закрыта: подпись обязана сойтись с кодом HEAD,
-    как её спросит закрывающий коммит, а не только с кодом, который подписан.
+    closing — задача ещё не закрыта: подпись обязана сойтись с нынешним кодом, как спросит закрывающий коммит.
 
     Задача без задетых классов бумаги не требует; «git молчит» — красный, а не
     «классов нет». Первые пять проверок файла (есть, печать, модель, скил,
@@ -1923,7 +1988,8 @@ def проверить_закрытие(цена, настройки, корен
         значение, свои = card_closing_debts(цена, настройки, id_задачи, карточка, корень)
         беды += [(id_задачи, f"{id_задачи} уходит в {карточка['status']} (цена задачи {значение}): {беда}")
                  for беда in свои]
-    return беды
+    with память_прогона():
+        return беды + [пара for пара in range_security_debts(цена, настройки, корень) if пара[0] not in dict(беды)]
 
 
 def card_closing_debts(цена, настройки, id_задачи, карточка, корень=None) -> tuple:
@@ -2329,6 +2395,9 @@ def _judge_history(only=()) -> int:
                 else по_отметке if task_history.debt_covered(отметки.get(id_задачи), беды, день_кода, водораздел_долга)
                 else долги)
         куда.append((id_задачи, значение, беды))
+    ничьи = [(id_задачи, беда) for id_задачи, беда in range_security_debts(цена, настройки)
+             if not причина_обхода(id_задачи, обходы, next((дата for _, дата, *_ in коммиты_задачи(id_задачи)), ""))
+             and not дверь_открыта(id_задачи, "опасный коммит диапазона")]
     for id_задачи, причина in дверью:
         print(f"[пайплайн-история] {id_задачи}: долг пройден честной дверью — {причина}")
     if накопленный:
@@ -2349,6 +2418,9 @@ def _judge_history(only=()) -> int:
         for id_задачи, беда in немые:
             print(f"  {id_задачи}: {беда}")
         return 1
+    if ничьи:
+        print("[пайплайн-история] опасный код диапазона, за который не отвечает ни одна бумага:",
+              *(f"      {беда}" for _, беда in ничьи), sep="\n")
     if долги:
         print(f"[пайплайн-история] задач с долгом: {len(долги)} из {судимых} судимых — "
               "так выглядит работа, прошедшая мимо ворот (--no-verify):")
@@ -2356,6 +2428,7 @@ def _judge_history(only=()) -> int:
             print(f"  {id_задачи}: крупная по всей истории (цена {значение})")
             for беда in беды:
                 print(f"      {беда}")
+    if ничьи or долги:
         return 1
     # Число накопленного — в ПОСЛЕДНЕЙ строке: прогон ворот при нулевом коде
     # печатает только её (ревью 27.09, P-04), и список выше до владельца не

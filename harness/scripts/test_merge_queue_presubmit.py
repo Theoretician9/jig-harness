@@ -74,6 +74,7 @@
     конфликт отметок с master — чисто, их пересобирает очередь.
   * п45 карточка трейлера судится по всей истории с веткой: бумаги нет — отказ со словом судьи, бумага
     приехала в ветке — чисто; чужая карточка с долгом ветку не держит.
+  * п46 прошлый отказ ворот той же ветки назван словами красного гейта; после слияния — молчит.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py [--случай <часть имени>]
@@ -88,6 +89,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -361,6 +363,34 @@ def case_dry(tmp: Path) -> None:
     code, data, _ = s.queue(branch, "--только-предпроверка", "--json")
     mq.check("п11: код 0, master не тронут, заявки нет", (0, before, []), (code, s.sha(), queued(s)))
     mq.check("п11: время предпроверки в отчёте", True, isinstance(data.get("предпроверка_с"), (int, float)))
+
+
+def case_last_refusal(tmp: Path) -> None:
+    # Поломка: предпроверка молчит о прошлом отказе ворот; показывает чужой или давний итог;
+    # слова пропали после слияния ветки не с этим итогом.
+    print("п46) прошлый отказ ворот — слова гейта в предпроверке")
+    s = stand(tmp, "p46")
+    branch, wt = s.tree("p46")
+    s.change(wt, "a.txt", "ветка\n", "чистая правка")
+    folder = s.logs / "merge-queue" / "итоги"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def outcome(name: str, age: int, **fields) -> None:
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps({"отчёт": {"ветка": branch, "код": 3, "красные": ["пайплайн"], **fields},
+                                    "вывод": ""}, ensure_ascii=False), encoding="utf-8")
+        os.utime(path, (time.time() - age,) * 2)
+
+    outcome("9-давний", 500, хвост=["давние слова"])
+    outcome("1-последний", 100, хвост=["бумага от прошлого кода"], суд="master")
+    outcome("2-чужой", 50, ветка="другая", хвост=["чужие слова"])
+    code, _, out = s.queue(branch, "--только-предпроверка")
+    mq.check("п46: код 0, названы гейт, суд и слова последнего отказа этой ветки", (0, True, True, False, False),
+             (code, "(суд master): пайплайн" in out, "  | бумага от прошлого кода" in out,
+              "давние слова" in out, "чужие слова" in out))
+    outcome("3-слито", 10, код=0, красные=[])
+    _, _, out = s.queue(branch, "--только-предпроверка")
+    mq.check("п46: последний итог — слияние: прошлого отказа нет", False, "прошлый отказ" in out)
 
 
 # Предмет записи назван от пакета: первый едет из проекта (пара scripts/tool.py), второй живёт только там.
@@ -1058,7 +1088,7 @@ def case_code_debt(tmp: Path) -> None:
 
 
 # Судья стенда: у карточки с двумя коммитами в истории HEAD обязана быть бумага; без списка судит все.
-HISTORY_JUDGE = """import pathlib, re, subprocess, sys
+HISTORY_JUDGE = """import os, pathlib, re, subprocess, sys
 assert sys.argv[1] == "--по-истории", sys.argv
 log = subprocess.run(["git", "log", "--format=%B"], capture_output=True, text=True, check=True).stdout
 ids = re.findall("^Dev-Map: (.*)$", log, re.M)
@@ -1066,7 +1096,10 @@ only = sys.argv[sys.argv.index("--карточки") + 1:] if "--карточк�
 debts = [i for i in only if ids.count(i) > 1 and not pathlib.Path(".tasks", i, "review.md").exists()]
 for i in debts:
     print(f"{i}: нет шага «ревью кода»")
-sys.exit(bool(debts))
+span = subprocess.run(["git", "log", "--merges", "--format=%s", os.environ["HARNESS_GATE_RANGE"]],
+                      capture_output=True, text=True, check=True).stdout
+print(f"слияния диапазона: {span}" if span else "")
+sys.exit(bool(debts or span))
 """
 
 
@@ -1093,7 +1126,7 @@ def case_card_history(tmp: Path) -> None:
 
 CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
          case_pipeline_auto, case_pipeline_missing, case_pipeline_ok, case_pipeline_size,
-         case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry,
+         case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry, case_last_refusal,
          case_package_twin_lost, case_package_twin_red_on_master, case_package_only,
          case_tree_red, case_tree_red_on_master, case_tree_no_code, case_tree_unknown,
          case_tree_list_cut, case_judge_crashed, case_master_fixed, case_registry_markers, case_judge_hangs,

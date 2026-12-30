@@ -116,6 +116,7 @@ KEY_COPY_REFUSALS = {
 ОБРАМЛЕНИЕ_ПО_УМОЛЧАНИЮ = "'none'"
 # Куда можно вернуть человека после входа (довод dalee): только живая карта.
 КУДА_ПОСЛЕ_ВХОДА = {"/puls"}
+LIVE_MAP_SCRIPTS = {"/puls/app.js": "live_map.js", "/puls/vetki.js": "live_map_flow.js"}
 
 # Лимиты частоты: вход — редкое действие, чтение состояния — частое.
 ПОПЫТОК_ВХОДА_В_МИНУТУ = 5
@@ -530,15 +531,17 @@ class Панель(BaseHTTPRequestHandler):
         return self.ответить(code, vid.key_copy(stage, знак(self.пропуск), message), "text/html", NO_STORE)
 
     def _puls_route(self, путь: str):
-        """/puls — страница живой карты; /puls/app.js — её рисунок; /puls/snimok — данные."""
-        if путь == "/puls/app.js":
-            рисунок = (Path(__file__).parent / "live_map.js").read_text(encoding="utf-8")
+        """/puls — страница живой карты; /puls/app.js и /puls/vetki.js — рисунки вкладок;
+        остальное — данные вкладок (state.LIVE_MAP_FILES)."""
+        if путь in LIVE_MAP_SCRIPTS:
+            рисунок = (Path(__file__).parent / LIVE_MAP_SCRIPTS[путь]).read_text(encoding="utf-8")
             return self.ответить(200, рисунок, "text/javascript")
         if путь == "/puls":
             if вход().проверить(self.пропуск):
                 return self.ответить(200, vid.live_map_page(), "text/html")
             return self.ответить(401, vid.live_map_login(), "text/html")
-        if путь == "/puls/snimok":
+        данные = путь.removeprefix("/puls/")
+        if данные in state.LIVE_MAP_FILES:
             if not вход().проверить(self.пропуск):
                 отказ = self._telegram_refusal()
                 if отказ is None:
@@ -547,7 +550,7 @@ class Панель(BaseHTTPRequestHandler):
                     _записать_отказ_карты(отказ, self.адрес)
                     return self.ответить(401, {"беда": "нужен пропуск", "причина": отказ})
             state.mark_viewer()  # только после входа: чужой не будит сборщик
-            снимок = state.live_map()
+            снимок = state.live_map(данные)
             return self.ответить(503 if "нет данных" in снимок else 200, снимок)
         return self.ответить(404, {"беда": "нет такой страницы"})
 

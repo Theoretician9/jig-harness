@@ -119,7 +119,7 @@ def handle(method: str, path: str, headers, body: bytes | None, state_dir: Path,
         return 413, {"беда": f"тело больше {MAX_BODY} байт"}
     try:
         request = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError — глубина вложенности
         return 400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "тело не JSON"}}
     if not isinstance(request, dict):
         return 400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "ждём один объект JSON-RPC"}}

@@ -37,6 +37,7 @@ import events  # noqa: E402
 import owner_word  # noqa: E402
 import accounts  # noqa: E402
 import agent_processes  # noqa: E402
+from branch_flow_tab import FlowTab, write_atomic  # noqa: E402
 import account_status  # noqa: E402
 import account_usage  # noqa: E402
 
@@ -1011,15 +1012,16 @@ def fit_size(snapshot):
         snapshot["события"] = snapshot["события"][10:]
 
 
-def write_atomic(path, text, mode):
-    """Через временный файл и rename: читатель не увидит половину файла. Имя с pid:
-    ручной снимок при живом демоне не пишет в его временный файл."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, mode)
-    os.write(fd, text.encode())
-    os.close(fd)
-    os.replace(tmp, path)
+def private_names():
+    """Имя копии или аккаунта → слово, которое увидит страница вместо него. «harness» — сам харнес."""
+    net = evolution_net() or {}
+    copies = {k.get("copy") for k in (net.get("keys") or {}).values()} | set(letter_dates(net))
+    try:
+        profiles = accounts.профили()
+    except (OSError, ValueError):
+        profiles = []
+    labels = {str(p.get(key)) for p in profiles for key in ("имя", "подпись") if p.get(key)}
+    return {**{name: "аккаунт" for name in labels}, **{name: "копия" for name in copies if name and name != "harness"}}
 
 
 class Collector:
@@ -1033,6 +1035,7 @@ class Collector:
         self.stages = phrases.get("этапы") or []
         self.stage_by_type = phrases.get("этап_типа") or {}
         self.token_field = None
+        self.flow = None
         self.state_path = own_state_dir() / "live-map.state.json"
         self.load_state()
 
@@ -1227,6 +1230,7 @@ class Collector:
     def snap(self, period, report=False):
         started, cpu = time.perf_counter(), time.process_time()
         now = dt.datetime.now().astimezone()
+        cold = not self.day["loaded"]
         if not self.day["loaded"]:
             self.backfill_day(now)
         found, size, count = read_new(self.journals, self.cursor)
@@ -1240,10 +1244,23 @@ class Collector:
         write_atomic(Path(config.конфиг()["PANEL_STATE_DIR"]) / "live-map.json",
                      json.dumps(snapshot, ensure_ascii=False), 0o640)
         self.save_state()
+        # Запуск без состояния читает сутки журналов и сам стоит почти весь свой предел: вкладка — со следующего снимка.
+        flow_ms = None if cold else self.snap_flow(period, now)
         if report:
             # цп_мс — процессорное время снимка: стена под load 8–19 судит соседей.
             print(f"прочитано_байт={size + token_bytes} событий={len(found)} журналов={count} "
-                  f"сборка_мс={snapshot['сборка_мс']} цп_мс={int((time.process_time() - cpu) * 1000)}")
+                  f"сборка_мс={snapshot['сборка_мс']} цп_мс={int((time.process_time() - cpu) * 1000)} из_них_ветки_мс={flow_ms}")
+
+    def snap_flow(self, period, now):
+        """Вкладка веток — после карты; её сбой карту не роняет, а её снимок стареет, и страница это скажет."""
+        try:
+            self.flow = self.flow or FlowTab(own_state_dir(), private_names(), release_on=bool(conf_value("RELEASE_TRAIN_AT")),
+                                             own_deploys=bool(conf_value("STACK_BUILD_CMD")))
+            return self.flow.snap(period, now, self.tasks, self.launches)
+        except Exception as err:  # noqa: BLE001 — вкладка не роняет живую карту
+            events.emit("scripts/live-map.py", "live-map.flow", "error", journal=OWN_JOURNAL,
+                        data={"ошибка": f"{type(err).__name__}: {err}"[:300]})
+            return None
 
 
 # --- демон --------------------------------------------------------------------
@@ -1294,6 +1311,8 @@ def daemon():
             collector.snap(mode)
             last = time.time()
         time.sleep(0.2)
+    if collector.flow:
+        collector.flow.start_writer()
     return 0
 
 

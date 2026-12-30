@@ -208,13 +208,20 @@ def board() -> dict:
                 устарела=age is None or age > BOARD_STALE_MINUTES)
 
 
-def live_map() -> dict:
-    """Снимок живой карты плюс «устарел». Нет файла — «нет данных» с причиной.
+# Адрес данных живой карты → файл снимка рядом с самой картой.
+LIVE_MAP_FILES = {"snimok": "live-map.json", "vetki": "live-map-flow.json",
+                  "vetki/istoria": "live-map-flow-history.json", "vetki/ranshe": "live-map-flow-older.json",
+                  "vetki/plan": "live-map-flow-plan.json"}
+
+
+def live_map(name: str = "snimok") -> dict:
+    """Снимок живой карты или её вкладки плюс «устарел» и возраст. Нет файла — «нет данных» с причиной.
 
     Порог — три периода самого снимка: сборщик сам решает, как часто пишет,
-    и постоянная секунд здесь устарела бы вместе с его ритмом.
+    и постоянная секунд здесь устарела бы вместе с его ритмом. Назвал сборщик порог сам — верим ему.
     """
-    path = Path(os.environ.get("PANEL_LIVE_MAP") or settings.состояние_дир() / "live-map.json")
+    card = Path(os.environ.get("PANEL_LIVE_MAP") or settings.состояние_дир() / "live-map.json")
+    path = card if name == "snimok" else card.with_name(LIVE_MAP_FILES[name])
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -223,7 +230,7 @@ def live_map() -> dict:
         return {"нет данных": f"Карта ещё не собрана: снимок не прочитан ({error})"}
     taken = datetime.datetime.fromisoformat(data["снято"])
     age = (datetime.datetime.now(taken.tzinfo) - taken).total_seconds()
-    return dict(data, устарел=age > 3 * data["период_с"])
+    return dict(data, устарел=age > data.get("порог_с", 3 * data["период_с"]), возраст_с=round(age))
 
 
 def mark_viewer() -> None:

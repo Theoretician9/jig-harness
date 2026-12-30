@@ -102,14 +102,15 @@ def card(task_id, started=True):
 
 def build_repo(env):
     (REPO / "scripts").mkdir(parents=True)
-    for source in (SOURCE / "scripts").glob("*.py"):
+    for source in [*(SOURCE / "scripts").glob("*.py"), SOURCE / "scripts" / "check-secrets.sh"]:
         shutil.copy2(source, REPO / "scripts" / source.name)
     shutil.copy2(GATE, REPO / "scripts" / "check-pipeline.py")
     shutil.copy2(PRICE, REPO / "scripts" / "pipeline.py")
     shutil.copytree(SOURCE / "scripts" / "lib", REPO / "scripts" / "lib",
                     ignore=shutil.ignore_patterns("__pycache__"))
     (REPO / "harness" / "config").mkdir(parents=True)
-    shutil.copy2(SOURCE / "harness" / "config" / "pipeline.yaml", REPO / "harness" / "config")
+    for name in ("pipeline.yaml", "security-check-list.yaml"):
+        shutil.copy2(SOURCE / "harness" / "config" / name, REPO / "harness" / "config")
     small = [f"hr.small-{n}" for n in range(SMALL_TASKS)]
     batch = ["hr.batch-a", "hr.batch-b", "hr.batch-c"]
     cards = "".join(card(i) for i in small + batch + ["hr.silent"]) + card("hr.big", False)

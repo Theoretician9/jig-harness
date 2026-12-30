@@ -32,13 +32,17 @@
   * П. Собранный документ (`собирает:` реестра на основании диапазона) цены карточке не
     добавляет, чей бы коммит его ни принёс; собранный лишь частично (`собирает_частично:`) — в цене. Код рядом с ним в ничьём коммите, коммит с темой
     очереди и документ, который собранным объявила сама ветка, вменяются как прежде.
+  * З. Опасный код диапазона без хозяина не остаётся: коммит уже закрытой карточки (test, done) требует её
+    бумаги безопасности, рядом с закрытием соседа и без него; коммит без карточки карты — отказ с его sha.
+    Безобидный коммит закрытой карточки и опасный код карточки в работе проходят. Ворота и суд истории
+    с тем же диапазоном говорят одно.
 
 Окружение своё: git-репозиторий во временном каталоге с копией scripts/.
 Двери мутаций: PIPELINE_GATE_UNDER_TEST (check-pipeline.py), PIPELINE_PRICE_UNDER_TEST
 (pipeline.py), MERGE_QUEUE_UNDER_TEST (merge-queue.py, рядом нужен lib/),
 GIT_COMMIT_LOCKED_UNDER_TEST (git-commit-locked.sh).
 
-    python3 scripts/test_pipeline_queue_parity.py [--случай собранные]
+    python3 scripts/test_pipeline_queue_parity.py [--случай собранные|закрытые]
 """
 import importlib.util
 import json
@@ -128,7 +132,8 @@ def build_repo():
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(SOURCE / "scripts" / "hooks" / "guard_bash.py", REPO / "scripts" / "hooks")
     (REPO / "harness" / "config").mkdir(parents=True)
-    shutil.copy2(SOURCE / "harness" / "config" / "pipeline.yaml", REPO / "harness" / "config")
+    for name in ("pipeline.yaml", "security-check-list.yaml"):
+        shutil.copy2(SOURCE / "harness" / "config" / name, REPO / "harness" / "config")
     (REPO / "docs").mkdir()
     (REPO / "docs" / "spec.md").write_text("спека случая\n", encoding="utf-8")
     (REPO / "docs" / "spec-REVIEW.md").write_text("ревью спеки случая\n", encoding="utf-8")
@@ -492,6 +497,67 @@ def built_docs_cases():
     cases.check("П-5 ветка сама объявила свой код собранным — код 1", 1, code)
 
 
+DANGEROUS = "import subprocess\nsubprocess.run(command, shell=True)\n"
+
+
+def closed_card_cases():
+    """Новый опасный коммит уже закрытой карточки: перехода статуса нет, и гейт закрытия её не видит."""
+    (REPO / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    ids = {"hr.t1": "test", "hr.d1": "done", "hr.n1": "wip", "hr.n2": "wip"}
+    (REPO / "dev-map.yaml").write_text(map_text([card(i, status) for i, status in ids.items()]), encoding="utf-8")
+    (REPO / "docs" / "dev-map-archive.yaml").write_text(map_text([card("hr.old", "done")]), encoding="utf-8")
+    git("rm", "-rq", "--cached", ".")
+    git("add", "-A")
+    git("commit", "-qm", "карта случая", "--no-verify")
+    for task_id in ids:
+        write_prod(f"{task_id[3:]}.py", 1)
+        git("commit", "-qm", f"прежняя работа\n\nDev-Map: {task_id}\n", "--no-verify")
+    base = git("rev-parse", "HEAD").stdout.strip()
+
+    def verdicts(name, commits, close):
+        """(ворота, суд истории, sha последнего коммита кода)."""
+        git("checkout", "-qb", name, base)
+        for number, (trailer, text) in enumerate(commits):
+            (REPO / "app" / f"{name}{number}.py").write_text(text, encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "шаг\n" + (f"\nDev-Map: {trailer}\n" if trailer else ""), "--no-verify")
+        sha = git("rev-parse", "HEAD").stdout[:12]
+        if close:
+            path = REPO / "dev-map.yaml"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                f"- id: {close}\n        status: wip", f"- id: {close}\n        status: test"), encoding="utf-8")
+            git("commit", "-qam", f"закрыта\n\nDev-Map: {close}\n", "--no-verify")
+        tip = git("rev-parse", "HEAD").stdout.strip()
+        named = list(dict.fromkeys(trailer for trailer, _ in commits if trailer))
+        span = {"HARNESS_GATE_RANGE": f"{base}..{tip}"}
+        history = stage(["--по-истории", "--карточки", *named], span)
+        git("checkout", "-q", "--detach", base)
+        git("read-tree", "--reset", "-u", tip)
+        gate = stage([], {**span, "HARNESS_PIPELINE_DEV_MAP": " ".join(named)})
+        git("read-tree", "--reset", "-u", base)
+        return gate, history, sha
+
+    harmless = "a = 1\n"
+    for name, title, commits, close, paper in (
+            ("z1", "З-1 test, опасный коммит", [("hr.t1", DANGEROUS)], "", "hr.t1/безопасность.yaml"),
+            ("z2", "З-2 done, опасный коммит", [("hr.d1", DANGEROUS)], "", "hr.d1/безопасность.yaml"),
+            ("z3", "З-3 test, рядом закрывается hr.n1", [("hr.n1", harmless), ("hr.t1", DANGEROUS)], "hr.n1",
+             "hr.t1/безопасность.yaml"),
+            ("z4", "З-4 без трейлера, рядом карточка в работе", [("hr.n1", harmless), ("", DANGEROUS)], "", ""),
+            ("z5", "З-5 карточки трейлера нет в карте", [("hr.ghost", DANGEROUS)], "", ""),
+            ("z8", "З-8 карточка трейлера в архиве карты", [("hr.old", DANGEROUS)], "", "")):
+        gate, history, sha = verdicts(name, commits, close)
+        cases.check(f"{title}: ворота и суд истории — код 1, назван предмет", [(1, True)] * 2,
+                    [(code, (paper or sha) in out) for code, out in (gate, history)])
+    for name, title, commits, close in (
+            ("z6", "З-6 безобидный коммит закрытой", [("hr.t1", harmless)], ""),
+            ("z7", "З-7 опасный код карточки в работе, сосед закрывается",
+             [("hr.n2", DANGEROUS), ("hr.n1", harmless)], "hr.n1")):
+        gate, history, _ = verdicts(name, commits, close)
+        cases.check(f"{title}: ворота и суд истории — код 0", [0, 0], [gate[0], history[0]])
+    git("checkout", "-qf", "master")
+
+
 def split_warning_cases():
     parts = [([task_id], "split.py", 190 * i, "w") for i, task_id in enumerate(["hr.w2", "hr.w3"], 1)]
     code, out = judge_batch("s1", parts)
@@ -530,6 +596,9 @@ def main():
         if sys.argv[1:] == ["--случай", "собранные"]:
             built_docs_cases()
             return 0 if cases.ok else 1
+        if sys.argv[1:] == ["--случай", "закрытые"]:
+            closed_card_cases()
+            return 0 if cases.ok else 1
         honest_text_cases()
         branch_price_cases()
         plan_hint_cases()
@@ -542,6 +611,7 @@ def main():
         built_docs_cases()
         amend_cases()
         queue_cases()
+        closed_card_cases()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

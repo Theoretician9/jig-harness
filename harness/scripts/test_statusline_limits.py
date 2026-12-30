@@ -90,11 +90,10 @@ class Stand:
     @staticmethod
     def _panel_gid() -> int:
         # Группа, отличная от основной: иначе «группа как у каталога» совпала бы сама собой.
-        try:
-            return grp.getgrnam(PANEL_GROUP).gr_gid
-        except KeyError:
-            others = [g for g in os.getgroups() if g != os.getgid()]
-            return others[0] if others else os.getgid()
+        # Группы панели может не быть, или прогон в ней не состоит (второй сервер): годится любая своя.
+        others = [g for g in os.getgroups() if g != os.getgid()]
+        panel = [g.gr_gid for g in grp.getgrall() if g.gr_name == PANEL_GROUP and g.gr_gid in others]
+        return [*panel, *others, os.getgid()][0]
 
     def env(self, panel: Path | None = None) -> dict:
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
@@ -364,6 +363,23 @@ def case_dir_unwritable(case: Case, stand: Stand) -> None:
     check_no_litter(case, stand, "цель — каталог")
 
 
+def case_planted_link(case: Case, stand: Stand) -> None:
+    """Учётка панели пишет в тот же каталог: её ссылка не должна вести запись агента в его файл."""
+    now = int(time.time())
+    victim = stand.root / "файл-агента"
+    victim.write_text("данные агента")
+    victim.chmod(0o600)
+    (stand.panel / f"{FILE_NAME}.tmp").symlink_to(victim)
+    seven = window(18, now + 86400)
+    ui_safe(case, stand.run(session({"seven_day": seven})), "ссылка")
+    case.check(victim.read_text() == "данные агента", f"ссылка: файл агента переписан: {victim.read_text()[:80]!r}")
+    case.check(victim.stat().st_mode & 0o777 == 0o600, f"ссылка: права файла агента {oct(victim.stat().st_mode)}")
+    case.check(not stand.file.is_symlink(), "ссылка: файл лимитов стал ссылкой")
+    check_window(case, read_file(case, stand, "ссылка"), "seven_day", seven, "ссылка")
+    check_mode(case, stand, "ссылка")
+    check_no_litter(case, stand, "ссылка")
+
+
 def case_atomic(case: Case, stand: Stand) -> None:
     now = int(time.time())
     stand.seed({"ts": now, "rate_limits": {"five_hour": window(1, now + 600),
@@ -545,6 +561,7 @@ CASES = {
     "окно_пропало": case_window_gone_after_reset,
     "битый_вход": case_broken_input,
     "каталог_без_записи": case_dir_unwritable,
+    "подложенная_ссылка": case_planted_link,
     "атомарность": case_atomic,
     "скорость": case_timing,
     "целое_и_дробное": case_int_and_float,

@@ -601,7 +601,9 @@ def case_fast_yields_to_release(tmp: Path) -> None:
 # по трейлеру. КОРЕНЬ суда — каталог его файла, поэтому копия лежит в проекте стенда (git -C
 # КОРЕНЬ читает карту стенда), а не ссылкой на боевое дерево. Библиотека едет целиком: перечень её
 # файлов здесь отставал бы от импортов суда.
-JUDGE_SCRIPTS = ("check-pipeline.py", "hackathon.py", "spec_approval.py", "pipeline.py")
+# check-security.py и acceptance.py — соседи: суд закрытия открывает их память прогона на каждом коммите.
+JUDGE_SCRIPTS = ("check-pipeline.py", "check-security.py", "acceptance.py", "hackathon.py", "spec_approval.py",
+                 "pipeline.py")
 COMMIT_MSG_HOOK = '#!/usr/bin/env bash\nexec python3 scripts/check-pipeline.py --commit-msg "$1"\n'
 HK_MAP = ("lines:\n- id: l1\n  tasks:\n  - id: hk1\n    status: wip\n"
           "    глубина: { уровень: хакатон }\n  - id: t2\n    status: plan\n")

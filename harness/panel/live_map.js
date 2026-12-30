@@ -1116,7 +1116,7 @@
 
     async function poll() {
       timer = null;
-      if (doc.hidden) return;
+      if (doc.hidden || root.hidden) return;
       const headers = tg ? { Authorization: 'tma ' + tg } : {};
       try {
         const res = await win.fetch('/puls/snimok', { headers, credentials: 'same-origin' });
@@ -1130,12 +1130,15 @@
       timer = win.setTimeout(poll, delay);
     }
 
-    doc.addEventListener('visibilitychange', () => {
-      if (doc.hidden) {
+    // Скрытой вкладке карта не нужна: опрос стоит, а возврат к ней — тот же повод, что и к странице.
+    const wake = () => {
+      if (doc.hidden || root.hidden) {
         if (timer) win.clearTimeout(timer);
         timer = null;
       } else if (!timer) poll();
-    });
+    };
+    doc.addEventListener('visibilitychange', wake);
+    doc.addEventListener('tabchange', wake);
     poll();
   }
 

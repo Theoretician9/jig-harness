@@ -98,6 +98,7 @@ def data_time(previous: dict | None, windows: dict, api_ms, now: float) -> float
 
 
 def write_snapshot(windows: dict, now: float, session_id: str, api_ms) -> None:
+    import events
     folder = panel_dir()
     path = os.path.join(folder, FILE_NAME)
     # Замок — на самом каталоге: файл каждой записью заменяется новым.
@@ -107,30 +108,10 @@ def write_snapshot(windows: dict, now: float, session_id: str, api_ms) -> None:
         sessions = recent_sessions(path, now)
         measured = data_time(sessions.get(session_id), windows, api_ms, now)
         sessions[session_id] = {"ts": now, "measured_ts": measured, "api_ms": api_ms, "rate_limits": windows}
-        replace_file(path, json.dumps({"sessions": sessions}))
+        # Имя черновика одно на всех: пишут под замком, остаток убитого писателя займёт следующий.
+        events.atomic_write(path, json.dumps({"sessions": sessions}), MODE, f"{path}.tmp")
     finally:
         os.close(lock)
-
-
-def replace_file(path: str, text: str) -> None:
-    import events
-    # Имя одно на всех: пишут под замком, а остаток убитого писателя займёт следующий.
-    tmp = f"{path}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, MODE)
-    try:
-        try:
-            os.fchmod(fd, MODE)
-            os.fchown(fd, -1, events.events_gid())
-        except OSError:
-            pass  # агент не в группе панели: остаются права по режиму
-        os.write(fd, text.encode("utf-8"))
-    finally:
-        os.close(fd)
-    try:
-        os.replace(tmp, path)
-    except OSError:
-        os.unlink(tmp)
-        raise
 
 
 def main() -> None:

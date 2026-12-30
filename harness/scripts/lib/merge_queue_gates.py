@@ -75,6 +75,9 @@ RED_LINE = re.compile(r"^(?:  ПЛОХО · (.+?) \(код \d+\)(?: — крас
 # «  выбрано, не прогнано: N (имя, имя)» — выбранное, но не исполненное: тоже красное для отказа.
 UNRUN_LINE = re.compile(r"^  выбрано, не прогнано: \d+ \((.+)\)$", re.M)
 REFUSAL_TAIL_LINES = 10
+REFUSAL_LINE_CHARS = 500
+# Цвет и прочие управляющие символы, кроме табуляции и перевода строки.
+TERMINAL_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 HEAVY_SECS_LINE = re.compile(r"^ *секунды тяжёлой части: ([0-9]+(?:[.,][0-9]+)?)$", re.M)
 
 
@@ -102,13 +105,40 @@ def heavy_seconds(output: str):
     return float(found[-1].replace(",", ".")) if found else None
 
 
+def masked_lines(lines: list) -> list[str]:
+    """Строки для записи: итог заявки читают предпроверка и сторож брошенных, секрету и управляющим
+    символам там не место. Режется строка последней: обрезок ключа маска уже не узнала бы."""
+    text = TERMINAL_CONTROL.sub("", "\n".join(lines))
+    return [line[:REFUSAL_LINE_CHARS] for line in events.mask_secrets(text).splitlines()]
+
+
+def gate_words(output: str) -> list[str]:
+    """Что сказал каждый красный гейт pre-commit: строки перед его «GATE FAIL» до предыдущей строки
+    хука. Хвост вывода не годится: за красным гейтом идут остальные, и его слов там уже нет."""
+    words, said = [], []
+    for line in output.splitlines():
+        if line.startswith("[pre-commit] GATE FAIL: "):
+            words += [*said[-REFUSAL_TAIL_LINES:], line]
+        if line.startswith("[pre-commit] "):
+            said = []
+        elif line.strip():
+            said.append(line)
+    return words or output.splitlines()[-REFUSAL_TAIL_LINES:]
+
+
+def pre_commit_refusal(output: str) -> dict:
+    """Поля отказа pre-commit: имена красных гейтов и их слова."""
+    return {"причина": "красные", "ступень": "pre-commit", "красные": red_names(output),
+            "хвост": masked_lines(gate_words(output))}
+
+
 def refusal(code: int, output: str, reds: list) -> dict:
     """Поля отказа выбора. Код ворот не нуль, а красной проверки нет (беда карантина, сбой судьи
     среза или пула мест) — это «сбой ступени», не «красные»: пустой список красных никому не
     говорит, что чинить. Код и хвост вывода — в запись: журнал слиятеля их не хранит."""
     reason = "красные" if reds else "не прогнано" if unrun_names(output) else "сбой ступени"
     return {"причина": reason, "красные": reds, "ступень": "выбор", "код_ступени": code,
-            "хвост": output.splitlines()[-REFUSAL_TAIL_LINES:]}
+            "хвост": masked_lines(output.splitlines()[-REFUSAL_TAIL_LINES:])}
 
 
 def run_pre_commit(ctx: Context, where: Path, env: dict, report: Report, *mode: str,
@@ -137,7 +167,7 @@ def run_pre_commit(ctx: Context, where: Path, env: dict, report: Report, *mode: 
         output = out.read()
     report.fields["ворота_с"] = round(time.monotonic() - started, 1)
     if gate.returncode:
-        report.fields.update(причина="красные", ступень="pre-commit", красные=red_names(output))
+        report.fields.update(pre_commit_refusal(output))
         say("\n".join(output.splitlines()[-40:]))
         raise Stop(3, "ворота красные")
 
@@ -232,7 +262,8 @@ def judged_by_master(ctx: Context, where: Path, env: dict, base: str, tip: str, 
             git(where, "read-tree", "--reset", "-u", subject)
             run_pre_commit(ctx, where, env, second, *(["--здесь"] if code == 0 else []), yield_now=yield_now)
         except Stop:
-            report.fields.update({k: second.fields.get(k) for k in ("причина", "ступень", "красные")}, суд="master")
+            report.fields.update({k: second.fields.get(k) for k in ("причина", "ступень", "красные", "хвост")},
+                                 суд="master")
             say("отказал суд master: правку суда, которую он не принимает вместе с остальным, подай "
                 "отдельной веткой первой — новую версию следующая ветка получит уже из master")
             raise

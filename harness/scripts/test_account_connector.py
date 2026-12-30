@@ -14,6 +14,8 @@
   - в сводку утёк отпечаток, организация или ключ;
   - дата оплаты не из файла, или отсутствующая дата не null;
   - секрет печатается выпуском или перевыпускается молча;
+  - запись агента в каталог панели идёт по ссылке, подложенной учёткой панели, или панель
+    теряет право читать итоговый файл;
   - MCP: initialize / tools/list / tools/call не по стандарту, чужой токен пускают,
     устаревший снимок не помечен.
 
@@ -28,6 +30,7 @@ MCP_CONNECTOR_UNDER_TEST (копия harness/panel/mcp_connector.py), STATUSLINE
     python3 scripts/test_account_connector.py --живьём   # и настоящая сводка машины через MCP стенда
 Код возврата: 0 — все случаи прошли, 1 — есть упавший.
 """
+import grp
 import hashlib
 import importlib.util
 import json
@@ -239,6 +242,9 @@ def lib_cases(lib):
     case("молчащая сессия не закрывает поток демонов: 90 %", (cell["used_pct"], cell["age_min"]) == (90, 1), cell)
     cell, _ = week(snap(54, 0), screen)
     case("работающая сессия новее замера: 54 %", (cell["used_pct"], cell["age_min"]) == (54, 0), cell)
+    lowered = {"ts": NOW - 60, "windows": {"seven_day": (5, int(NOW + 86400))}}
+    cell, _ = week(snap(90, 0, data_ago=7200), lowered)
+    case("сервер снизил расход в том же окне: 5 %, а не прежние 90 %", (cell["used_pct"], cell["age_min"]) == (5, 1), cell)
     cell, status = week(silent)
     case("кроме молчащей сессии данных нет: процент с настоящим возрастом, не свежий",
          (cell["used_pct"], cell["age_min"], status) == (40, 180, "unmeasured"), (cell, status))
@@ -247,6 +253,8 @@ def lib_cases(lib):
     cell, status = week(undated)
     case("время данных неизвестно: возраст null, не ноль",
          (cell["used_pct"], cell["age_min"], status) == (40, None, "unmeasured"), (cell, status))
+    cell, _ = week(undated, screen)
+    case("время данных неизвестно: уступает датированному замеру", (cell["used_pct"], cell["age_min"]) == (53, 5), cell)
 
 
 def stand(tmp):
@@ -358,8 +366,73 @@ def publish_cases(lib, tmp):
     return token, panel
 
 
+def refused(write):
+    """Вызвать запись; отказ — тоже ответ: судится, цела ли жертва."""
+    try:
+        write()
+        return ""
+    except OSError as err:
+        return f"{type(err).__name__}: {err}"
+
+
+def link_cases(lib, tmp):
+    """Каталог панели — 2770 agent:harness-panel: её учётка кладёт туда ссылку на файл агента."""
+    print("── ссылка в каталоге панели ──")
+    panel, _ = stand(tmp)
+    # Группа панели, если проба в ней состоит; иначе любая не основная: сменить группу на чужую нельзя.
+    others = [g for g in os.getgroups() if g != os.getgid()]
+    panel_gid = [g.gr_gid for g in grp.getgrall() if g.gr_name == "harness-panel" and g.gr_gid in others]
+    gid = [*panel_gid, *others, os.getgid()][0]
+    os.chown(panel, -1, gid)
+    os.chmod(panel, 0o2770)
+    victim = tmp / "файл-агента"
+    for name, write in (("account-status.json", lib.publish), ("account-connector.sha256", lib.issue_token)):
+        target = panel / name
+        victim.write_text("данные агента")
+        victim.chmod(0o600)
+
+        def intact():
+            return victim.read_text() == "данные агента" and victim.stat().st_mode & 0o777 == 0o600
+
+        for planted in (f"{name}.{os.getpid()}.tmp", f"{name}.tmp.{os.getpid()}", f"{name}.tmp"):
+            (panel / planted).symlink_to(victim)
+        why = refused(write)
+        case(f"{name}: ссылки на месте временного файла — жертва цела", intact(), victim.read_text()[:80])
+        case(f"{name}: итоговый файл записан и не ссылка", target.is_file() and not target.is_symlink(), why)
+        made = target.stat() if target.exists() else None
+        case(f"{name}: права 0640 и группа панели — панель читает",
+             made and (made.st_mode & 0o777, made.st_gid) == (0o640, gid), made and (oct(made.st_mode), made.st_gid))
+
+        # Имя угадано в последний миг: ссылка встаёт прямо перед созданием временного файла.
+        real_open = os.open
+
+        def raced(path, flags, *rest, **named):
+            if flags & os.O_CREAT and Path(path).parent == panel and not os.path.lexists(path):
+                os.symlink(victim, path)
+            return real_open(path, flags, *rest, **named)
+
+        victim.write_text("данные агента")
+        victim.chmod(0o600)
+        os.open = raced
+        try:
+            refused(write)
+        finally:
+            os.open = real_open
+        case(f"{name}: ссылка перед самым созданием — жертва цела", intact(), victim.read_text()[:80])
+        for left in panel.iterdir():
+            if left.is_symlink():
+                left.unlink()
+
+        target.unlink(missing_ok=True)
+        target.mkdir()
+        refused(write)
+        litter = [p.name for p in panel.iterdir() if p.name.startswith(name) and p != target]
+        case(f"{name}: замена сорвалась — временный файл убран", not litter, litter)
+        target.rmdir()
+
+
 def rpc(url, body, headers=None, method="POST"):
-    data = json.dumps(body).encode() if body is not None else None
+    data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream", **(headers or {})})
     try:
@@ -456,6 +529,12 @@ def mcp_cases(token, panel):
         code, body = 0, {"обрыв": str(err)}
     case("params списком — ответ -32602, не обрыв", code == 200
          and (body.get("error") or {}).get("code") == -32602, (code, body))
+    try:
+        code, body, _ = rpc(url, b"[" * 60000)
+    except OSError as err:
+        code, body = 0, {"обрыв": str(err)}
+    case("глубоко вложенный JSON — 400 и -32700, не обрыв", code == 400
+         and (body.get("error") or {}).get("code") == -32700, (code, body))
     said = declared_length(port, f"/mcp/{token}", 10 * 1024 * 1024)
     case("тело больше предела — 413 до чтения", " 413 " in said, said)
     said = declared_length(port, f"/mcp/{'x' * len(token)}", 10 * 1024 * 1024)
@@ -518,6 +597,8 @@ def main():
     lib_cases(lib)
     with tempfile.TemporaryDirectory(prefix="acc-two-") as tmp:
         two_session_cases(lib, Path(tmp))
+    with tempfile.TemporaryDirectory(prefix="acc-conn-") as tmp:
+        link_cases(lib, Path(tmp))
     with tempfile.TemporaryDirectory(prefix="acc-conn-") as tmp:
         token, panel = publish_cases(lib, Path(tmp))
         mcp_cases(token, panel)

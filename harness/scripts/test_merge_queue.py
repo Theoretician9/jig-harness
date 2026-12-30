@@ -3467,6 +3467,28 @@ def case_p2_precommit_names(tmp: Path) -> None:
           (code2, s.last_data().get("ступень")))
 
 
+def case_p2_gate_words(tmp: Path) -> None:
+    """Отказ pre-commit хранит слова красного гейта: по имени «пайплайн» не видно, что чинить."""
+    # Поломка: в записи хвост всего вывода — слова гейта вытеснены гейтами, что шли после него;
+    # чужие слова зелёного гейта; секрет лёг в итог заявки немаскированным, разрезан цветом — тоже;
+    # управляющие символы гейта дошли до терминала читателя; строка без предела раздула журнал.
+    print("П2г) красный pre-commit — слова гейта в --json, журнале и итоге")
+    s = Stand(tmp / "П2г")
+    branch, wt = s.tree("p2g")
+    key = s.sha()
+    after = "".join(f"[pre-commit] гейт зелёный-{n} судил runner\n" for n in range(20))
+    s.change(wt, "GATE_RED", "слова зелёного\n[pre-commit] гейт первый судил runner\n"
+             f"\x1b[31mбумага от прошлого кода\x1b[0m\a\nключ {key[:9]}\x1b[1m{key[9:]}\n{'д' * 9000}\n"
+             f"[pre-commit] GATE FAIL: гейт-икс\n{after}")
+    _, data, _ = s.queue(branch, "--json")
+    words = ["бумага от прошлого кода", "ключ <СКРЫТО>", "д" * 500, "[pre-commit] GATE FAIL: гейт-икс"]
+    check("П2г: слова гейта, секрет вырезан, соседних гейтов нет", words, data.get("хвост"))
+    check("П2г: те же слова в журнале", words, s.last_data().get("хвост"))
+    kept = [json.loads(p.read_text(encoding="utf-8"))["отчёт"].get("хвост")
+            for p in (s.logs / "merge-queue" / "итоги").glob("*.json")]
+    check("П2г: те же слова в итоге заявки", [words], kept)
+
+
 def case_p3_no_reasonless_code3(tmp: Path) -> None:
     """У кода 3 не остаётся пустой причины: «выбор не получен» отличим от красных."""
     # Поломка: причина константой «красные» — проба ждёт именно «нет выбора». «Не развёрнута»
@@ -6197,7 +6219,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_sel_record_ceiling, case_sel_record_red, case_sel_range_from_rebase,
          case_sel_range_before_rebase, case_sel_record_red_strict, case_sel_by_key,
          # очередь пачкой (спека ит.3 §6): красные до кода
-         case_p1_code8_by_pulse, case_p2_precommit_names, case_p3_no_reasonless_code3,
+         case_p1_code8_by_pulse, case_p2_precommit_names, case_p2_gate_words, case_p3_no_reasonless_code3,
          case_p4_single_as_today, case_p5_atomic_and_broken, case_p6_queued_while_locked,
          case_p7_release_race, case_p8_batch_one_gate, case_p9_conflict_master,
          case_p9b_conflict_neighbour, case_p10_bisect_last, case_gates_judge_batch_base,

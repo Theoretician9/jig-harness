@@ -590,12 +590,12 @@ def case_kinds_red_precommit(tmp: Path) -> None:
     print("(к1) RUNNER_KINDS=ворота: красный pre-commit на runner")
     local = mq.Stand(tmp / "к1-здесь")
     branch0, wt0 = local.tree("k0")
-    local.change(wt0, "GATE_RED", "[pre-commit] GATE FAIL: гейт-икс\n")
+    local.change(wt0, "GATE_RED", "слова гейта\n[pre-commit] GATE FAIL: гейт-икс\n")
     code0, data0, _ = local.queue(branch0, "--json")
     check("(к1) стенд: локальный красный pre-commit — код 3, ступень pre-commit, [гейт-икс]",
           (3, "pre-commit", ["гейт-икс"]), (code0, data0.get("ступень"), data0.get("красные")))
     red = {"ступени": {"pre-commit": {"код": 1, "красные": ["гейт-икс"],
-                                      "вывод": "[pre-commit] GATE FAIL: гейт-икс\n"}}}
+                                      "вывод": "слова гейта\n[pre-commit] GATE FAIL: гейт-икс\n"}}}
     s = RunnerStand(tmp / "к1", kinds="ворота", answers=[red])
     branch, _ = branch_with(s, "k1", {"scripts/node_lib.py": GREEN_CHANGE.format("к1")})
     master = s.sha()
@@ -603,6 +603,9 @@ def case_kinds_red_precommit(tmp: Path) -> None:
     check("(к1) код 3, master на месте, ступень pre-commit, красные как у локального, машина runner",
           (3, master, "pre-commit", data0.get("красные"), "runner"),
           (code, s.sha(), data.get("ступень"), data.get("красные"), data.get("машина")))
+    words = ["слова гейта", "[pre-commit] GATE FAIL: гейт-икс"]
+    check("(к1) слова красного гейта в записи — и здесь, и с runner", (words, words),
+          (data0.get("хвост"), data.get("хвост")))
     jobs = s.received()
     check("(к1) задание runner со ступенью pre-commit первой; локально pre-commit не шёл",
           (True, []),
@@ -631,7 +634,7 @@ def case_kinds_master_judge(tmp: Path) -> None:
     # несёт суд ветки; второй суд недоступен — и его нет вовсе.
     print("(к1г) RUNNER_KINDS=ворота: ветка правит суд — рядом идёт суд master на составном коммите")
     part, train = "scripts/lib/gate_part.sh", "harness/config/release-train.yaml"
-    red = {"один_шаг": {"ступени": {"pre-commit": {"код": 1, "вывод": "[pre-commit] GATE FAIL: гейт-мастер\n"}}}}
+    red = {"один_шаг": {"ступени": {"pre-commit": {"код": 1, "вывод": "слова суда\n[pre-commit] GATE FAIL: гейт-мастер\n"}}}}
     for label, answers in (("красный", [red]), ("недоступен", None)):
         s = RunnerStand(tmp / f"к1г-{label}", kinds="ворота", answers=answers)
         s.change(s.proj, train, s.read(train) + f"файлы_суда:\n  - {part}\n")
@@ -650,6 +653,8 @@ def case_kinds_master_judge(tmp: Path) -> None:
             check("(к1г) красен только суд master — код 3, master на месте, суд назван",
                   (3, master, "pre-commit", ["гейт-мастер"], "master"),
                   (code, s.sha(), data.get("ступень"), data.get("красные"), data.get("суд")))
+            check("(к1г) слова гейта суда master в записи", ["слова суда", "[pre-commit] GATE FAIL: гейт-мастер"],
+                  data.get("хвост"))
             subject = next((j["предмет"] for j in s.received() if len(j["ступени"]) == 1), None)
             check("(к1г) предмет суда master: код ветки, файл суда — из master",
                   (GREEN_CHANGE.format("к1г").strip(), ": суд master"),

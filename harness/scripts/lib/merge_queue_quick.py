@@ -173,7 +173,7 @@ def history_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
     merged = merge_commit(ctx, master, tip, tree)
     git(where, "update-ref", "--no-deref", "HEAD", merged)
     proc = run_judge(ctx, where, ["python3", HISTORY_JUDGE, "--по-истории", "--карточки", *named],
-                     {**env, "HARNESS_GATE_RANGE": f"{master}..{merged}"})
+                     {**env, **gate_env(ctx.project, master, tip)})
     if not has_verdict(proc):
         return [no_verdict("пайплайн-история", proc)]
     return [Finding("пайплайн-история", ", ".join(named), judge_tail(proc))] if proc.returncode else []

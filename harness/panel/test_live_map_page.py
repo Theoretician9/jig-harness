@@ -389,6 +389,24 @@ with tempfile.TemporaryDirectory() as tmp:
     with_pass = {"Cookie": f"{server.ИМЯ_ПРОПУСКА}={pass_value}"}
 
     # ── К-6: с пропуском ────────────────────────────────────────────────────
+    # ── вкладка «Ветки и выпуски»: те же вход, отметка зрителя и порог, что у карты ──
+    for имя, файл in (("vetki", "live-map-flow.json"), ("vetki/istoria", "live-map-flow-history.json"),
+                      ("vetki/ranshe", "live-map-flow-older.json")):
+        reset_viewer()
+        code, _, body = get(f"/puls/{имя}")
+        судить(code == 401 and viewer_untouched(), f"БОЛЬНОЙ: без пропуска /puls/{имя} → 401, сборщик не разбужен", f"вышло {code} {body[:80]!r}")
+        code, _, _ = get(f"/puls/{имя}", with_pass)
+        судить(code == 503, f"/puls/{имя}: файла нет → 503", f"вышло {code}")
+        (panel_state / файл).write_text(json.dumps({"снято": iso_ago(16), "период_с": 5, "метка": имя}), encoding="utf-8")
+        code, _, body = get(f"/puls/{имя}", with_pass)
+        got = as_json(body) or {}
+        судить(code == 200 and got.get("метка") == имя and got.get("устарел") is True and 15 <= got.get("возраст_с", 0) <= 60 and viewer_fresh(),
+               f"/puls/{имя} отдаёт свой файл с возрастом и «устарел»", f"вышло {code} {body[:160]!r}")
+    code, headers, body = get("/puls/vetki.js")
+    судить(code == 200 and "javascript" in headers.get("content-type", "") and "План, ветки, выпуски" in body, "/puls/vetki.js — рисунок вкладки", f"вышло {code}")
+    code, _, _ = get("/puls/vetki/../../harness.conf", with_pass)
+    судить(code == 404, "чужое имя под /puls/ → 404", f"вышло {code}")
+
     code, headers, body = get("/puls", with_pass)
     судить(code == 200 and headers.get("content-type", "").startswith("text/html"),
            "с пропуском /puls → 200 text/html", f"вышло {code} {headers.get('content-type')!r}")
@@ -425,9 +443,9 @@ with tempfile.TemporaryDirectory() as tmp:
            "с пропуском /puls/snimok → 200 JSON", f"вышло {code} {body[:120]!r}")
     судить(viewer_fresh(), "с пропуском отметка зрителя свежая (≤ 5 с)",
            "mtime live-map.viewer не обновлён — сборщик не перейдёт в частый режим")
-    судить(set(got) == set(sent) | {"устарел"},
-           "сервер добавляет к снимку ровно одно поле — устарел",
-           f"лишние {sorted(set(got) - set(sent) - {'устарел'})}, "
+    судить(set(got) == set(sent) | {"устарел", "возраст_с"},
+           "сервер добавляет к снимку ровно два поля — устарел и возраст_с",
+           f"лишние {sorted(set(got) - set(sent) - {'устарел', 'возраст_с'})}, "
            f"пропавшие {sorted(set(sent) - set(got))}")
     судить(got.get("v") == 1 and got.get("объекты") == sent["объекты"]
            and got.get("связи") == sent["связи"],

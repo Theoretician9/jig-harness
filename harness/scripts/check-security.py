@@ -33,6 +33,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
@@ -126,15 +127,51 @@ def once_per_run(key, compute):
     return _run_cache[key]
 
 
-def commits_by_task(root) -> dict[str, list[str]] | None:
-    """id → коммиты, новее первыми, одним проходом истории; None — git молчит."""
-    out = git(root, "log", "--format=%x1e%H%x1f%B")
+class History(NamedTuple):
+    """История, по которой судится задача: вершина и коммиты без карточки, вменённые каждой задаче."""
+    tip: str = "HEAD"
+    unowned: tuple = ()
+
+
+_history = History()
+
+
+@contextlib.contextmanager
+def history_at(tip, unowned=()):
+    """Судить историю вершины tip, а не HEAD: в дереве ворот очереди HEAD — master, а коммиты
+    ветки лежат выше него."""
+    global _history
+    before, _history = _history, History(tip, tuple(unowned))
+    try:
+        yield
+    finally:
+        _history = before
+
+
+def cards_of(body: str) -> list[str]:
+    """Карточки, которым коммит зачтётся: трейлер списком («a, b») не зачтётся ни одной."""
+    return list(dict.fromkeys(re.findall(r"^Dev-Map: (.*)$", body, re.M)))
+
+
+def unowned_commits(root, span, known) -> list[str] | None:
+    """Коммиты диапазона без карточки из known; None — git молчит. Слияния не в счёт: rebase очереди
+    их снимает, а в предпроверке они принесли бы карточке файлы master."""
+    out = git(root, "log", "--no-merges", "--format=%x1e%H%x1f%B", span)
+    if out is None:
+        return None
+    records = [record.partition("\x1f") for record in out.split("\x1e")[1:]]
+    return [sha for sha, _, body in records if not set(cards_of(body)) & set(known)]
+
+
+def commits_by_task(root, span="") -> dict[str, list[str]] | None:
+    """id → коммиты, новее первыми, одним проходом истории или диапазона span; None — git молчит."""
+    out = git(root, "log", "--format=%x1e%H%x1f%B", span or _history.tip)
     if out is None:
         return None
     commits: dict[str, list[str]] = {}
     for record in out.split("\x1e")[1:]:
         sha, _, body = record.partition("\x1f")
-        for task_id in dict.fromkeys(re.findall(r"^Dev-Map: (.*)$", body, re.M)):
+        for task_id in cards_of(body):
             commits.setdefault(task_id, []).append(sha)
     return commits
 
@@ -143,11 +180,12 @@ def task_commits(task_id, root) -> list[str] | None:
     if not task_id:
         return []
     if _run_cache is not None:
-        by_task = once_per_run(("commits", str(root)), lambda: commits_by_task(root))
-        return None if by_task is None else by_task.get(str(task_id), [])
+        by_task = once_per_run(("commits", str(root), _history.tip), lambda: commits_by_task(root))
+        return None if by_task is None else [*by_task.get(str(task_id), []), *_history.unowned]
     pattern = "^Dev-Map: " + str(task_id).replace(".", r"\.") + "$"
-    out = git(root, "log", "--format=%H", "--extended-regexp", f"--grep={pattern}")
-    return None if out is None else out.split()
+    out = git(root, "log", "--format=%H", "--extended-regexp", f"--grep={pattern}",
+              _history.tip)
+    return None if out is None else [*out.split(), *_history.unowned]
 
 
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
@@ -593,6 +631,17 @@ def run_rules(task_id, root, checklist, staged=True, lines=None) -> tuple[list[d
     return found, judged
 
 
+def commits_touch_class(task_id, commits, root, checklist) -> bool:
+    """Задели ли эти коммиты класс — образцом или правилом кода."""
+    diff = commits_diff(str(task_id), commits, root)
+    if diff is None:
+        raise Unreadable("изменения задачи не прочитаны: git молчит")
+    lines = {path: rows for path, rows in parse_added(diff).items() if not is_excluded(path, checklist)}
+    # Правила — вторыми и только над судимыми файлами: среди них скан секретов всего дерева.
+    return bool(lines and (touched_classes(lines, checklist)
+                           or run_rules(task_id, root, checklist, False, lines)[0]))
+
+
 # ── отпечаток ───────────────────────────────────────────────────────────────
 def task_files(task_id, root, source="index") -> list[str] | None:
     commits = task_commits(task_id, root)
@@ -613,7 +662,7 @@ def files_of(commits, root, source="index") -> list[str] | None:
 
 
 def blob_of(root, path, source, commits):
-    tree = commits[0] if source == "history" and commits else "HEAD" if source == "head" else ""
+    tree = commits[0] if source == "history" and commits else _history.tip if source == "head" else ""
     if tree:
         out = git(root, "ls-tree", tree, "--", path)
         return (out.split()[2] if out and out.strip() else "-") if out is not None else None
@@ -633,13 +682,13 @@ def own_lines_text(root, path, source, commits) -> str | None:
     Строки чужих задач в общем файле в отпечаток не входят: их дописывают,
     пока код этой задачи не менялся."""
     own = set(commits) | {ZERO_SHA}
-    if source == "history":
-        if not commits:
+    if source in ("history", "head"):
+        if source == "history" and not commits:
             return "-"
-        args, stdin = ["blame", "--line-porcelain", commits[0], "--", path], None
+        tree = commits[0] if source == "history" else _history.tip
+        args, stdin = ["blame", "--line-porcelain", tree, "--", path], None
     else:
-        # «head» — счёт индекса по HEAD: суду истории индекс не принадлежит.
-        staged = git(root, "show", f"{'HEAD' if source == 'head' else ''}:{path}")
+        staged = git(root, "show", f":{path}")
         if staged is None:
             return "-" if blob_of(root, path, source, commits) == "-" else None
         args = ["blame", "--line-porcelain", "--contents", "-", "--", path]
@@ -705,7 +754,7 @@ def remembered_fingerprint(commits, root, source, version, memory) -> str | None
     touched = ""
     if source == "head":
         names = files_of(commits, root, source)
-        touched = git(root, "--literal-pathspecs", "log", "-1", "--format=%H", "--", *names) if names else names
+        touched = git(root, "--literal-pathspecs", "log", "-1", "--format=%H", _history.tip, "--", *names) if names else names
         if touched is None:
             return None
     try:
@@ -738,7 +787,7 @@ def read_memory(place) -> dict:
 
 def signing_commit(root, paper) -> str | None:
     """Последний коммит бумаги; пусто — не закоммичена, None — git молчит."""
-    sha = git(root, "log", "-1", "--format=%H", "--", paper)
+    sha = git(root, "log", "-1", "--format=%H", _history.tip, "--", paper)
     return None if sha is None else sha.strip()
 
 
@@ -754,7 +803,7 @@ def signature_holds(task_id, root, paper, signed, version, memory=None) -> bool 
         return None
     if not signing:
         return False
-    after = git(root, "rev-list", f"{signing}..HEAD")
+    after = git(root, "rev-list", f"{signing}..{_history.tip}")
     if after is None:
         return None
     later = set(after.split())

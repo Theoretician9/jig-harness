@@ -91,11 +91,67 @@ _СТИЛЬ_КАРТЫ = """
 """
 
 
+# Вкладка «План, ветки, выпуски»: сперва телефон 390 px, шире 900 — две колонки.
+_СТИЛЬ_ВЕТОК = """
+#vkladki{display:flex;gap:6px;max-width:1200px;margin:0 auto 14px;position:sticky;top:0;z-index:2;
+  padding:6px 0;background:var(--фон)}
+#vkladki button{flex:1 1 auto;white-space:nowrap;padding:10px 8px;font-size:.95rem}
+[hidden]{display:none!important}
+#vetki{max-width:1200px;margin:0 auto;overflow-wrap:anywhere}
+#vetki.stale .live{filter:grayscale(1);opacity:.6}
+#vetki h2{font-size:1.12rem;font-weight:650;margin:26px 2px 10px}
+#vetki h3{font-size:.95rem;font-weight:600;color:var(--тихо);margin:18px 2px 8px}
+#vetki p{margin:0}
+#vetki .box{background:var(--карта);border:1px solid var(--рамка);border-radius:16px;padding:14px;margin:0 0 10px}
+#vetki .pack{border-color:var(--фиолет);padding:14px 10px 4px}
+#vetki .pack>.top{padding:0 4px 12px}
+#vetki .pack .box{background:var(--карта2)}
+#vetki .big{font-size:1.2rem;font-weight:650;line-height:1.3}
+#vetki .name{font-size:1rem;font-weight:600;line-height:1.35}
+#vetki .text{margin-top:6px}
+#vetki .soft{color:var(--тихо);font-size:.9rem;margin-top:4px}
+#vetki .tech{color:var(--тихо);font:.8rem/1.45 ui-monospace,Menlo,Consolas,monospace;margin-top:8px}
+#vetki .bad{color:#ffa4a4}#vetki .wait{color:#ffc38f}#vetki .work{color:#7ee2a8}
+#vetki .alarm{background:rgba(239,68,68,.16);border:1px solid var(--красн);border-radius:14px;
+  padding:12px 14px;margin:0 0 12px;font-weight:600}
+#vetki .steps{display:flex;gap:4px;margin:12px 0 0;padding:0;list-style:none}
+#vetki .steps li{flex:1 1 0;min-width:0;height:6px;border-radius:99px;background:var(--рамка)}
+#vetki .steps .past{background:#2f7d4f}
+#vetki .steps .now{background:var(--зелён)}
+#vetki .steps .now.wait{background:var(--оранж)}#vetki .steps .now.bad{background:var(--красн)}
+#vetki .where{display:flex;justify-content:space-between;gap:10px;font-size:.88rem;margin-top:6px}
+#vetki .where span:last-child{color:var(--тихо);white-space:nowrap}
+#vetki details{margin-top:8px}
+#vetki summary{cursor:pointer;color:var(--тихо);font-size:.9rem;padding:6px 0}
+#vetki ul.list{margin:6px 0 0;padding-left:20px}
+#vetki ul.list li{margin:4px 0}
+#vetki .left{font-size:1.35rem;font-weight:650;margin-top:4px}
+#vetki .tasks{padding-left:18px}
+#vetki .tasks li{margin:10px 0}
+#vetki .where-now{font-size:.9rem;color:var(--тихо)}
+#vetki .where-now.work{color:#7ee2a8}#vetki .where-now.wait{color:#ffc38f}
+#vetki .stage{border-top:1px solid var(--рамка);margin-top:14px;padding-top:14px}
+#vetki .point{margin:14px 0 0;padding-left:12px;border-left:3px solid var(--рамка)}
+#vetki .point.work{border-color:var(--зелён);color:inherit}#vetki .point.bad{border-color:var(--красн);color:inherit}
+#vetki .bar{height:6px;border-radius:99px;background:var(--рамка);margin-top:8px;overflow:hidden}
+#vetki .bar i{display:block;height:100%;border-radius:99px;background:var(--зелён)}
+#vetki .chips{display:flex;gap:6px;margin:0 0 10px}
+#vetki .chips button{padding:7px 14px}
+#vetki .event{display:grid;grid-template-columns:3.2rem 1fr;gap:0 8px;padding:11px 2px;border-bottom:1px solid var(--рамка)}
+#vetki .event time{color:var(--тихо);font-size:.9rem;padding-top:1px}
+#vetki .badge{font-size:.86rem;font-weight:600}
+@media(min-width:900px){#vetki .cols{display:grid;grid-template-columns:3fr 2fr;gap:0 24px;align-items:start}}
+"""
+
+
 def _страница_карты(тело_корня: str) -> str:
-    """Оболочка живой карты: рисует внешний скрипт, а не встроенный (CSP 'self')."""
-    return _страница("Живая карта харнеса", f'<style>{_СТИЛЬ_КАРТЫ}</style>'
-                     f'<div id="karta">{тело_корня}</div>'
-                     '<script src="/puls/app.js"></script>')
+    """Оболочка живой карты: рисуют внешние скрипты, а не встроенные (CSP 'self').
+    Вкладка веток стоит первой в разметке скриптов: видимость корней решает она."""
+    return _страница("Живая карта харнеса", f'<style>{_СТИЛЬ_КАРТЫ}{_СТИЛЬ_ВЕТОК}</style>'
+                     '<nav id="vkladki"><button type="button" data-tab="karta" class="выбрано">Вся система</button>'
+                     '<button type="button" data-tab="vetki">План, ветки, выпуски</button></nav>'
+                     f'<div id="karta">{тело_корня}</div><div id="vetki" hidden></div>'
+                     '<script src="/puls/app.js"></script><script src="/puls/vetki.js"></script>')
 
 
 def live_map_page() -> str:

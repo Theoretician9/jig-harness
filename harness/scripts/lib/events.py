@@ -136,19 +136,26 @@ def _ensure_dir(path: str) -> None:
     os.chmod(path, MODE_DIR)
 
 
-def _atomic_write(path: str, text: str) -> None:
-    tmp = f"{path}.tmp.{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, MODE_SHARED)
+def atomic_write(path: str, text: str, mode: int = MODE_SHARED, draft: str | None = None) -> None:
+    """Заменить файл целиком: права mode, группа панели, при сбое черновик убран.
+
+    В каталог пишет и учётка панели: на месте черновика может лежать её ссылка на файл
+    агента. Прежний черновик снимается, новый создаёт только O_EXCL — по ссылке он не идёт.
+    tempfile.mkstemp делает то же, но его импорт стоит миллисекунд каждой строке состояния.
+    draft — имя черновика у писателей под общим замком: остаток убитого займёт следующий."""
+    data = text.encode("utf-8")
+    tmp = draft or f"{path}.tmp.{os.getpid()}"
+    Path(tmp).unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.fchmod(fd, MODE_SHARED)
-        _set_group(fd, events_gid())
-        data = text.encode("utf-8")
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(fd, mode)
+            _set_group(fd, events_gid())
+            handle.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
 
 
 # ───────────────────────── запись ─────────────────────────
@@ -374,7 +381,7 @@ def _cut_data(data, size: int) -> dict:
 def _run_mark(name: str, suffix: str, text: str) -> None:
     try:
         _ensure_dir(os.path.join(state_dir(), "runs"))
-        _atomic_write(os.path.join(state_dir(), "runs", f"{name}.{suffix}"), text)
+        atomic_write(os.path.join(state_dir(), "runs", f"{name}.{suffix}"), text)
     except OSError as exc:
         print(f"events.run: метку {name}.{suffix} записать не удалось ({exc})", file=sys.stderr)
 
@@ -450,7 +457,7 @@ def _task_from_map() -> str | None:
     task = ids[0] if len(ids) == 1 else None
     try:
         _ensure_dir(state_dir())
-        _atomic_write(cache, json.dumps({**key, "task": task}, ensure_ascii=False))
+        atomic_write(cache, json.dumps({**key, "task": task}, ensure_ascii=False))
     except OSError:
         pass  # кэш — ускорение, не данные
     return task
@@ -771,7 +778,7 @@ class _Accumulator:
 
     def save(self) -> None:
         for name, day in self.days.items():
-            _atomic_write(os.path.join(self.idx, f"day-{name}.json"), json.dumps(day, ensure_ascii=False))
+            atomic_write(os.path.join(self.idx, f"day-{name}.json"), json.dumps(day, ensure_ascii=False))
         for task, rows in self.tasks.items():
             path = task_file(task)
             old = ""
@@ -780,7 +787,7 @@ class _Accumulator:
                     old = fh.read()
             except OSError:
                 pass
-            _atomic_write(path, old + "".join(r + "\n" for r in rows))
+            atomic_write(path, old + "".join(r + "\n" for r in rows))
 
 
 def task_file(task: str) -> str:
@@ -878,8 +885,8 @@ def _index_locked(idx: str, rebuild: bool) -> dict:
         info["broken"] += counters.get("broken", 0)
         info["v1"] += counters.get("v1", 0)
     acc.save()
-    _atomic_write(os.path.join(idx, "journals.json"), json.dumps(meta, ensure_ascii=False))
-    _atomic_write(os.path.join(idx, "cursors.json"), json.dumps(cursors, ensure_ascii=False))
+    atomic_write(os.path.join(idx, "journals.json"), json.dumps(meta, ensure_ascii=False))
+    atomic_write(os.path.join(idx, "cursors.json"), json.dumps(cursors, ensure_ascii=False))
     return {"busy": False, "rebuilt": reason, "journals": len(present)}
 
 
@@ -1018,7 +1025,7 @@ def fold_lost(cap_bytes: int) -> tuple[int, int] | None:
         with os.fdopen(os.dup(fd), encoding="utf-8", errors="replace") as fh:
             lines = [line if line.endswith("\n") else line + "\n" for line in fh]
         folded = _folded(lines)
-        _atomic_write(path, "".join(folded))
+        atomic_write(path, "".join(folded))
     finally:
         os.close(fd)
     return len(lines), len(folded)

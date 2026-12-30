@@ -553,6 +553,7 @@ def presubmit(ctx: Context, branch: str, report: Report, skip_reason: str | None
         return
     if not ctx.presubmit:
         return
+    say_last_refusal(ctx, branch)
     started = time.monotonic()
     found, conflicts = presubmit_findings(ctx, rev(ctx.project, f"refs/heads/{branch}"))
     report.fields["предпроверка_с"] = round(time.monotonic() - started, 1)

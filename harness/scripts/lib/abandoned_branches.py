@@ -68,7 +68,8 @@ def queued(queue_dir: Path) -> set[str]:
 
 def record(fields: dict, ts: float) -> dict:
     return {"итог": fields.get("итог"), "красные": fields.get("красные") or [],
-            "конфликт": fields.get("конфликт") or [], "перенесено": fields.get("перенесено"), "ts": ts}
+            "конфликт": fields.get("конфликт") or [], "перенесено": fields.get("перенесено"),
+            "хвост": fields.get("хвост") or [], "ts": ts}
 
 
 def outcomes(queue_dir: Path, journal: Path) -> dict[str, dict]:
@@ -189,7 +190,8 @@ def find(queue_dir: Path, project: Path, journal: Path, devmap: Path, hours: flo
         if ({target, *names} & waiting or now - since <= hours * 3600
                 or not unmerged(target)):
             continue
-        found.append({"ветка": target, "имена": sorted({target, *names}), "причина": reason(row), "ждёт_с": since,
+        found.append({"ветка": target, "имена": sorted({target, *names}), "причина": reason(row),
+                      "хвост": row["хвост"] if row else [], "ждёт_с": since,
                       "часов": round((now - since) / 3600, 1),
                       "карточки": sorted({i for b in {target, *names} for i in claims.get(b, [])}),
                       "команда": resubmit_command(target)})
@@ -273,6 +275,8 @@ def main(argv: list[str]) -> int:
         return 0
     for item in found:
         print(f"{item['ветка']}\t{item['часов']} ч\t{item['причина']}")
+        for line in item["хвост"]:
+            print(f"  | {line}")
     print(f"брошено веток: {len(found)}")
     return 0
 

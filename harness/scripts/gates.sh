@@ -689,6 +689,9 @@ done
 проверка "живая карта: страница" python3 harness/panel/test_live_map_page.py
 проверка "живая карта: вход Telegram" python3 harness/panel/test_tg_web_app.py
 проверка "живая карта: рисунок" node harness/panel/test_live_map_js.js
+проверка "ветки и выпуски: сборка" python3 scripts/test_branch_flow.py
+проверка "ветки и выпуски: план" python3 scripts/test_branch_flow_plan.py
+проверка "ветки и выпуски: рисунок" node harness/panel/test_live_map_flow_js.js
 проверка "приём комментариев" python3 scripts/test_comments_intake.py
 проверка "шаги пайплайна" python3 scripts/test_write_step.py
 проверка "судья безопасности" python3 scripts/test_security_gate.py

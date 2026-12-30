@@ -41,10 +41,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import account_usage  # noqa: E402
 import accounts  # noqa: E402
 import config  # noqa: E402
+import events  # noqa: E402
 
 SNAPSHOT_NAME = "account-status.json"
 TOKEN_FILE = "account-connector-token"  # не-секрет: имя файла, значение лежит в каталоге секретов
 TOKEN_HASH_NAME = "account-connector.sha256"  # не-секрет: имя файла хэша
+PANEL_READS = 0o640  # группа — панели: она читает, но не пишет
 PAYMENTS_NAME = "оплата.json"
 LIMITS_NAME = "лимиты-подписки.json"
 WINDOWS = ("five_hour", "seven_day")
@@ -317,21 +319,10 @@ def collect(now=None):
                  measures, fresh_s)
 
 
-def write_atomic(path, text, mode=0o640):
-    tmp = f"{path}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, mode)
-        os.write(fd, text.encode())
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
-
-
 def publish():
-    """Сводка — файлом в каталог панели (группа панели наследуется от каталога)."""
+    """Сводка — файлом в каталог панели."""
     path = os.path.join(config.panel_state_dir(), SNAPSHOT_NAME)
-    write_atomic(path, json.dumps(collect(), ensure_ascii=False))
+    events.atomic_write(path, json.dumps(collect(), ensure_ascii=False), PANEL_READS)
     return path
 
 
@@ -349,8 +340,8 @@ def issue_token():
         with os.fdopen(fd, "w") as fh:
             fh.write(secrets.token_urlsafe(32))
     token = Path(path).read_text().strip()
-    write_atomic(os.path.join(config.panel_state_dir(), TOKEN_HASH_NAME),
-                 hashlib.sha256(token.encode()).hexdigest() + "\n")
+    events.atomic_write(os.path.join(config.panel_state_dir(), TOKEN_HASH_NAME),
+                        hashlib.sha256(token.encode()).hexdigest() + "\n", PANEL_READS)
     return path
 
 
