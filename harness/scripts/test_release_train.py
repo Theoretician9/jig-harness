@@ -582,7 +582,7 @@ class Stand:
     def start(self, *args: str, code: Path = TRAIN) -> subprocess.Popen:
         spec = {"lib": str(code.parent / "lib"), "папка": str(self.logs), "паспорт": self.passport,
                 "граница": str(self.yard), "ручки": self.knobs, "bot_api": self.api.url,
-                "argv": [str(code), *args]}
+                "argv": [str(code), *args], "постоянные": self.constants}
         return subprocess.Popen([sys.executable, "-I", "-c", RUNNER, json.dumps(spec, ensure_ascii=False)],
                                 cwd=str(self.yard), env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)

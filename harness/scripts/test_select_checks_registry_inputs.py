@@ -63,6 +63,9 @@ TRAIN_STOPS = (
     ("доустановка", "scripts/lib/layout_parts.sh"),
     ("установка: один список предпосылок", "scripts/lib/layout_parts.sh"),
 )
+# Стенд этой пробы — копии живых файлов: новый импорт в любом из них роняет её, и поезд не уходит.
+TREES_PROBE = "scripts/test_tg_send_commit_trees.sh"
+TREES = "хеш-деревья"
 # Данные выбора берутся из рабочего дерева: проба судит их, а не HEAD.
 SELECTION_DATA = ("scripts/gates.sh", "harness/config/release-train.yaml", MECHANISMS)
 
@@ -77,6 +80,14 @@ def check(name: str, expected, actual) -> None:
     else:
         failed += 1
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+
+def stand_copies(text: str) -> list:
+    """Живые файлы стенда пробы: список цикла `cp "$HERE/$f"` и библиотеки `cp "$HERE/lib/…"`."""
+    looped = re.search(r'^for f in ([^;]+); do\n\s+cp "\$HERE/\$f"', text, re.M)
+    copied = "".join(re.findall(r"^cp (?:.*\\\n)*.*", text, re.M))
+    names = (looped.group(1).split() if looped else []) + re.findall(r'"\$HERE/(lib/[\w.-]+)"', copied)
+    return [f"scripts/{name}" for name in names]
 
 
 def load_subject():
@@ -175,7 +186,14 @@ def main() -> int:
         print("── остановки поезда: правка берёт проверку, которая от неё краснеет ──")
         for name, changed in TRAIN_STOPS:
             check(f"11 БОЛЬНОЙ: {changed} — «{name}»", [name], sc.picked_cheaply(root, [name], [changed], set()))
-        stopped = [name for name, _ in TRAIN_STOPS]
+        copies = stand_copies((LIVE_ROOT / TREES_PROBE).read_text(encoding="utf-8"))
+        check("стенд: список копий разобран — и цикл, и библиотеки", (True, True),
+              ("scripts/tg_send.sh" in copies, "scripts/lib/patterns.py" in copies))
+        # yaml_fast.py грузит маска журнала (check-secret-in-logs.py), а не сама проба.
+        blind = [f for f in [*copies, "scripts/lib/yaml_fast.py"]
+                 if sc.picked_cheaply(root, [TREES], [f], set()) != [TREES]]
+        check(f"13 БОЛЬНОЙ: правка любого файла стенда берёт «{TREES}»", [], blind)
+        stopped = [name for name, _ in TRAIN_STOPS] + [TREES]
         check("12 посторонний файл — ни одной из них", [], sc.picked_cheaply(root, stopped, [UNRELATED], set()))
 
     print(f"проверено {checked}, плохих {failed}")

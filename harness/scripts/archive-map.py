@@ -36,6 +36,7 @@ from pathlib import Path
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cards as карточки                            # noqa: E402
+import hackathon                                    # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 КАРТА = КОРЕНЬ / "dev-map.yaml"
@@ -98,10 +99,16 @@ def направление(текст: str, позиция: int) -> str:
 
 
 def отобрать(текст: str) -> list[tuple[str, str, str]]:
-    """[(id, блок, направление)] — что подлежит переносу."""
+    """[(id, блок, направление)] — что подлежит переносу.
+
+    Закрытый долг хакатон-задачи ждёт в карте, пока открыта сама задача: без
+    его карточки hackathon.py --проверить-карту краснеет.
+    """
+    все = блоки(текст)
+    живые = {ид for ид, блок, _, _ in все if статус(блок) not in ЗАКРЫТЫЕ}
     return [(ид, блок, направление(текст, начало))
-            for ид, блок, начало, _ in блоки(текст)
-            if статус(блок) in ЗАКРЫТЫЕ]
+            for ид, блок, начало, _ in все
+            if живые.isdisjoint((ид, ид.removesuffix(hackathon.DEBT_SUFFIX)))]
 
 
 def вложить_в_архив(архив: str, добавить: list[tuple[str, str, str]]) -> str:

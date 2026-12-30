@@ -14,6 +14,16 @@
 # велел «сначала опубликуй, а потом найди ошибки», а стенд на час судит проверку, не выпуск.
 typical_judge() { printf '%s\n' "${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typical-copy.py}"; }
 
+# Суд стенда. Поезд и выпуск, взявший метку, процессора стенду не уступают (HEAVY_SLOT_KEEP_CPU,
+# heavy-slot.sh). Поезд говорит это сам: его чек-лист идёт до метки, а раньше её не взять
+# (take_release_mark). Признак живёт только на вызове судьи: прочие прогоны хода понижаются.
+# Свой выпуск узнаётся по метке, а не по HARNESS_RELEASE_PID: дверь окружению не верит.
+run_typical_judge() { # доводы судьи → его вывод и код
+    local keep=""
+    if [ "${TRAIN:-0}" = 1 ] || [ "$(release_mark_owner)" = "$$" ]; then keep=1; fi
+    HEAVY_SLOT_KEEP_CPU=$keep python3 -I "$(typical_judge)" "$@"
+}
+
 # Вид «типовая» на runner (план-6г-runner, шаги 4–5): RUNNER_KINDS — стенд обновления на runner, игрушка
 # рядом здесь (typical_two_machines); RUNNER_SHADOW — судит здешний, runner
 # рядом, пара кодов — в $STATE_DIR/runner/тень-6г/ для сверки перед боем.
@@ -42,31 +52,30 @@ typical_verdict() { # $1=старое $2=новое → вывод и код с�
 # судим здесь, игрушка уже идёт. 11 — потолок runner: перегон здесь удвоил бы стену. Вердикт обеих
 # половин — в кэш судьи: «6г-бой» идёт другим процессом и без кэша строил бы стенд второй раз.
 typical_two_machines() { # $1=старое $2=новое → вывод и код судьи
-    local judge pair=(--старое "$1" --новое "$2") toy_out toy_pid toy_rc out rc
-    judge=$(typical_judge)
-    python3 -I "$judge" --из-кэша "${pair[@]}" && return 0
+    local pair=(--старое "$1" --новое "$2") toy_out toy_pid toy_rc out rc
+    run_typical_judge --из-кэша "${pair[@]}" && return 0
     toy_out=$(mktemp -t publish-typical-toy-XXXXXX) || return 2
-    python3 -I "$judge" --игрушка только "${pair[@]}" > "$toy_out" 2>&1 & toy_pid=$!
+    run_typical_judge --игрушка только "${pair[@]}" > "$toy_out" 2>&1 & toy_pid=$!
     out=$(python3 -I "$SCRIPTS_REAL/remote-run.py" типовая "${pair[@]}"); rc=$?
     if [ "$rc" = 11 ]; then
         kill $(process_tree "$toy_pid") 2> /dev/null; wait "$toy_pid" 2> /dev/null; rm -f "$toy_out"
         echo "типовая копия: потолок runner вышел — здесь не перегоняется"; return 11
     fi
-    case "$rc" in 0|1) ;; *) out=$(python3 -I "$judge" "${pair[@]}" --игрушка нет 2>&1); rc=$? ;; esac
+    case "$rc" in 0|1) ;; *) out=$(run_typical_judge "${pair[@]}" --игрушка нет 2>&1); rc=$? ;; esac
     wait "$toy_pid"; toy_rc=$?
     out="$(cat "$toy_out")"$'\n'"$out"; rm -f "$toy_out"
     [ "$rc" != 0 ] || rc=$toy_rc
     printf '%s\n' "$out"
-    case "$rc" in 0|1|2) printf '%s\n' "$out" | python3 -I "$judge" --запомнить "$rc" "${pair[@]}" ;; esac
+    case "$rc" in 0|1|2) printf '%s\n' "$out" | run_typical_judge --запомнить "$rc" "${pair[@]}" ;; esac
     return "$rc"
 }
 
 typical_verdict_run() { # $1=старое $2=новое → вывод и код судьи
     local rc runner_pid runner_rc
     runner_has_typical "${RUNNER_KINDS:-}" && { typical_two_machines "$1" "$2"; return; }
-    runner_has_typical "${RUNNER_SHADOW:-}" || { python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; return; }
+    runner_has_typical "${RUNNER_SHADOW:-}" || { run_typical_judge --старое "$1" --новое "$2"; return; }
     python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2" > /dev/null 2>&1 & runner_pid=$!
-    python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; rc=$?
+    run_typical_judge --старое "$1" --новое "$2"; rc=$?
     wait "$runner_pid"; runner_rc=$?
     mkdir -p "$STATE_DIR/runner/тень-6г" && printf '{"время": "%s", "сборка": "%s", "здесь": %s, "runner": %s}\n' \
         "$(date -Is)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" "$rc" "$runner_rc" \
@@ -167,7 +176,7 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     local vyvod
     proverit_zapis_propuska "${LOG_DIR:-}" >/dev/null 2>&1 && return 0
     git -C "$1" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null || return 0
-    if ! vyvod=$(python3 -I "$(typical_judge)" --повтор-красных --новое "$1" 2>&1); then
+    if ! vyvod=$(run_typical_judge --повтор-красных --новое "$1" 2>&1); then
         say "ОТКАЗ: красные прошлого отказа 6г ещё красны — полный стенд не строится"
         printf '%s\n' "$vyvod" | sed 's/^/  /'
         return 1

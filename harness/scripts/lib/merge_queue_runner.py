@@ -230,11 +230,11 @@ def await_train(ctx: Context, train: list) -> None:
             # Ждущая пачка — не стоящая: дежурный меряет движение от этой метки.
             update_mark(ctx, lambda mark: mark.update({"с": time.time()}))
             beaten = now
-        # Ворот ещё не было, и прервать её ради срочной даром: возраст пачки пойдёт с их начала.
+        # Ворот ещё не было, и прервать её ради срочной даром — даже прерванную раньше.
         ctx.cut_until = now + ctx.urgent_cut_seconds
         yield_to_release(ctx)
         time.sleep(POLL_SECONDS)
-    ctx.cut_until = cut_until and time.monotonic() + ctx.urgent_cut_seconds
+    ctx.cut_until = cut_until
 
 
 def enter_turn(ctx: Context) -> None:
@@ -243,10 +243,14 @@ def enter_turn(ctx: Context) -> None:
     if ctx.turn or not turns_on(ctx):
         return
     started = time.monotonic()
+    turn = server_turn.take(ctx.log_dir, server_turn.PACK)
     train = server_turn.holders(ctx.log_dir, server_turn.TRAIN)
     if train and not ctx.turn_urgent:
+        if turn:
+            turn.close()
         await_train(ctx, train)
-    ctx.turn, ctx.turn_waited = server_turn.take(ctx.log_dir, server_turn.PACK), time.monotonic() - started
+        turn = server_turn.take(ctx.log_dir, server_turn.PACK)
+    ctx.turn, ctx.turn_waited = turn, time.monotonic() - started
 
 
 def leave_turn(ctx: Context) -> None:
@@ -495,6 +499,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
                           f"{checkout.stderr.strip()}")
         judge_traces(ctx, where, base, tip, report)
         env["HARNESS_GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
+        start_cut_window(ctx)
         with judged_by_master(ctx, where, env, base, tip, report, lambda: must_yield(ctx) or cancelled()):
             judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
     finally:

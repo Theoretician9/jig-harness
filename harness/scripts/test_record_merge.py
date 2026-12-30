@@ -262,12 +262,16 @@ def case_card_misplaced() -> None:
 
 def case_live_registries() -> None:
     for path in (MUTATIONS, MECHANISMS, CARDS, ARCHIVE):
-        text = (HERE.parent / path).read_text(encoding="utf-8")
+        file = HERE.parent / path
+        if path == ARCHIVE and not file.is_file():
+            continue   # у новой копии архива карты ещё нет
+        text = file.read_text(encoding="utf-8")
         doc = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
         items = rm.split_records(path, text)
         found = sum(item.record for item in items)
-        check(f"у8: {Path(path).name}: записей больше ста, столько же видит YAML", (True, rm.count_records(path, doc)),
-              (found > 100, found))
+        # Карта у каждой копии своя, и пустая законна; реестры едут с пакетом и пустыми не бывают.
+        check(f"у8: {Path(path).name}: записей столько же, сколько видит YAML", (True, rm.count_records(path, doc)),
+              (found > 0 or path in (CARDS, ARCHIVE), found))
         check(f"у8: {Path(path).name}: текст собирается обратно", True, "".join(item.text for item in items) == text)
 
 

@@ -28,8 +28,8 @@
 После выпуска, уже без замка хода, — перепроверка открытых тревог master-red на нынешнем master
 (recheck_master_reds): постоянная проверка master выключена, и гасить их больше некому.
 
-Второй сервер поезд и пачки очереди слияния берут по очереди (lib/server_turn.py): ход поезда — от среза до
-конца ворот; пустой заход и пропуск «красные прошлого хода» хода не берут.
+Второй сервер поезд и пачки очереди слияния берут по очереди (lib/server_turn.py): ход поезда — от конца
+чек-листа (он идёт здесь) до конца ворот; заход, не дошедший до ворот, хода не берёт.
 
 Замок хода — свой (release-train-day.lock): release-train.lock берёт сам publish.sh без
 ожидания, и поезд, державший его во время зова, отказал бы своему же ходу.
@@ -701,12 +701,15 @@ def end_turn(ctx: Context) -> None:
     record(ctx, "train.turn", {"ход_с": round(held), "ждал_с": sum(sec or 0 for name, sec in stages if name == WAIT_STAGE)})
 
 
-def end_turn_after_gates(ctx: Context, before: int) -> None:
-    """Зелёные ворота кончились — сервер пачке. Красные ход не отдают: тем же заходом едет прошлый зелёный срез."""
-    if ctx.turn and any(row.get("event") == "train.stage" and row["data"].get("стадия") == "ворота"
-                        and row["data"].get("фаза") == "конец" and row["data"].get("код") == 0
-                        for row in train_journal.rows(ctx.journal)[before:]):
+def follow_turn(ctx: Context, before: int) -> None:
+    """Ход второго сервера — по стадиям publish.sh: чек-лист кончился — поезду, зелёные ворота кончились — пачке.
+    Красные ход не отдают: тем же заходом едет прошлый зелёный срез."""
+    stages = [(row["data"].get("стадия"), row["data"].get("фаза"), row["data"].get("код"))
+              for row in train_journal.rows(ctx.journal)[before:] if row.get("event") == "train.stage"]
+    if ("ворота", "конец", 0) in stages:
         end_turn(ctx)
+    elif (WAIT_STAGE, "начало", None) in stages:
+        take_turn(ctx)
 
 
 def publish_progress(ctx: Context, files: tuple) -> int:
@@ -766,7 +769,6 @@ def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
     """Зов publish.sh --поезд. Вердикт — последняя train.step после зова, а не вывод. Текст заметок
     выпуска (None — у среза файла заметок нет) едет файлом в доводе. Свой сеанс процессов и предел
     TRAIN_PUBLISH_TIMEOUT_SEC: по пределу сеанс снимается, вердикт — по удалённому."""
-    take_turn(ctx)
     before = len(train_journal.rows(ctx.journal))
     args = [package_sha] if package_sha else []
     if notes is not None:
@@ -780,7 +782,7 @@ def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
         proc = subprocess.Popen(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
                                 stdout=out, stderr=err, text=True, start_new_session=True)
         started = time.monotonic()
-        hung = wait_unless_hung(ctx, proc, (out, err), lambda: end_turn_after_gates(ctx, before))
+        hung = wait_unless_hung(ctx, proc, (out, err), lambda: follow_turn(ctx, before))
         wall = time.monotonic() - started
         out.seek(0)
         err.seek(0)
@@ -1300,7 +1302,6 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
     """Ход на срезе now; again — имя повтора или перезапуска для владельца. train.cut ложится до
     зова: пару среза publish.sh берёт из него и замка очереди слияния не просит."""
     record(ctx, "train.cut", {**cut, "перегруз": load[0]})
-    take_turn(ctx)
     if load[1]:
         say(ctx, f"Поезд отстаёт на {cut['прицепов']} коммитов: ход везёт по {ctx.per_turn}, ходы идут без паузы.")
     notes, why = train_notes(ctx, prev, now)

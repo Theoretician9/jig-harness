@@ -39,16 +39,24 @@ APPROVAL_JOURNALS = ("спеки-владельцу.jsonl", "inbox.jsonl", "cons
                      "согласие.json")
 SECRET_LENGTH = 16
 
-_executed: set[str] = set()
+_executed: dict[str, str] = {}
+
+
+def _remember_code(name: str) -> None:
+    if name.startswith(f"{ROOT}/") and name not in _executed and Path(name).is_file():
+        _executed[name] = content(name)
 
 
 def _watch(event: str, args: tuple) -> None:
     if event == "exec":
-        _executed.add(getattr(args[0], "co_filename", ""))
+        _remember_code(getattr(args[0], "co_filename", ""))
 
 
 def watch_code() -> None:
-    """Записывать, какой код исполнялся: судьи грузят соседей на ходу, списком их не перечислить."""
+    """Записывать, какой код исполнялся: судьи грузят соседей на ходу, списком их не перечислить.
+    Отпечаток снимается при загрузке: сборка идёт минуты, и слияние посреди неё сменит файл,
+    а ответы уже дал прежний код."""
+    executed_code()
     sys.addaudithook(_watch)
 
 
@@ -69,10 +77,10 @@ def content(path) -> str:
 
 
 def executed_code() -> dict[str, str]:
-    """{файл кода проекта, исполнявшийся в этом процессе: sha256}."""
-    loaded = {getattr(module, "__file__", None) or "" for module in list(sys.modules.values())}
-    return {name: content(name) for name in sorted(_executed | loaded)
-            if name.startswith(f"{ROOT}/") and Path(name).is_file()}
+    """{файл кода проекта, исполнявшийся в этом процессе: sha256 при загрузке}."""
+    for module in list(sys.modules.values()):
+        _remember_code(getattr(module, "__file__", None) or "")
+    return dict(_executed)
 
 
 def common_inputs(config_files) -> str:
@@ -98,17 +106,23 @@ class Memory:
     def __init__(self, place, config_files, now: datetime):
         self.place = Path(place)
         self.config_files = list(config_files)
-        self.now = now
         self.common = common_inputs(self.config_files)
         kept = paper_versions.read_json(self.place)
         self.code = kept.get("code") or {}
         usable = (kept.get("schema") == SCHEMA and kept.get("common") == self.common
                   and all(content(name) == sha for name, sha in self.code.items()))
         self.before = kept.get("cards") or {} if usable else {}
-        self.full_at = kept.get("full_at") if usable else None
-        self.full = is_due(self.full_at, now)
+        # Негодная память — судить всё, но сверять не с чем: срок сверки остаётся прежним,
+        # и она пройдёт на первой годной памяти. Памяти не было — срок идёт с этой сборки.
+        self.full = not usable or is_due(kept.get("full_at"), now)
+        self.full_at = now.isoformat() if usable and self.full else kept.get("full_at") or now.isoformat()
         self.cards: dict[str, dict] = {}
         self.judged: list[tuple] = []
+        self.silent: list = []       # запуски этой сборки, которые не ответили
+
+    def sure(self) -> bool:
+        """У каждой судимой карточки все чтения ответили: такую доску можно отдавать, пока входы те же."""
+        return all(mark is not None for mark, _, _ in self.judged)
 
     def get(self, mark: str | None) -> dict | None:
         found = None if self.full or mark is None else self.before.get(mark)
@@ -118,6 +132,10 @@ class Memory:
 
     def put(self, mark: str | None, card: dict, snapshot: dict) -> None:
         self.judged.append((mark, card, snapshot))
+
+    def compared(self) -> int:
+        """Сколько карточек полной сборки было с чем сверить."""
+        return sum(mark in self.before for mark, _, _ in self.judged) if self.full else 0
 
     def diverged(self) -> list[str]:
         """Карточки, у которых входы те же, а полная сборка судит иначе, чем помнит память."""
@@ -142,7 +160,7 @@ class Memory:
         code = {**self.code, **executed_code()} if self.before else executed_code()
         paper_versions.write_json(self.place, {
             "schema": SCHEMA, "common": self.common, "code": code, "cards": self.cards,
-            "full_at": self.now.isoformat() if self.full else self.full_at})
+            "full_at": self.full_at})
 
 
 def is_due(full_at, now: datetime) -> bool:

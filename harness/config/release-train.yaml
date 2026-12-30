@@ -33,10 +33,9 @@
 
 # Новый поезд (прошлый встал) едет от одной правки и дожидается правок на последних стадиях —
 # пустой очереди слияния, но не дольше стольких минут с прибытия прошлого поезда (конец его хода).
-# 5, а не 60 (слово 04.12 «не более 1 часа»): путь «ветка подана → выпуск у копий» должен
-# укладываться в час (владелец 18.12), а час ожидания очереди съедал его целиком. Повтор после
-# красных очередь не ждёт.
-ждёт_очередь_мин: 5
+# Ход занимает проверки обоих серверов около часа, и ветки в это время стоят: при занятой очереди
+# выпуск везёт накопленное, а не перебивает слияния. Повтор после красных очередь не ждёт.
+ждёт_очередь_мин: 180
 
 # Красный отказ держит срез («срез не изменился», «сдвиг не задел красные») не дольше стольких минут от
 # последней проверки красных; дальше заход перегоняет одни эти красные: выбор мог не связать с ними
@@ -269,7 +268,7 @@
   scripts/test_remote_run.py: [harness/config/runner.yaml]
   scripts/test_deploy_guard_consent.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py]
   scripts/test_deploy_guard.py: [scripts/deploy_guard.py]
-  scripts/test_consent_doors.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py]
+  scripts/test_consent_doors.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py, "scripts/lib/publish_*.sh"]
   scripts/test_owner_word_carrier.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py]
   # Судит всех читателей среза и прошлого выпуска: без строки хакатон (`--прямые`) её не брал,
   # второй выбор среза в release-train.py слился зелёным, и красную нашёл поезд 23.12.
@@ -347,7 +346,10 @@
   scripts/test_tg_send_door_codes.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_route.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_status_text.sh: [scripts/tg_send.sh]
-  scripts/test_tg_send_commit_trees.sh: [scripts/tg_send.sh]
+  # Стенд — копии этих файлов; yaml_fast.py грузит маска журнала. Полноту списка судит test_select_checks_registry_inputs.py.
+  scripts/test_tg_send_commit_trees.sh: [scripts/tg_send.sh, scripts/check-secret-in-logs.py, scripts/limit_mark.py,
+    scripts/check-channel-messages.py, scripts/language-level.py, scripts/lib/config.sh, scripts/lib/config.py,
+    scripts/lib/patterns.py, scripts/lib/yaml_fast.py]
   # Стенды и списки отстают от соседа, которого грузит судимый файл: хакатон (`--прямые`) без этих строк
   # пробу не берёт, и красную находит поезд. Первые две судят весь код, идут секунды.
   scripts/test_judge_files.py: [scripts/pre-commit-gate.sh, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py"]

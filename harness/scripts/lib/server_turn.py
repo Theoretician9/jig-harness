@@ -2,8 +2,9 @@
 
 Два замка в $LOG_DIR, по одному на сторону: берёт замок только его сторона, вторая лишь смотрит держателя
 по /proc/locks. Владение — flock процесса: убитый держатель свободен сразу, отметки после него нет.
-  TRAIN — поезд, от взятия среза до зелёного конца ворот (красный — до конца захода): и ждёт, и едет;
+  TRAIN — поезд, от конца чек-листа до зелёного конца ворот (красный — до конца захода): и ждёт, и едет;
   PACK  — слиятель, от входа пачки в ворота до её итога.
+Каждая сторона сперва берёт свой замок, потом смотрит чужой: вошедшие в один миг видят друг друга.
 Замок хода поезда (release-train-day.lock) не годится: его берёт каждый заход, и пустой тоже, и держит до
 публикации. Замок очереди тоже: слиятель держит его от пачки к пачке, а берут его и писатели карты.
 
@@ -19,9 +20,12 @@ import config  # noqa: E402
 import layout_lock  # noqa: E402
 
 TRAIN, PACK = "server-turn-train.lock", "server-turn-pack.lock"
-KEY, DEFAULT_MIN = "RUNNER_TURN_WAIT_MIN", "20"
+KEY, DEFAULT_MIN = "RUNNER_TURN_WAIT_MIN", "10"
 # Сверх предела поезд ждёт, пока уступившая пачка погасит ворота и отпустит замок.
 YIELD_GRACE_SEC = 60
+# Замок поезда берёт release-train.py, увидев в журнале стадию ожидания (опрос раз в 5 с), а ждёт publish.sh.
+# Зов publish.sh мимо поезда замка не возьмёт — дальше этого срока его не ищут.
+TAKE_GRACE_SEC = 15
 STEP = 1
 
 
@@ -61,7 +65,10 @@ def held_seconds(log_dir, side: str) -> float:
 
 
 def await_pack(log_dir, limit: float) -> bool:
-    """Поезд: дождаться конца пачки. Срок — от взятия среза: им же пачка меряет, пора ли уступить."""
+    """Поезд: дождаться конца пачки. Срок — от взятия хода: им же пачка меряет, пора ли уступить."""
+    taken_by = time.monotonic() + TAKE_GRACE_SEC
+    while not holders(log_dir, TRAIN) and time.monotonic() < taken_by:
+        time.sleep(STEP)
     deadline = time.monotonic() + limit + YIELD_GRACE_SEC - held_seconds(log_dir, TRAIN)
     while holders(log_dir, PACK):
         if time.monotonic() >= deadline:

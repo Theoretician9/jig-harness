@@ -709,45 +709,65 @@ def check_red_classes(work: Path) -> None:
            "П26 --классы после зелёного — пустой план", listed)
 
 
-def check_release_priority(judge, work: Path) -> None:
-    """Прогон стенда, начатый выпуском, процессора не уступает; рукой, помощником или с чужим pid —
-    уступает: иначе фоновые прогоны отбирают процессор у поезда. Настоящий
-    heavy-slot.sh, подставной renice; метка выпуска — своя, через дверь HARNESS_RELEASE_MARK."""
-    mark, holder = work / "метка-приоритета", subprocess.Popen(["sleep", "300"])
-    door = {"HARNESS_RELEASE_MARK": str(mark), "HARNESS_RELEASE_PID": ""}
-    saved = {name: os.environ.get(name) for name in door}
+PRIORITY_JUDGE = """import importlib.util, os, subprocess, sys
+from pathlib import Path
+if "--из-кэша" in sys.argv:
+    sys.exit(1)
+if "--игрушка" in sys.argv and "только" in sys.argv or "--запомнить" in sys.argv:
+    sys.exit(0)
+spec = importlib.util.spec_from_file_location("judge", os.environ["PROBA_JUDGE"])
+judge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(judge)
+stand = judge.Stand(Path(os.environ["PROBA_CASE"]) / "стенд", Path(os.environ["PROBA_CONF"]))
+renice = stand.base / "bin" / "renice"
+renice.write_text(f'#!/bin/sh\\necho "$*" >> "{stand.base}/понижения"\\n')
+renice.chmod(0o755)
+sys.exit(subprocess.run(["/bin/bash", os.environ["PROBA_SLOT"], "--", "touch", str(stand.base / "дошла")],
+                        env={**stand.env, "HARNESS_CHECKS_SLICE_CGROUP_FILE": "/dev/null"}, timeout=60).returncode)
+"""
+# Настоящие функции замка 6г; подставлены судья (настоящий Stand, без постановки), git и клиент runner.
+PRIORITY_ROAD = """. "$1/lib/release_mark.sh"; . "$1/lib/publish_typical.sh"
+say() { :; }; git() { :; }; proverit_zapis_propuska() { return 1; }
+SCRIPTS_REAL="$PROBA_CASE/scripts" PUBLIC_REMOTE=origin PUBLIC_BRANCH=master
+eval "$2"
+printf '%s' "${HEAVY_SLOT_KEEP_CPU:-}" > "$PROBA_CASE/после"
+"""
 
-    def yields(label: str, pid: str) -> tuple:
-        os.environ["HARNESS_RELEASE_PID"] = pid
-        stand = judge.Stand(work / f"стенд-приоритета-{label}", SAMPLE_CONF)
-        asked = stand.base / "понижения"
-        tool(stand.base / "bin" / "renice", f'#!/bin/sh\necho "$*" >> "{asked}"\n')
-        done = subprocess.run(["/bin/bash", str(HERE / "heavy-slot.sh"), "--", "echo", "дошла"], text=True,
-                              env={**stand.env, "HARNESS_CHECKS_SLICE_CGROUP_FILE": "/dev/null"},
-                              capture_output=True, timeout=60)
-        return "дошла" in done.stdout, asked.exists(), stand
 
-    try:
-        os.environ.update(door)
-        subprocess.run(["bash", "-c", '. "$1"; release_mark_take "$2"', "_", str(HERE / "lib" / "release_mark.sh"),
-                        str(holder.pid)], check=True)
-        ran, lowered, stand = yields("выпуск", str(holder.pid))
-        report(ran and not lowered, "П30 прогон стенда, начатый выпуском, не понижен", (ran, lowered))
-        report(not [name for name in stand.env if name.startswith("HARNESS_RELEASE")]
-               and not (stand.base / "журналы" / "heavy-slots" / "release.mark").exists(),
-               "П30 метка и pid выпуска стенду не отданы", sorted(stand.env))
-        for label, pid in (("рукой", ""), ("чужой-pid", "1")):
-            got = yields(label, pid)[:2]
-            report(got == (True, True), f"П30 при живом выпуске стенд «{label}» понижен", got)
-        holder.kill()
-        holder.wait()
-        got = yields("выпуск-умер", str(holder.pid))[:2]
-        report(got == (True, True), "П30 выпуск умер, pid в окружении остался — понижен", got)
-    finally:
-        holder.kill()
-        holder.wait()
-        for name, value in saved.items():
-            os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
+def check_release_priority(work: Path) -> None:
+    """Стенд, начатый поездом, процессора не уступает и ДО метки выпуска (чек-лист идёт раньше неё);
+    ручной выпуск — с меткой; проверка без поезда, постоянный прогон, чужая метка и подложный pid — уступают.
+    Настоящие publish_typical.sh, Stand и heavy-slot.sh, подставной renice; журналы и метка — свои."""
+    driver = work / "судья-приоритета.py"
+    driver.write_text(PRIORITY_JUDGE, encoding="utf-8")
+    reds, full = 'lock_typical_reds сборка', 'typical_verdict_run старое новое'
+    for number, (label, road, lowered) in enumerate((
+            ("поезд до метки, повтор красных", f"TRAIN=1; {reds}", False),
+            ("поезд до метки, полный суд", f"TRAIN=1; {full}", False),
+            ("поезд до метки, runner недоступен — суд здесь", f"TRAIN=1 RUNNER_KINDS=типовая; {full}", False),
+            ("ручной выпуск со своей меткой", f"TRAIN=0; release_mark_take; {full}", False),
+            ("проверка без поезда", f"TRAIN=0; {reds}", True),
+            ("постоянный прогон", f"TRAIN=0; {full}", True),
+            ("идёт чужой выпуск", f"TRAIN=0; release_mark_take $PPID; {full}", True),
+            ("свой pid подлогом в окружении, метки нет", f"TRAIN=0; export HARNESS_RELEASE_PID=$$; {full}", True))):
+        case = work / f"приоритет-{number}"
+        tool(case / "scripts" / "remote-run.py",
+             'import os, sys\nopen(os.environ["PROBA_CASE"] + "/runner", "w").write('
+             'os.environ.get("HEAVY_SLOT_KEEP_CPU", ""))\nsys.exit(10)\n')
+        env = {name: value for name, value in os.environ.items()
+               if name not in ("HARNESS_RELEASE_PID", "HEAVY_SLOT_KEEP_CPU", "HEAVY_SLOT_HELD", "RUNNER_KINDS", "RUNNER_SHADOW")}
+        env.update(LOG_DIR=str(case / "журналы"), HARNESS_RELEASE_MARK=str(case / "метка"), PROBA_CASE=str(case),
+                   PROBA_JUDGE=str(JUDGE), PROBA_CONF=str(SAMPLE_CONF), PROBA_SLOT=str(HERE / "heavy-slot.sh"),
+                   TYPICAL_COPY_CHECK=str(driver))
+        done = subprocess.run(["bash", "-c", PRIORITY_ROAD, "_", str(HERE), road], env=env, text=True,
+                              capture_output=True, timeout=120)
+        stand = case / "стенд"
+        got = (stand / "дошла").exists(), (stand / "понижения").exists()
+        report(got == (True, lowered), f"П30 {label}: стенд {'понижен' if lowered else 'не понижен'}",
+               (got, done.stdout[-300:], done.stderr[-300:]))
+        leaked = [path.name for path in (case / "после", case / "runner") if path.exists() and path.read_text()]
+        report(not leaked and (case / "после").exists() and not (stand / "журналы/heavy-slots/release.mark").exists(),
+               f"П30 {label}: признак не вышел за судью, метки в стенде нет", leaked)
 
 
 def main() -> int:
@@ -760,7 +780,7 @@ def main() -> int:
                       lambda: check_unread(judge), lambda: check_heavy_selection(judge, work),
                       lambda: check_tail_skip(judge, work), lambda: check_cache(work),
                       lambda: check_rerun_reds(work), lambda: check_red_classes(work),
-                      lambda: check_toy_name(work), lambda: check_release_priority(judge, work)):
+                      lambda: check_toy_name(work), lambda: check_release_priority(work)):
             try:
                 check()
             except Exception as trouble:  # проба называет сломанное, а не падает на первом

@@ -146,6 +146,11 @@ def build_chain(ctx: Context, pack: list, base: str, check_map: bool, prefix: li
                     entry.report.fields["причина"] = "исключение"
                     entry.fate, entry.stop = "dropped", Stop(6, crash_text())
                     say(entry.stop.message)
+            pause(ctx, "на_подготовке")
+            # Подготовка идёт и дольше ворот: ждущие не ждут её конца. Сборка на повторе (check_map) — уже
+            # с зелёными воротами: уступка выбросила бы их, а до слияния остались минуты.
+            if not check_map:
+                yield_to_release(ctx)
     finally:
         with TREE_LOCK:
             git(ctx.project, "worktree", "remove", "--force", str(where))

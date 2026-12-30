@@ -57,6 +57,7 @@ from typing import NamedTuple
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 import config as конф                                      # noqa: E402
+import delete_consent                                      # noqa: E402
 import delete_list                                         # noqa: E402
 import door_subjects                                       # noqa: E402
 import owner_word as слово_вл                              # noqa: E402
@@ -394,24 +395,13 @@ class Order(NamedTuple):
 NO_SNAPSHOT_PLACE = "корня копий нет — слепок секрета снять некуда"
 
 
-def asked_at(folder: Path, goal: str, nonce: str) -> float:
-    """Когда задан вопрос, под которым нажата кнопка; 0 — такой просьбы в журнале нет.
-
-    Просьб на один предмет бывает две, и нажать можно под старой: время последней просьбы выдало бы
-    перемены между ними за увиденные владельцем.
-    """
-    rows = map(слово_вл.плоская_запись, слово_вл._строки_журнала(folder / слово_вл.ЖУРНАЛ_ЗАПРОСОВ, "журнал просьб"))
-    return min((слово_вл._moment(row) for row in rows if row and row["событие"] == "запрос"
-                and nonce and row.get("nonce") == nonce and row.get("цель") == goal), default=0.0)
-
-
 def approved(goal: str) -> tuple[list[str], float]:
     """(что из предмета ещё не удаляли по его последнему «Да», когда задан вопрос под этим «Да»).
 
     Перемен после вопроса владелец не видел. Открыта ли дверь, судит судить_кнопкой.
     """
     folder, pressed = слово_вл.носитель().папка, слово_вл.последнее_решение("удаление", goal)
-    return слово_вл.unspent(folder, goal, pressed["когда"]), asked_at(folder, goal, pressed.get("nonce"))
+    return слово_вл.unspent(folder, goal, pressed["когда"]), delete_consent.asked_at(folder, goal, pressed.get("nonce"))
 
 
 class Stop(Exception):
@@ -436,14 +426,8 @@ def delete_order(order: Order, dry: bool, ask: bool) -> int:
         if not dry and слово_вл.просить_ли(why):
             order.ask()
         return 1
-    if not shown:
-        order.say("ОТКАЗ: просьбы, под которой нажато «Да», в журнале нет — спроси заново (--спросить)")
-        return 2
     linked: dict[tuple[int, int], tuple[int, int]] = {}
-    try:
-        changed = next(filter(None, (delete_list.drift(path, shown, linked) for path in present)), "")
-    except OSError as err:
-        changed = f"цель не прочитана: {err}"
+    changed = delete_consent.changed_since_asked(present, shown, linked)
     if changed:
         order.say(f"ОТКАЗ: {changed}")
         return 2

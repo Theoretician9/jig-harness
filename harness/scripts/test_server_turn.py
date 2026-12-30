@@ -3,8 +3,8 @@
 
 Стенды — очереди (test_merge_queue_runner.py) и поезда (test_release_train.py), вторая сторона — живой процесс
 с её замком. Судится: собранная пачка ждёт один ход поезда; идущая доводится или, за пределом, уступает без вины
-и один раз; срочная проходит всегда; пустой заход и пропуск «красные прошлого хода» хода не берут; поезд отдаёт
-сервер с концом зелёных ворот и ждёт пачку не дольше предела; убитый держатель никого не запирает; ключ 0
+и один раз; срочная проходит всегда; пустой заход и пропуск «красные прошлого хода» хода не берут; поезд берёт
+сервер после чек-листа, отдаёт с концом зелёных ворот и ждёт пачку не дольше предела; убитый держатель никого не запирает; ключ 0
 возвращает прежнее поведение.
 
     python3 scripts/test_server_turn.py [--случай <имя>]
@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -192,7 +193,7 @@ def case_turn_urgent_cuts_waiting(tmp: Path) -> None:
         check("(х5) пачка ждёт", True, at_the_door(s, proc))
         fix, tip = branch_with(s, "h5b", {"a.txt": "срочная\n"})
         urgent = mq.spawn(s, fix, "--первой", "--json")
-        merged = mq.wait_for(lambda: mq.rows_of(s, fix, "mq.слито"), 120, (proc, urgent))
+        merged = mq.wait_for(lambda: mq.rows_of(s, fix, "mq.слито"), mq.FF_WAIT, (proc, urgent))
         check("(х5) срочная слита при живом ходе поезда", (True, None), (bool(merged), train.poll()))
     finally:
         drop(train)
@@ -226,10 +227,36 @@ def case_turn_one_train(tmp: Path) -> None:
           (list(seen), ctx.cut_until))
 
 
-# publish.sh стенда: стадии ожидания и ворот — как у настоящего, после ворот ещё «сборка» 6 с.
+def case_turn_both_at_door(tmp: Path) -> None:
+    # Поломка: пачка смотрит поезд раньше, чем взяла свой замок, — вошедшие в один миг не видят друг друга.
+    print("(х8) поезд взял ход в миг входа пачки — пачка свой замок отдаёт и ждёт")
+    queue = unit_queue(tmp / "х8")
+    logs = tmp / "х8-журналы"
+    logs.mkdir()
+    looking, waiting = [], []
+
+    def holders(log_dir, _side):
+        looking.append(bool(server_turn.holders(log_dir, server_turn.PACK)))
+        return [7]
+
+    queue.server_turn = types.SimpleNamespace(holders=holders, take=server_turn.take, TRAIN=server_turn.TRAIN,
+                                              PACK=server_turn.PACK)
+    queue.turns_on = lambda _: True
+    queue.await_train = lambda *_: waiting.append(bool(server_turn.holders(logs, server_turn.PACK)))
+    ctx = types.SimpleNamespace(log_dir=logs, turn=None, turn_urgent=False, turn_waited=0.0)
+    queue.enter_turn(ctx)
+    check("(х8) смотрит поезд со своим замком, ждёт без него, входит с ним", ([True], [False], True),
+          (looking, waiting, bool(server_turn.holders(logs, server_turn.PACK))))
+    ctx.turn.close()
+
+
+# publish.sh стенда: стадии чек-листа, ожидания и ворот — как у настоящего, после ворот ещё «сборка» 6 с.
 TURN_PUBLISH = """#!/usr/bin/env bash
 row() {{ printf '{{"v":1,"ts":"%s","src":"scripts/publish.sh","event":"train.stage","outcome":"ok","data":{{%s}}}}\\n' \\
     "$(date -Iseconds)" "$1" >> '{log}/release-train.jsonl'; }}
+row '"стадия":"чек-лист","фаза":"начало"'
+touch '{log}/чек-лист-идёт'; sleep 5
+row '"стадия":"ждёт пачку","фаза":"начало"'; sleep 3
 row '"стадия":"ждёт пачку","фаза":"конец","код":0,"секунды":7'
 touch '{log}/ворота-идут'; sleep 4
 row '"стадия":"ворота","фаза":"конец","код":{code},"секунды":4'
@@ -238,7 +265,7 @@ exec python3 '{proj}/scripts/stub_publish.py' '{log}' '{pkg}' '{proj}' "$@"
 """
 
 
-def until(ready, limit: float = 30) -> bool:
+def until(ready, limit: float = 120) -> bool:
     deadline = time.monotonic() + limit
     while not ready() and time.monotonic() < deadline:
         time.sleep(0.1)
@@ -246,14 +273,23 @@ def until(ready, limit: float = 30) -> bool:
 
 
 def turn_ride(root: Path, name: str, code: int, **knobs: str) -> tuple:
-    """Ход с воротами 4 с и сборкой 6 с → (стенд, держит ли поезд в воротах, через 3 с после них, после хода)."""
+    """Ход с чек-листом 5 с, воротами 4 с и сборкой 6 с → (стенд, держит ли поезд на чек-листе, в воротах,
+    через 3 с после них, после хода)."""
     s = Stand(root, name)
     s.plan({"head": RELEASED, s.p2: RELEASED})
     s.knobs.update(knobs)
     s.constants = {"HANG_POLL_SEC": 0.5}
     (s.proj / "scripts" / "publish.sh").write_text(
         TURN_PUBLISH.format(log=s.logs, pkg=s.pkg, proj=s.proj, code=code), encoding="utf-8")
+    # Прошлый ход снят на ожидании пачки: его стадия без конца осталась в журнале.
+    left = {"v": 1, "ts": at("11:00"), "src": "scripts/publish.sh", "event": "train.stage", "outcome": "ok",
+            "data": {"стадия": "ждёт пачку", "фаза": "начало"}}
+    with open(s.logs / "release-train.jsonl", "a", encoding="utf-8") as journal:
+        journal.write(json.dumps(left, ensure_ascii=False) + "\n")
     ride = s.start("--ход", "--на", at("12:05"))
+    until((s.logs / "чек-лист-идёт").exists)
+    time.sleep(3)
+    checklist = bool(server_turn.holders(s.logs, server_turn.TRAIN))
     until((s.logs / "ворота-идут").exists)
     inside = server_turn.holders(s.logs, server_turn.TRAIN) == [ride.pid]
     until((s.logs / "ворота-кончились").exists)
@@ -262,21 +298,22 @@ def turn_ride(root: Path, name: str, code: int, **knobs: str) -> tuple:
     alive = ride.poll() is None
     ride.communicate(timeout=RUN_CAP_SEC)
     check(f"{name}: стенд — сборка ещё шла, ход кончился кодом 0", (True, 0), (alive, ride.returncode))
-    return s, inside, after, bool(server_turn.holders(s.logs, server_turn.TRAIN))
+    return s, checklist, inside, after, bool(server_turn.holders(s.logs, server_turn.TRAIN))
 
 
 def case_turn_until_gates_end(root: Path) -> None:
-    # Поломки, которые ловит: пачка входит в ворота рядом с поездом; сервер стоит, пока поезд собирает и
-    # публикует; красные ворота отдают ход, хотя тем же заходом едет прошлый зелёный срез.
+    # Поломки, которые ловит: сервер стоит, пока чек-лист идёт здесь; пачка входит в ворота рядом с
+    # поездом; сервер стоит, пока поезд собирает и публикует; стадия снятого хода принята за свою; красные ворота отдают ход, хотя тем же заходом едет прошлый зелёный срез.
     s, *held = turn_ride(root, "ход-сервера", 0)
-    check("ход-сервера: в воротах держит поезд, после зелёных — никто", [True, False, False], held)
+    check("ход-сервера: на чек-листе — никто, в воротах держит поезд, после зелёных — никто",
+          [False, True, False, False], held)
     rows = [r["data"] for r in s.rows("train.turn")]
     check("ход-сервера: событие одно, с ожиданием пачки и длиной хода", [(7, True)],
           [(row["ждал_с"], 4 <= row["ход_с"] < 10) for row in rows])
     _, *held = turn_ride(root, "ход-сервера-красные", 1)
-    check("ход-сервера-красные: держит до конца захода", [True, True, False], held)
+    check("ход-сервера-красные: держит до конца захода", [False, True, True, False], held)
     s, *held = turn_ride(root, "ход-сервера-выкл", 0, RUNNER_TURN_WAIT_MIN="0")
-    check("ход-сервера-выкл: хода нет — прежнее поведение", ([False, False, False], []), (held, s.rows("train.turn")))
+    check("ход-сервера-выкл: хода нет — прежнее поведение", ([False] * 4, []), (held, s.rows("train.turn")))
 
 
 def case_turn_not_taken(root: Path) -> None:
@@ -285,9 +322,9 @@ def case_turn_not_taken(root: Path) -> None:
     s.go()
     check("ход-нечего-везти: сервер не брался", False, (s.logs / server_turn.TRAIN).exists())
     s, _, _ = reds_retry(root, "ход-красные", ("проба-икс",))
-    before = len(s.rows("train.turn"))
     s.train("--ход", "--на", at("12:10"))
-    check("ход-красные: пропуск был, хода не брал", (1, 1, 1), (len(skips(s)), before, len(s.rows("train.turn"))))
+    check("ход-красные: пропуск был, хода не брал", (1, False),
+          (len(skips(s)), (s.logs / server_turn.TRAIN).exists()))
 
 
 def case_turn_train_killed(root: Path) -> None:
@@ -295,9 +332,10 @@ def case_turn_train_killed(root: Path) -> None:
     s = Stand(root, "ход-убит")
     s.plan({"head": RELEASED, s.p2: RELEASED})
     (s.proj / "scripts" / "publish.sh").write_text(
-        f"#!/usr/bin/env bash\ntouch '{s.logs}/идёт'\nsleep 15\n", encoding="utf-8")
+        TURN_PUBLISH.format(log=s.logs, pkg=s.pkg, proj=s.proj, code=0), encoding="utf-8")
+    s.constants = {"HANG_POLL_SEC": 0.5}
     ride = s.start("--ход", "--на", at("12:05"))
-    until((s.logs / "идёт").exists)
+    until(lambda: server_turn.holders(s.logs, server_turn.TRAIN))
     held = server_turn.holders(s.logs, server_turn.TRAIN)
     ride.kill()
     ride.wait()
@@ -318,23 +356,40 @@ def await_pack(s: Stand, minutes: str) -> tuple[float, str]:
 
 
 def case_turn_waits_pack(root: Path) -> None:
-    # Поломки, которые ловит: поезд не ждёт пачку; ждёт дольше предела; срок считается не от среза;
+    # Поломки, которые ловит: поезд не ждёт пачку; ждёт дольше предела; срок считается не от взятия хода;
+    # смотрит пачку раньше, чем взял ход, — и вошедшая перед взятием едет рядом;
     # мёртвая пачка держит поезд; ожидание роняет выпуск.
     s = Stand(root, "ждёт-пачку")
-    pack = holder(s.logs, server_turn.PACK)
+    pack, train = holder(s.logs, server_turn.PACK), holder(s.logs, server_turn.TRAIN)
     threading.Timer(4, pack.kill).start()
     spent, out = await_pack(s, "20")
     pack.wait()
+    drop(train)
     check("ждёт-пачку: ждал, пока пачка жива, убита — пошёл один", (True, True, True),
           (3 <= spent < 20, "ждёт пачку конец 0 вместе 0" in out, "код 0" in out))
+    late = []
+
+    def pack_then_train() -> None:
+        late.extend((holder(s.logs, server_turn.PACK), holder(s.logs, server_turn.TRAIN)))
+        time.sleep(4)
+        late[0].kill()
+
+    entering = threading.Timer(3, pack_then_train)
+    entering.start()
+    spent, out = await_pack(s, "20")
+    entering.join()
+    for proc in late:
+        drop(proc)
+    check("ждёт-пачку: ход ещё не взят — пачку, вошедшую до взятия, ждёт", (True, True),
+          (7 <= spent < 25, "вместе 0" in out))
     pack, train = holder(s.logs, server_turn.PACK), server_turn.take(s.logs, server_turn.TRAIN)
     try:
-        # Срез взят 70 с назад, предел 12 с и запас на уступку 60 с: ждать осталось две секунды.
+        # Ход взят 70 с назад, предел 12 с и запас на уступку 60 с: ждать осталось две секунды.
         train.truncate(0)
         train.write(str(time.time() - 70))
         train.flush()
         spent, out = await_pack(s, "0.2")
-        check("ждёт-пачку: предел от среза вышел — едет рядом, код 0", (True, True, True),
+        check("ждёт-пачку: предел от взятия хода вышел — едет рядом, код 0", (True, True, True),
               (spent < 15, "ждёт пачку конец 0 вместе 1" in out, "код 0" in out))
         spent, out = await_pack(s, "0")
         check("ждёт-пачку: ключ 0 — не ждёт", (True, True), (spent < 10, "вместе 0" in out))
@@ -364,8 +419,9 @@ def case_turn_waits_before_typical(root: Path) -> None:
 
 
 CASES = (case_turn_pack_waits, case_turn_pack_yields_once, case_turn_pack_finishes, case_turn_urgent_passes,
-         case_turn_urgent_cuts_waiting, case_turn_off, case_turn_one_train, case_turn_until_gates_end,
-         case_turn_not_taken, case_turn_train_killed, case_turn_waits_pack, case_turn_waits_before_typical)
+         case_turn_urgent_cuts_waiting, case_turn_off, case_turn_one_train, case_turn_both_at_door,
+         case_turn_until_gates_end, case_turn_not_taken, case_turn_train_killed, case_turn_waits_pack,
+         case_turn_waits_before_typical)
 
 
 def main(argv: list[str]) -> int:

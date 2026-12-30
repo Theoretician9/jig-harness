@@ -25,6 +25,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -211,7 +212,66 @@ def probe_verdict(acc, cp, root: Path) -> None:
           acc.судить(card, root).get("исход"))
     (root / ".tasks" / TASK / "мутации.log").unlink()
 
+    # Проверка доказана, не хватает только бумаги мутаций: повторный прогон команды ничего не решит.
+    runs, answer = [], [0, "ПРОЙДЕН"]
+    acc.прогнать = lambda команда, корень, *a, **k: runs.append(команда) or tuple(answer)
+    acc.шаги_приёмки_карточки = deferred_by(cp, stand_settings(["мутации"]))
+    waiting = {**card, "мутации_ждут": f"{acc.proof_stamp(card)}: мутации: нет бумаги"}
+    check("БОЛЬНОЙ: доказанная карточка с открытым долгом — исход прежний, команда не идёт",
+          ("ждёт-мутаций", 0), (acc.судить(waiting, root).get("исход"), len(runs)))
+    acc.судить(card, root)
+    check("долг без пометки — команда идёт", 1, len(runs))
+    acc.судить({**waiting, "провал_проверки": "2026-12-29: команда вернула 1"}, root)
+    check("пометка рядом с провалом — команда идёт", 2, len(runs))
+    unfit = {**waiting, "проверка": {"команда": "python3 scripts/x.py --selftest"}}
+    check("проверка потеряла «ждём» — долг строителя, а не мутаций", "доказать-нечем",
+          acc.судить(unfit, root).get("исход"))
+    # Пока долг открыт, о поломке скажет только сама приёмка: пропуск держится на этой же проверке и на сроке.
+    def reruns(task: dict) -> int:
+        before = len(runs)
+        acc.судить(task, root)
+        return len(runs) - before
+
+    def proven_days_ago(days: int) -> dict:
+        stamp = acc.proof_stamp(card, date.today() - timedelta(days=days))
+        return {**card, "мутации_ждут": f"{stamp}: мутации: нет бумаги"}
+
+    check("БОЛЬНОЙ: сменилось «ждём» — команда идёт", 1,
+          reruns({**waiting, "проверка": {**card["проверка"], "ждём": "ПРО"}}))
+    check("БОЛЬНОЙ: сменилась команда — команда идёт", 1,
+          reruns({**waiting, "проверка": {**card["проверка"], "команда": "python3 scripts/y.py --selftest"}}))
+    check("БОЛЬНОЙ: доказательству неделя — команда идёт", 1, reruns(proven_days_ago(7)))
+    check("доказательству шесть дней — команда не идёт", 0, reruns(proven_days_ago(6)))
+    check("пометка без отпечатка проверки — команда идёт", 1,
+          reruns({**card, "мутации_ждут": f"{date.today()}: мутации: нет бумаги"}))
     path = root / "dev-map.yaml"
+    path.write_text(MAP, encoding="utf-8")
+    acc.применить([acc.судить(proven_days_ago(6), root)], path)
+    check("БОЛЬНОЙ: пропуск не молодит доказательство — в карте день прогона", True,
+          f'мутации_ждут: "{date.today() - timedelta(days=6)} [' in path.read_text(encoding="utf-8"))
+    acc.применить([acc.судить(card, root)], path)
+    check("прогон ставит в карту сегодняшний день и отпечаток", True,
+          f'мутации_ждут: "{acc.proof_stamp(card)}: ' in path.read_text(encoding="utf-8"))
+    runs.clear()
+    write_log(root, sha, summary(0))
+    check("долг закрыт — перед принятием команда идёт", ("доказано", 1),
+          (acc.судить(waiting, root).get("исход"), len(runs)))
+    answer[0] = 1
+    check("долг закрыт, а проверка сломалась — провал", "провал",
+          acc.судить(waiting, root).get("исход"))
+    (root / ".tasks" / TASK / "мутации.log").unlink()
+
+    path.write_text(MAP + '        провал_проверки: "2026-12-29: команда вернула 1"\n', encoding="utf-8")
+    acc.применить([{"id": TASK, "исход": "ждёт-мутаций", "почему": "мутации: нет бумаги"}], path)
+    text = path.read_text(encoding="utf-8")
+    check("БОЛЬНОЙ: доказанная проверка снимает прежний провал и ждёт мутаций", (False, True),
+          ("провал_проверки:" in text, "мутации_ждут:" in text))
+    path.write_text(MAP + '        проверить_владельцу: "видно только на телефоне"\n', encoding="utf-8")
+    acc.применить([{"id": TASK, "исход": "ждёт-мутаций", "почему": "мутации: нет бумаги"}], path)
+    acc.применить([{"id": TASK, "исход": "провал", "почему": "команда вернула 1"}], path)
+    text = path.read_text(encoding="utf-8")
+    check("снимаются только пометки исхода: слово владельца цело, провал чужую пометку не трогает", (True, True, True),
+          tuple(f"{mark}:" in text for mark in ("проверить_владельцу", "мутации_ждут", "провал_проверки")))
     path.write_text(MAP, encoding="utf-8")
     acc.применить([{"id": TASK, "исход": "ждёт-мутаций",
                     "почему": "мутации: нет .tasks/hr.mut-probe/мутации.log"}], path)

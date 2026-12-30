@@ -179,7 +179,8 @@ def check(run, guard) -> tuple[int, int]:
             os.chdir(yard)
             with mock.patch.dict(os.environ, strict, clear=True):
                 # Кнопка на снос томов и на путь остаётся дверью.
-                with mock.patch.object(guard.слово_вл, "судить_кнопкой", lambda *_, **__: (True, "проба")):
+                with mock.patch.object(guard.слово_вл, "судить_кнопкой", lambda *_, **__: (True, "проба")), \
+                        mock.patch.object(guard, "_changed_after_question", lambda _goal: ""):
                     for command in ("docker compose -p shop down -v", f"rm -rf {yard}/srv/shop-data/postgres"):
                         got, said = judged(f"HARNESS_DATA_DELETE_WHY='слово' {command}", strict)
                         report(got == 0, f"«Да» владельца проходит: {command.replace(str(yard), '@Y@')} {said[:90]!r}")

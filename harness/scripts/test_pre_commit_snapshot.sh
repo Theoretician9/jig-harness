@@ -132,6 +132,7 @@ case "\$1" in
     show) [ -s "$T/stale" ] || exit 0
           echo "ActiveState=active"
           echo "ActiveEnterTimestamp=\$(date -d '-1 hour' '+%a %Y-%m-%d %H:%M:%S %Z')"
+          echo "SubState=\$(cat "$T/substate" 2>/dev/null || echo running)"
           echo "ExecStart={ path=\$(cat "$T/stale") ; argv[]=\$(cat "$T/stale") ; }" ;;
 esac
 exit 0
@@ -478,7 +479,12 @@ section_callers() {
     commit_note -o
     check "служба работает на коде старше правки — GATE FAIL: внешние_вызовы" "$(failed_on внешние_вызовы; echo $?)"
     check "причина названа: «работает на старом коде»" "$(grep -q 'работает на старом коде' <<< "$OUT"; echo $?)"
-    rm -f "$T/stale"
+    # У отработавшей oneshot-службы процесса нет: новый файл не применён — долг root, а не старый код.
+    echo exited > "$T/substate"
+    commit_note -o
+    check "oneshot отработал до правки файла — commit -o проходит" "$(passed; echo $?)"
+    check "непринятое правило названо долгом с командой" "$(grep -q 'ДОЛГ.*sudo systemctl restart harness-proba.service' <<< "$OUT"; echo $?)"
+    rm -f "$T/stale" "$T/substate"
 }
 
 section_debt() {

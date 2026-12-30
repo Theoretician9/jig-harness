@@ -14,7 +14,9 @@ checks:
   - name: секреты
     cmd: bash scripts/check-secrets.sh "$ROOT"
   - name: сторож команд
-    cmd: python3 scripts/hooks/test_guard_bash.py
+    # Без ROOT: сторож читает $ROOT судимой команды из окружения, и корень ворот подменял
+    # бы «переменная не задана» случаев пробы.
+    cmd: env -u ROOT python3 scripts/hooks/test_guard_bash.py
   - name: имена файлов
     # Пустой набор (дерево чистое, как в выкате) — не доказательство: последняя
     # строка вывода «изменений нет» говорит это вслух, а не молчаливым ок.

@@ -40,8 +40,8 @@ def release_waits(ctx: Context) -> bool:
 
 
 def urgent_waits(ctx: Context) -> bool:
-    """Идущую пачку пора прервать ради срочной заявки (знак кладёт raise_urgent). Спрашивают только
-    ворота, поэтому перенос в master и пакет не прерываются. Ответ «да» держится до конца пачки: два
+    """Идущую пачку пора прервать ради срочной заявки (знак кладёт raise_urgent). Спрашивают
+    подготовка и ворота, поэтому перенос в master и пакет не прерываются. Ответ «да» держится до конца пачки: два
     прогона спекулятивной пачки обязаны услышать одно и то же."""
     if not ctx.cut_for and time.monotonic() < ctx.cut_until:
         try:
@@ -51,6 +51,12 @@ def urgent_waits(ctx: Context) -> bool:
         if name and (ctx.queue_dir / "заявки" / name).exists():
             ctx.cut_for = name
     return bool(ctx.cut_for)
+
+
+def start_cut_window(ctx: Context) -> None:
+    """Ворота пачки начались: отсюда её возраст, до которого её прерывает срочная. Следующие круги срок не продлевают."""
+    if ctx.cut_until == float("inf"):
+        ctx.cut_until = time.monotonic() + ctx.urgent_cut_seconds
 
 
 def train_waits(ctx: Context) -> bool:
@@ -164,7 +170,7 @@ class Context:
         self.own_commits: set[str] = set()
         # Пути этих коммитов, которых общий индекс ещё не знает: он был занят.
         self.unindexed: set[str] = set()
-        # До какого мига идущую пачку можно прервать ради срочной (ставит mark_pack) и ради какой прервана.
+        # До какого мига идущую пачку можно прервать ради срочной (mark_pack, start_cut_window) и ради какой прервана.
         self.cut_until, self.cut_for = 0.0, ""
         # Ход второго сервера: взятый замок, когда взят и сколько ждали; уступает ли пачка поезду и уступила ли;
         # пачка со срочной поезда не ждёт (ставит mark_pack).

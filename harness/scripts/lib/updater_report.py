@@ -108,13 +108,18 @@ def _install_verdict(result: dict, new_reds: list) -> str:
     if result.get("беда") == NOTHING_NEW:
         return NOTHING_NEW
     if result.get("поставлено"):
-        clean = (result.get("коммит укладки") or {}).get("ок", True) and not result.get("root-часть") and not new_reds
+        # Красные хвоста без основы — не «новые», но и чистой такую постановку назвать нечем; хвост
+        # без полного вердикта — тоже: по «встало» сеть кладёт отчёт в беклог как успех.
+        tail = result.get("хвост") or {}
+        clean = ((result.get("коммит укладки") or {}).get("ок", True) and not result.get("root-часть")
+                 and not new_reds and not tail.get("красных") and not tail_unfinished(tail))
         return "встало" if clean else "частично"
     return "откат" if result.get("откат") else "не поставлено"
 
 
 def _new_reds(result: dict) -> list:
-    return sorted({**(result.get("прочие новые красные") or {}), **(result.get("причины новых красных") or {})})
+    return sorted({**(result.get("прочие новые красные") or {}), **(result.get("причины новых красных") or {}),
+                   **((result.get("хвост") or {}).get("новые") or {})})
 
 
 def _package_show(*query: str) -> str:
@@ -198,6 +203,8 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "root-часть": root_gaps, "root-акт хозяина": result.get("довезти"),
             "ключи настроек": result.get("ключи настроек"),
             "хвост": tail.get("исход"), "хвост: не прогнано": tail.get("не прогнано", 0),
+            # Число есть только без основы: были ли эти красные раньше — неизвестно.
+            **({"хвост: красных": tail["красных"], "хвост: красные": tail["красные"]} if tail.get("красных") else {}),
             "находка": result.get("находка") or None}
     if result.get("ключ выпуска"):
         data["ключ выпуска"] = result["ключ выпуска"]

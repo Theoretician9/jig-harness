@@ -225,6 +225,17 @@ def c3e_only_foreign_branch_seal():
     only(stand.debts(), "not_sealed")           # запечатана лишь чужая версия
 
 
+def c3f_signed_code_moved_by_other_task():
+    # Строку задачи переписала чужая: история подпись не старит, закрывающий коммит откажет.
+    stand = Stand()
+    git(stand.root, "add", "-A")
+    git(stand.root, "commit", "-qm", f"бумага\n\nDev-Map: {TASK}")
+    commit(stand.root, {"net.py": stand.code["net.py"].replace("timeout=5", "timeout=6")}, task="hr.alien")
+    only(stand.debts(), "stale")
+    green(pipeline().security_debts(stand.card, stand.root, staged=False))
+    only(pipeline().security_debts(stand.card, stand.root, staged=False, closing=True), "stale")
+
+
 def c4():
     stand = Stand(with_paper=False)
     stand.write_paper()
@@ -636,6 +647,8 @@ def main():
         ("C3c печать записана не хуком", c3c_seal_not_by_hook),
         ("C3d своя версия запечатана, позже — печать чужой ветки: зелёный",
          c3d_foreign_branch_seal_after_own),
+        ("C3f код подписи сдвинула чужая задача: история — зелёная, мерка закрытия — «от прошлого кода»",
+         c3f_signed_code_moved_by_other_task),
         ("C3e запечатана только версия чужой ветки", c3e_only_foreign_branch_seal),
         ("C4 модель печати не opus", c4),
         ("C5 скил позвал другой агент", c5),

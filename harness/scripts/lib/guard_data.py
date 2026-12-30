@@ -323,6 +323,19 @@ def _атомарная_запись(аргументы: list[str], катало
         and not os.path.lexists(цель)
 
 
+def _folders_behind_links(root: str) -> list[str]:
+    """Каталоги вне корня, куда `find -L` зайдёт по ссылкам из него, со ссылками внутри них самих."""
+    found, queue = [], [root]
+    while queue:
+        for folder, names, _ in os.walk(queue.pop()):
+            links = [path for name in names if os.path.islink(path := os.path.join(folder, name))]
+            fresh = [real for real in dict.fromkeys(map(os.path.realpath, links))
+                     if real not in found and not _внутри(real, root)]
+            found += fresh
+            queue += fresh
+    return found
+
+
 def _разрушаемое(звено: dict) -> list[tuple[str, bool, str]]:
     """Что звено разрушает: [(путь, ещё_и_предки, глагол)].
 
@@ -376,7 +389,8 @@ def _разрушаемое(звено: dict) -> list[tuple[str, bool, str]]:
                     # не отвечает ничто защищённое, — ничего защищённого не заденет.
                     if not any(_внутри(п, к) for к in корни) and _имена_мимо(argv, корни):
                         continue
-                    итог.append((п, True, "find"))
+                    linked = _folders_behind_links(п) if {"-L", "-follow"} & set(argv) else []
+                    итог.extend((ц, True, "find") for ц in [п, *linked])
     elif имя == "git":
         сброс = _git_сброс(argv, звено["env"], каталог)
         if сброс:
@@ -390,6 +404,29 @@ def _разрушаемое(звено: dict) -> list[tuple[str, bool, str]]:
 # Цели, на которые «Да» кнопкой открыло дверь в этой команде. След пишет main ДО ответа
 # «пропустить»: одно «Да» — одна попытка (owner_word.ПОГАШЕНИЕ читает этот след).
 ПРОПУЩЕНО_КНОПКОЙ: dict[str, str] = {}
+_DELETE_DOOR = "python3 scripts/protected-delete.py <полный путь цели>"
+
+
+def _changed_after_question(goal: str) -> str:
+    """Почему открытая кнопка не относится к тому, что лежит на диске сейчас; пусто — относится."""
+    import delete_consent       # нужен только открытой кнопке, а части сторожа собирает каждая команда
+    try:
+        os.lstat(goal)
+    except (FileNotFoundError, NotADirectoryError):
+        return ""                                         # стирать нечего
+    except OSError:
+        pass                                              # цель есть, но закрыта: причину назовёт суд ниже
+    try:
+        pressed = слово_вл.последнее_решение("удаление", goal)
+        shown = delete_consent.asked_at(слово_вл.носитель().папка, goal, pressed.get("nonce"))
+        why = delete_consent.changed_since_asked([goal], shown, {})
+    except слово_вл.НетНосителя as беда:
+        why = f"журнал согласий не прочитан: {беда}"
+    except СрокВышел:
+        return f"сторож не успел сверить цель с вопросом владельцу. «Да» в силе, у двери срока нет: {_DELETE_DOOR}"
+    if "--спросить" not in why:         # новый вопрос тут не поможет: причина сама называет дорогу
+        return why
+    return f"{why}\n  Спросить заново: python3 scripts/protected-delete.py --спросить <полный путь цели>"
 
 
 def _кнопка_на_цель(есть_причина: bool, цель: str) -> tuple[dict | None, str]:
@@ -397,13 +434,18 @@ def _кнопка_на_цель(есть_причина: bool, цель: str) ->
 
     Возвращает (запись или None, беда). Причина без кнопки — это агент, разрешивший себе сам;
     кнопка без причины — потерянный след: нужны оба условия. Текст владельца дверь не открывает.
+    «Да» относится к содержимому, о котором спросили: переписанное после вопроса — отказ.
     """
     if not есть_причина:
         return None, ""
-    предмет = цель if door_subjects.is_named_subject(цель) else os.path.realpath(цель)
+    названный = door_subjects.is_named_subject(цель)      # тома docker, а не путь: содержимого на диске нет
+    предмет = цель if названный else os.path.realpath(цель)
     открыто, причина = слово_вл.судить_кнопкой("удаление", предмет)
     if not открыто:
         return None, причина
+    беда = "" if названный else _changed_after_question(предмет)
+    if беда:
+        return None, беда
     ПРОПУЩЕНО_КНОПКОЙ[предмет] = причина
     return {"файл": причина}, ""
 
@@ -472,6 +514,10 @@ def дверь_данных_по_имени(cmd: str, правило_все, в�
             слово, беда = судья(bool(совпало), цель)
             if not (совпало and слово):
                 return цель, беда
+            # Правило режет текст по пробелам и cd не видит: «Да» открыло бы не тот файл, что сотрёт оболочка.
+            if not (os.path.isabs(цель) and any(цель in простое["argv"] for простое in _звенья(cmd))):
+                return цель, ("команда может стереть не тот путь, о котором «Да»: назови его полным путём "
+                              f"или удали дверью: {_DELETE_DOOR}")
             причина = next(г for г in совпало.groups() if г)
             log_fail_open("дверь: удаление данных",
                           _в_след(f"{cmd}\n{os.path.realpath(цель)}",

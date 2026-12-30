@@ -773,6 +773,20 @@ def keep_user_units_on_oom(home: Path, run=subprocess.run) -> str:
     return f"{dropin} начнёт действовать после перезагрузки: {done.stderr.strip()}" if done.returncode else ""
 
 
+def place_ssh_door(root: Path, run=subprocess.run) -> str:
+    """Дверь ssh по ключам SSH_*_HOSTS: ставится, меняется и снимается доустановкой; без ключей она ничего не трогает.
+    Беда — словами: ненулевой выход доустановки откатил бы всё обновление."""
+    door = root / "scripts" / "ssh-door.py"
+    if not door.is_file():
+        return ""
+    try:
+        done = run([sys.executable, str(door), "--поставить"], capture_output=True, text=True, timeout=120,
+                   stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as failure:
+        return f"дверь ssh не поставлена: {failure}"
+    return (done.stderr or done.stdout).strip() if done.returncode else ""
+
+
 def _назвать_значения(обновлены: list, повторы: list, показ: bool = False) -> None:
     if обновлены:
         print(f"[доустановка] умолчания, которых владелец не менял, {'возьмут' if показ else 'взяли'} "
@@ -987,6 +1001,8 @@ def _доустановить(argv: list) -> int:
     донесено = донести_память(пакет_памяти, Path(проект))
     if oom_trouble := keep_user_units_on_oom(Path.home()):
         print(f"[доустановка] {oom_trouble}", file=sys.stderr)
+    if door_trouble := place_ssh_door(Path(проект)):
+        print(f"[доустановка] {door_trouble}", file=sys.stderr)
     for name in install_git_hooks(Path(проект)):
         print(f"[доустановка] хук git {name} подключён симлинком")
     # Снятое называется вслух наравне с добавленным: строка, убранная из

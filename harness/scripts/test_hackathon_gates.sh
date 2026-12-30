@@ -20,7 +20,9 @@
 #       синтаксис      — .py/.sh, изменённые против HEAD (индекс и рабочее
 #                        дерево): битый файл — красный
 #   * Идут ТОЛЬКО проверки файла: строки «ок · / ПЛОХО · / жёлтый · <имя>» в
-#     выводе — ровно имена из yaml, каждая один раз. Прогон ≤ 180 с.
+#     выводе — ровно имена из yaml, каждая один раз. Замысел — прогон ≤ 180 с на свободной машине: дольше — сигнал
+#     «СРОК» в выводе, а не красная (нагрузку соседей проба не судит); красная —
+#     зависший прогон, предел HANG_SECS.
 #   * Итог в $LOG_DIR/ворота-итог.jsonl с "режим":"хакатон" (не «обычный»:
 #     быстрый прогон не годится за полный). Код выхода — число красных.
 #   * Список checks пуст (checks: []), ключа нет или файл не читается —
@@ -112,13 +114,36 @@ lines:
 EOF
 stand_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
               git -C "$TREE" -c user.name=proba -c user.email=p@p "$@"; }
+# Сторож команд стенда — заглушка: его тысячи случаев судит своя проверка полных ворот, а здесь
+# их стена мерила бы нагрузку машины (на занятой — дольше любого предела зависания). Судится то,
+# что портят сами быстрые ворота: их ROOT подменял бы сторожу $ROOT судимой команды.
+cat > "$TREE/scripts/hooks/test_guard_bash.py" <<'PY'
+import os, sys
+if "ROOT" in os.environ:
+    sys.exit("ПЛОХО корень ворот доехал до сторожа команд")
+print("корень ворот до сторожа не доехал")
+PY
 stand_git init -q
 stand_git add -A
 stand_git commit -qm "стенд быстрых ворот"
 
+# Паспорт стенда ворот: корень проекта — его дерево, а не проект машины.
+mkdir -p "$STAND/gates-secrets"
+cat > "$STAND/install-gates.conf" <<CONF
+PROJECT_NAME="proba"
+PROJECT_DIR="$TREE"
+LOG_DIR="$STAND/log"
+SECRETS_DIR="$STAND/gates-secrets"
+TMUX_SESSION="net-takoj"
+AGENT_START_CMD="true"
+AUTONOMY="semi"
+HEARTBEAT_DIR="$STAND/log/hb"
+CONF
+
 GATES_OUT=""
 GATES_RC=0
 GATES_SECS=0
+HANG_SECS=1800
 run_gates() {
     local started=$SECONDS
     # Без флага gates.sh пошёл бы ПОЛНЫМ прогоном на полчаса — пробе это запрещено.
@@ -127,8 +152,11 @@ run_gates() {
         GATES_RC=99; GATES_SECS=999
         return
     fi
+    # Место тяжёлого прогона держит сама проба, а чужие стенды в /tmp метут ворота машины:
+    # иначе счёт секунд мерил бы очередь и мусор машины, а не быстрые ворота.
     GATES_OUT=$(cd "$TREE" && LOG_DIR="$STAND/log" GIT_CONFIG_GLOBAL=/dev/null \
-                timeout 400 bash "$TREE/scripts/gates.sh" --хакатон 2>&1)
+                HARNESS_INSTALL_CONF="$STAND/install-gates.conf" HEAVY_SLOT_HELD=1 GATES_STAND_PREFIX="$STAND/none-" \
+                timeout "$HANG_SECS" bash "$TREE/scripts/gates.sh" --хакатон 2>&1)
     GATES_RC=$?
     GATES_SECS=$((SECONDS - started))
 }
@@ -149,11 +177,31 @@ echo "── 1а. разбор строк отчёта: имя без кода �
 GATES_OUT=$'  ок · секреты — чисто\n  ПЛОХО · синтаксис (код 1) — scripts/x.py\n  ПЛОХО · имена файлов (код 1)\n  жёлтый · схема карты'
 case_check "ran_names: имя без «(код 1)» и без хвоста" "секреты|синтаксис|имена файлов|схема карты|" "$(ran_names | tr '\n' '|')"
 
-echo "── 2. чистое дерево: идут ровно проверки yaml, зелёные, ≤ 180 с ──"
+red_lines() {  # строки провалов внутренних проверок: их журнал умирает со стендом
+    [ "$GATES_RC" = 0 ] || printf '%s\n' "$GATES_OUT" | grep -aE 'ПЛОХО|FAIL|Traceback|Error:' | head -40
+}
+slow_signal() {  # $1 — секунд; дольше замысла — строка сигнала, счёт красных не трогает
+    [ "$1" -le 180 ] || printf '  СРОК быстрые ворота шли %s с при замысле 180, нагрузка %s\n' "$1" "$(cut -d' ' -f1-3 /proc/loadavg)"
+}
+
+echo "── 1б. имена красных и сигнал срока ──"
+GATES_OUT=$'  ПЛОХО · сторож команд (код 1)\n         ПЛОХО ждали=2 получили=0  случай-образец\n         ок  ждали=2 получили=2  здоровый\n=== итог ==='
+GATES_RC=1
+case_check "red_lines: внутренний красный случай назван, здоровый — нет" "да-нет" \
+    "$(text_has "$(red_lines)" -F случай-образец && echo да || echo нет)-$(text_has "$(red_lines)" -F здоровый && echo да || echo нет)"
+GATES_RC=0
+case_check "red_lines: зелёный прогон молчит" "" "$(red_lines)"
+case_check "slow_signal: 180 с молчит, 314 с — сигнал с числом" "|да" \
+    "$(slow_signal 180)|$(text_has "$(slow_signal 314)" -F 'СРОК быстрые ворота шли 314 с' && echo да || echo нет)"
+
+echo "── 2. чистое дерево: идут ровно проверки yaml, зелёные ──"
 run_gates
 printf '%s\n' "$GATES_OUT" | tail -8 | sed 's/^/      /'
+red_lines
+slow_signal "$GATES_SECS"
 case_check "код 0 на чистом дереве" "0" "$GATES_RC"
-case_check "прогон ≤ 180 с (вышло $GATES_SECS с)" "да" "$([ "$GATES_SECS" -le 180 ] && echo да || echo нет)"
+case_check "корень ворот до сторожа команд не доезжает" "ок-да" \
+    "$(status_of 'сторож команд')-$(text_has "$GATES_OUT" -F 'корень ворот до сторожа не доехал' && echo да || echo нет)"
 case_check "в выводе ровно проверки yaml, каждая один раз" \
     "$(printf '%s\n' "$NAMES" | sort | tr '\n' '|')" "$(ran_names | sort | tr '\n' '|')"
 case_check "проверок в выводе не ноль" "да" "$([ -n "$(ran_names)" ] && echo да || echo нет)"

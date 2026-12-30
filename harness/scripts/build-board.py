@@ -112,7 +112,8 @@ def step_list(card: dict, judge, root, settings, features) -> list:
         if step == "тесты":
             steps.append({"шаг": step, "путь": None, "есть": None, "почему": "машиной не судится"})
             continue
-        debts = judge.беды_в_двух_корнях(card, [step], root)
+        # Индекс — чужая незаконченная работа. Задачу в работе ждёт закрывающий коммит: ей — его мерка.
+        debts = judge.беды_в_двух_корнях(card, [step], root, staged=False, closing=card.get("status") == "wip")
         path, _name, _trouble = judge.путь_бумаги(card, step, root)
         if path is None and not debts:
             steps.append({"шаг": step, "путь": None, "есть": None, "почему": "машиной не судится"})
@@ -314,7 +315,7 @@ def snapshot_of(card: dict, judge, repo: Path, log_dir: Path, called: dict) -> d
 
 
 @contextlib.contextmanager
-def run_caches(judge=None, store=None, run=None):
+def run_caches(judge=None, store=None, run=None, silent=None):
     """Общее считается один раз на сборку, а не на карточку.
 
     За сборку дерево не меняется, а судьи на каждой карточке заново звали одни и
@@ -324,8 +325,11 @@ def run_caches(judge=None, store=None, run=None):
     `store` — хранилище на диске (git_store.AnswerStore): ответы git, не
     менявшиеся между сборками, отдаются из него, а не живым git.
     `run` — чем запускать вместо subprocess.run (shared_passes.SharedPasses.run).
+    `silent` — список, куда ложатся запуски, которые не ответили: вышло время, убит
+    сигналом. Судья называет это бедой карточки, но помнить такой ответ нельзя.
     """
     import yaml
+    silent = [] if silent is None else silent
     system_run, real_load = subprocess.run, yaml.safe_load
     real_run = run or system_run
     runs, texts = {}, {}
@@ -341,17 +345,34 @@ def run_caches(judge=None, store=None, run=None):
             store.put(stored_key, done, args, kwargs)
         return done
 
+    def heard_run(call, args, failed):
+        try:
+            done = call()
+        except (OSError, subprocess.SubprocessError):
+            silent.append(args)
+            raise
+        if failed(done.returncode):
+            silent.append(args)
+        return done
+
+    def read_once(args, kwargs):
+        text = store.file_commits(args, kwargs) if store is not None else None
+        return subprocess.CompletedProcess(args, 0, text, "") if text is not None else stored_run(args, kwargs)
+
     def cached_run(args, *rest, **kwargs):
         reads = (isinstance(args, list) and not rest and
                  (args[:1] == ["git"] or args[:1] == ["bash"] and str(args[1]).endswith("check-secrets.sh")))
         if not reads:
-            return real_run(args, *rest, **kwargs)
+            # npm audit спрашивает сеть: её отказ — любой ненулевой код.
+            return heard_run(lambda: real_run(args, *rest, **kwargs), args, bool)
         key = (tuple(args), tuple(sorted(kwargs.items())))
-        if key not in runs:
-            text = store.file_commits(args, kwargs) if store is not None else None
-            runs[key] = (subprocess.CompletedProcess(args, 0, text, "") if text is not None
-                         else stored_run(args, kwargs))
-        return runs[key]
+        if key in runs:
+            return runs[key]
+        # Код git больше нуля — ответ («нет такого файла»), меньше — git убили, и спросить надо заново.
+        done = heard_run(lambda: read_once(args, kwargs), args, lambda code: code < 0)
+        if done.returncode >= 0:
+            runs[key] = done
+        return done
 
     def cached_load(stream, Loader=None):
         # Разобранное отдаём копией: вызвавший вправе менять своё дерево.
@@ -389,7 +410,7 @@ def build(map_path, judge, now: datetime, store=None, memory=None) -> dict:
         paper_versions.use_store(shared, reread)
         answers = git_store.AnswerStore(store, run)
         try:
-            with run_caches(judge, answers, run):
+            with run_caches(judge, answers, run, memory.silent if memory is not None else None):
                 yield answers
         finally:
             paper_versions.use_store(None)
@@ -441,11 +462,12 @@ def build_uncached(map_path, judge, now: datetime, shared=None, memory=None, inp
     def snapshot(card: dict) -> dict:
         if memory is None:
             return snapshot_of(card, judge, map_path.parent, log_dir, called)
+        silent = len(memory.silent)
         mark = inputs.fingerprint(card)
         known = memory.get(mark)
         if known is None:
             known = snapshot_of(card, judge, map_path.parent, log_dir, called)
-            memory.put(mark, card, known)
+            memory.put(mark if len(memory.silent) == silent else None, card, known)
         return known
 
     board["задачи"] = [snapshot(card) for card in cards]
@@ -466,20 +488,24 @@ def write_atomic(target: Path, board: dict) -> None:
         raise
 
 
-def inputs_fingerprint(repo: Path) -> str:
-    """Отпечаток всего, из чего собирается снимок.
+def outside_inputs(log: Path) -> list:
+    """Входы суда вне репозиториев, которые судятся временем правки и размером."""
+    return [log / "skills.jsonl", log / "artifact-seals.jsonl", log / "пайплайн-обходы.jsonl",
+            *(log / name for name in board_memory.APPROVAL_JOURNALS),
+            Path(os.environ.get("HARNESS_DOSKA") or log / "доска.json"),
+            log / "inbox", log / "inbox" / "обработано",
+            Path(config.путь_harness_conf()), BOARD_DATA]
 
-    Закоммиченное — HEAD (код, карта, бумаги) и ветки (бумагу безопасности печатают
-    в ветке помощника), незакоммиченное — статус дерева и размер со временем каждого
-    грязного файла, вне дерева — журналы и доска состояния, которые читают гейт и
-    доска. Что отпечаток не видит, застынет не дольше суток: их кончает полная сборка.
-    """
+
+def repo_state(repo: Path) -> tuple:
+    """(ответы git о состоянии репозитория, его незакоммиченные файлы)."""
     def git(*args: str) -> bytes:
         try:
-            return subprocess.run(["git", "-C", str(repo), *args],
-                                  capture_output=True, timeout=20).stdout
+            done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=20)
         except (OSError, subprocess.TimeoutExpired):
-            return b""
+            done = None
+        # Не ответил — состояние неизвестно: два молчания подряд не «входы те же».
+        return os.urandom(16).hex().encode() if done is None or done.returncode < 0 else done.stdout
 
     status = git("status", "--porcelain", "-z", "--untracked-files=all")
     dirty, tokens = [], iter(status.split(b"\0"))
@@ -488,14 +514,26 @@ def inputs_fingerprint(repo: Path) -> str:
             dirty.append(repo / os.fsdecode(token[3:]))
             if token[:1] in (b"R", b"C"):
                 next(tokens, None)   # у переименования следом идёт прежнее имя
-    log = Path(config.log_dir())
-    outside = [log / "skills.jsonl", log / "artifact-seals.jsonl", log / "спеки-владельцу.jsonl", log / "пайплайн-обходы.jsonl",
-               Path(os.environ.get("HARNESS_DOSKA") or log / "доска.json"),
-               log / "inbox", log / "inbox" / "обработано",
-               Path(config.путь_harness_conf()), BOARD_DATA]
-    digest = hashlib.sha256(git("rev-parse", "HEAD") + status
-                            + git("for-each-ref", "--format=%(objectname)"))
-    for path in dirty + outside:
+    return git("rev-parse", "HEAD") + status + git("for-each-ref", "--format=%(objectname)"), dirty
+
+
+def inputs_fingerprint(repo: Path) -> str:
+    """Отпечаток всего, из чего собирается снимок.
+
+    Закоммиченное — HEAD (код, карта, бумаги) и ветки (бумагу безопасности печатают
+    в ветке помощника), незакоммиченное — статус дерева и размер со временем каждого
+    грязного файла; то же у репозитория продукта, где лежат бумаги его карточек. Вне
+    дерева — журналы (`outside_inputs`), конфиги и двери (`board_memory.common_inputs`).
+    Что отпечаток не видит, застынет не дольше суток: их кончает полная сборка.
+    """
+    product = (config.конфиг(config.путь_harness_conf()).get("PRODUCT_REPO") or "").strip()
+    digest = hashlib.sha256(board_memory.common_inputs(config_files()).encode())
+    dirty = []
+    for root in dict.fromkeys([Path(repo), *([Path(product)] if product else [])]):
+        state, changed = repo_state(root)
+        digest.update(state)
+        dirty += changed
+    for path in dirty + outside_inputs(Path(config.log_dir())):
         try:
             info = path.stat()
             digest.update(f"{path}\t{info.st_mtime_ns}\t{info.st_size}\n".encode())
@@ -540,7 +578,11 @@ def config_files() -> list:
 
 def report_divergence(memory) -> None:
     """Полная сборка разошлась с памятью: доска уже новая, а событие говорит, что отпечаток
-    карточки не видит какого-то входа судей."""
+    карточки не видит какого-то входа судей. Сверять было не с чем — так и сказать."""
+    if memory.full:
+        compared = memory.compared()
+        print(f"доска: сверено с памятью карточек {compared} из {len(memory.judged)}" if compared else
+              "доска: сверка с памятью не состоялась — прошлых ответов тех же судей нет")
     wrong = memory.diverged()
     if wrong:
         events.emit("scripts/build-board.py", "board.diverged", "error", journal="build-board",
@@ -579,7 +621,8 @@ def main() -> int:
     write_atomic(target, board)
     if not board.get("беда"):
         memory.save()
-    stamp.write_text(fingerprint, encoding="utf-8")
+    # Карточка с молчащим чтением судится заново на следующем шаге, хотя входы те же.
+    stamp.write_text(fingerprint if memory.sure() else "", encoding="utf-8")
     (marks / "build-board").touch()
     print(f"доска: задач {len(board.get('задачи') or [])}, судили {len(memory.judged)}"
           f"{' (полная)' if memory.full else ''}, снято {now:%H:%M}"

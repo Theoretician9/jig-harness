@@ -540,6 +540,7 @@ done
 проверка "слово у двери удаления" python3 scripts/test_protected_delete_word.py
 проверка "дверь удаления каталога" python3 scripts/test_dir_delete_door.py
 проверка "дверь удаления списка" python3 scripts/test_delete_list_door.py
+проверка "сторож: переписанное после «Да»" python3 scripts/test_guard_delete_content.py
 проверка "живая проверка" python3 scripts/build-live-check-list.py --проверить
 проверка "живая проверка в pre-commit" bash scripts/test_precommit_live_check.sh
 # Список файлов сверке подаётся ЯВНО. БОЛЬНОЙ СЛУЧАЙ 12.08.2026: без него
@@ -590,6 +591,7 @@ done
 # Группа docker равна root: пока вызовы переводят на одну дорогу, новых прямых быть не должно.
 проверка "дорога к docker" python3 scripts/check-docker-calls.py
 проверка "дорога к docker: проба" python3 scripts/test_docker_calls.py
+проверка "дверь ssh"      python3 scripts/test_ssh_door.py
 # Часть без source — функции, которых у демона нет: обход упал бы на первом вызове.
 проверка "части демонов"   python3 scripts/test_demon_parts.py
 # Середина пайплайна: спека и её ревью у крупной задачи (первый пункт владельца

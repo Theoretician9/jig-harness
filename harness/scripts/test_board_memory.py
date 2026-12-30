@@ -12,12 +12,13 @@
 Последняя строка: «ДОСКА: путей N, неудач M»; код 0 — все пути зелёные.
 """
 import contextlib
+import functools
 import io
 import json
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -154,7 +155,133 @@ check(memory.diverged() == ["t.backlog"] and "board.diverged" in event and "t.ba
       "расхождение названо событием и строкой журнала", f"расхождение: {memory.diverged()}, событие {event[:200]!r}")
 _, rejudged, _ = remembered_build(TOMORROW)
 check(rejudged == [], "после полной память верна", f"после полной судили {rejudged}")
+
+# Код судей меняют чаще раза в сутки. Память другого кода сверять не с чем: сборка обязана сказать
+# это и не сдвинуть срок сверки, иначе забытый вход не поймает никто.
+recoded = json.loads(REMEMBERED.read_text(encoding="utf-8"))
+recoded["code"][next(iter(recoded["code"]))] = "прежний код"
+REMEMBERED.write_text(json.dumps(recoded, ensure_ascii=False), encoding="utf-8")
+BEFORE_DUE = TOMORROW + board_memory.FULL_EVERY - timedelta(hours=1)
+_, rejudged, memory = remembered_build(BEFORE_DUE)
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    getattr(board_module, "report_divergence")(memory)
+check(len(rejudged) == len(everyone) and "не состоялась" in said.getvalue(),
+      "код судей сменился: судятся все, сборка говорит, что сверка не состоялась",
+      f"код судей сменился: судили {len(rejudged)}, сказано {said.getvalue()!r}")
+_, rejudged, _ = remembered_build(BEFORE_DUE)
+check(rejudged == [], "до срока сверки память нового кода служит", f"до срока сверки судили {rejudged}")
+poisoned = json.loads(REMEMBERED.read_text(encoding="utf-8"))
+poisoned["cards"][next(mark for mark, snap in poisoned["cards"].items() if snap["id"] == "t.backlog")]["колонка"] = "не та"
+REMEMBERED.write_text(json.dumps(poisoned, ensure_ascii=False), encoding="utf-8")
+CHECKED = BEFORE_DUE + timedelta(hours=1)
+_, rejudged, memory = remembered_build(CHECKED)
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    getattr(board_module, "report_divergence")(memory)
+check(memory.diverged() == ["t.backlog"] and f"сверено с памятью карточек {len(everyone)}" in said.getvalue(),
+      "смена кода срок сверки не сдвинула: в срок сверено с настоящей памятью",
+      f"после смены кода в срок судили {len(rejudged)}, расхождение {memory.diverged()}, сказано {said.getvalue()!r}")
+
+# Индекс общий: чужой незакоммиченный файл карточке не принадлежит, а память хранила бы ответ о нём сутки.
+LATE = {"started": "2026-11-10"}     # шаг «безопасность» включён позже дат стенда
+rewrite_map("t.test1", when=LATE)
+remembered_build(CHECKED)
+put("Dockerfile", "FROM base:latest\n")
+git_root("add", "-f", "Dockerfile")
+put(".tasks/t.test1/план.md", "план при чужом индексе\n")
+crowded, rejudged, _ = remembered_build(CHECKED)
+security = next((s for t in crowded["задачи"] if t["id"] == "t.test1" for s in t["шаги"] if s["шаг"] == "безопасность"), None)
+check("t.test1" in rejudged and security is not None and security["есть"] is True,
+      "чужой файл в индексе шага «безопасность» не красит", f"чужой файл в индексе: судили {rejudged}, шаг {security}")
+git_root("rm", "-q", "--cached", "Dockerfile")
+(ROOT / "Dockerfile").unlink()
+built, _, _ = remembered_build(CHECKED)
+check(same_as_plain(built, CHECKED), "индекс опустел — доска с памятью = доске без неё",
+      "ответ о чужом индексе остался в памяти карточки")
 os.environ["AUTOMATION_LEVEL"] = "partial"
+
+# Задачу в работе ждёт закрывающий коммит: мерка истории обещала бы «закрыть в test» над устаревшей бумагой.
+real_debts, asked = getattr(judge, "беды_в_двух_корнях"), {}
+setattr(judge, "беды_в_двух_корнях", lambda card_data, *args, **kwargs: (
+    asked.setdefault(card_data["id"], set()).add((kwargs.get("staged"), kwargs.get("closing", False)))
+    or real_debts(card_data, *args, **kwargs)))
+getattr(board_module, "build")(MAP_PATH, judge, NOW)
+setattr(judge, "беды_в_двух_корнях", real_debts)
+check((False, True) in asked["t.debt2"] and asked["t.test1"] == {(False, False)},
+      "задача в работе судится меркой закрытия, закрытая — своей историей", f"мерки: {asked['t.debt2']}, {asked['t.test1']}")
+
+# «Входы без изменений» решает inputs_fingerprint: вход, которого он не видит, держит доску сутки.
+print("── входы суда и отпечаток доски ──")
+PRODUCT = TMP / "product"
+PRODUCT.mkdir()
+git_product = functools.partial(stand_git, PRODUCT)
+git_product("init", "-q")
+git_product("commit", "-q", "--allow-empty", "-m", "база")
+plain_conf = HARNESS_CONF.read_text(encoding="utf-8")
+HARNESS_CONF.write_text(plain_conf.replace('PRODUCT_REPO=""', f'PRODUCT_REPO="{PRODUCT}"'), encoding="utf-8")
+product_spec = PRODUCT / "docs" / "specs" / "t-product.md"
+
+
+def product_commit() -> None:
+    git_product("add", "-A")
+    git_product("commit", "-qm", "спека\n\nDev-Map: t.product")
+
+
+def append(path: Path) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+
+
+inputs_mark = getattr(board_module, "inputs_fingerprint")
+mark = inputs_mark(ROOT)
+check(mark == inputs_mark(ROOT), "входы те же — отпечаток доски тот же", "отпечаток доски плавает без смены входов")
+for what, act in (
+        ("бумага продукта написана", lambda: (product_spec.parent.mkdir(parents=True), product_spec.write_text("а", encoding="utf-8"))),
+        ("бумага продукта закоммичена", product_commit),
+        ("паспорт установки", lambda: INSTALL_CONF.write_text(
+            INSTALL_CONF.read_text(encoding="utf-8") + "# правка\n", encoding="utf-8")),
+        ("ключ в каталоге секретов", lambda: (SECRETS / "second_key").write_text("не-секрет-образец-второй", encoding="utf-8")),
+        *((f"журнал {name}", functools.partial(append, LOGS / name)) for name in board_memory.APPROVAL_JOURNALS)):
+    act()
+    before, mark = mark, inputs_mark(ROOT)
+    check(mark != before, f"{what} — отпечаток доски другой", f"{what}, а отпечаток доски прежний — доска застынет")
+
+# Перечень входов берётся не по памяти: сборка записывает, какие файлы вне репозиториев судьи открыли
+# на самом деле. Новый источник у судьи краснит пробу, пока его не внесут в отпечаток.
+put("Dockerfile", "FROM base:latest\n")
+commit_all("образ\n\nDev-Map: t.debt2", "Dockerfile")
+rewrite_map("t.debt2", when=LATE)
+put(".tasks/t.debt2/безопасность.yaml", "code_fingerprint: aaa\n")
+DERIVED = (LOGS / "cache", LOGS / "security-fingerprints.json", LOGS / "pipeline-numstat.json")  # считаются из истории git
+opened = set()
+tracing = [True]
+
+
+def trace(event: str, args: tuple) -> None:
+    reads = event in ("os.listdir", "os.scandir") or event == "open" and "r" in (args[1] or "")
+    if tracing and reads and isinstance(args[0], (str, Path)):
+        opened.add(Path(args[0]))
+
+
+# Право судят по паспорту машины, мимо окружения: в стенде машина — он сам.
+board_config = sys.modules["config"]
+real_machine = getattr(board_config, "корень_машины")
+setattr(board_config, "корень_машины", lambda: str(TMP))
+sys.addaudithook(trace)
+try:
+    getattr(board_module, "build")(MAP_PATH, judge, NOW)
+    getattr(judge, "_ЦЕНА").признаки_задачи("t.debt2", ROOT)
+finally:
+    tracing.clear()
+    setattr(board_config, "корень_машины", real_machine)
+known = {*getattr(board_module, "outside_inputs")(LOGS), *map(Path, getattr(board_module, "config_files")()), SECRETS}
+outside = {path for path in opened if path.is_relative_to(TMP) or str(path).startswith(("/var/", "/etc/harness"))}
+outside = {path for path in outside if not any(path.is_relative_to(place) for place in (ROOT, PRODUCT, HERE.parent, *DERIVED))}
+unseen = sorted(str(path) for path in outside if path not in known and path.parent not in known)
+reached = {path.name for path in outside}
+check({"consent-buttons.jsonl", "consent-requests.jsonl", "согласие.json", "artifact-seals.jsonl", "inbox"} <= reached,
+      f"посылка: суд открыл {len(outside)} путей вне репозиториев", f"посылка: до журналов суд не дошёл, открыл {sorted(reached)}")
+check(not unseen, "каждый открытый судом файл вне репозиториев есть в отпечатке", f"входы суда мимо отпечатка: {unseen}")
+HARNESS_CONF.write_text(plain_conf, encoding="utf-8")
 
 # Сбой посреди сборки: доска и память остаются прежними целиком.
 print("── сбой посреди сборки ──")
@@ -188,6 +315,85 @@ with contextlib.redirect_stdout(io.StringIO()):
     getattr(board_module, "main")()
 titles = {t["id"]: t["название"] for t in json.loads(crash_target.read_text(encoding="utf-8"))["задачи"]}
 check(titles["t.plan"] == titles["t.done"] == "после сбоя", "следующая сборка довела обе карточки", f"{titles}")
+
+# Молчание git под нагрузкой — не ответ: ни память карточки, ни «входы без изменений» хранить его не вправе.
+print("── чтение не ответило ──")
+import task_history  # noqa: E402
+
+# Оба вопроса задаёт только проба: сбой достаётся одной карточке.
+GIT_QUESTION, NET_QUESTION = "HEAD~0", "аудит-пробы"
+
+
+def reading_snapshot(card_data, *args):
+    known = real_snapshot_of(card_data, *args)
+    if card_data["id"] == "t.plan":
+        git_said = task_history.read_git(ROOT, "rev-parse", GIT_QUESTION)
+        net_said = subprocess.run(["true", NET_QUESTION], capture_output=True).returncode == 0
+        known["колонка"] = "ответ есть" if git_said and net_said else "не прочитано"
+    return known
+
+
+def timed_out(args):
+    raise subprocess.TimeoutExpired(args, 1)
+
+
+def ended(code: int):
+    return lambda args: subprocess.CompletedProcess(args, code, "", "")
+
+
+@contextlib.contextmanager
+def failing_run(asked, fail):
+    """Запуск, в чьих доводах есть `asked`, кончается сбоем `fail`; прочие живые."""
+    setattr(subprocess, "run", lambda args, *rest, **kwargs:
+            fail(args) if asked in args else real_subprocess_run(args, *rest, **kwargs))
+    try:
+        yield
+    finally:
+        setattr(subprocess, "run", real_subprocess_run)
+
+
+def main_column() -> str:
+    """Колонка t.plan на доске после очередной сборки."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        getattr(board_module, "main")()
+    return next(t["колонка"] for t in json.loads(crash_target.read_text(encoding="utf-8"))["задачи"] if t["id"] == "t.plan")
+
+
+setattr(board_module, "snapshot_of", reading_snapshot)
+for what, question, fail in (("вышло время git", GIT_QUESTION, timed_out), ("git убит сигналом", GIT_QUESTION, ended(-9)),
+                             ("сеть отказала", NET_QUESTION, ended(1))):
+    rewrite_map("t.plan", title=what)
+    with failing_run(question, fail):
+        muted = main_column()
+    answered = main_column()
+    check((muted, answered) == ("не прочитано", "ответ есть"), f"{what}: следующая сборка судит карточку заново",
+          f"{what}: на доске было «{muted}», следующая сборка показала «{answered}»")
+setattr(board_module, "snapshot_of", real_snapshot_of)
+with failing_run("status", timed_out):
+    silent_marks = [inputs_mark(ROOT), inputs_mark(ROOT)]
+check(silent_marks[0] != silent_marks[1], "git дважды промолчал о дереве — это не «входы без изменений»",
+      "git дважды промолчал о дереве, а отпечаток доски один — правок дерева доска не увидит")
+
+# Полная сборка идёт минуты, и слияние посреди неё меняет код судей: ответы дал прежний.
+print("── код судей сменился посреди сборки ──")
+real_code_root = getattr(board_memory, "ROOT")
+judge_part = TMP / "code" / "judge_part.py"
+judge_part.parent.mkdir()
+setattr(board_memory, "ROOT", judge_part.parent)
+try:
+    for what, after, trusted in (("код тот же", "ANSWER = 1\n", True), ("код сменился", "ANSWER = 2\n", False)):
+        judge_part.write_text("ANSWER = 1\n", encoding="utf-8")
+        memory = board_memory.Memory(TMP / f"swapped-{trusted}.json", [], NOW)
+        load("judge_part", judge_part)
+        memory.put("отпечаток", {}, {"id": "t.plan"})
+        judge_part.write_text(after, encoding="utf-8")
+        memory.settle(None)
+        memory.save()
+        served = board_memory.Memory(memory.place, [], NOW).get("отпечаток") is not None
+        check(served == trusted, f"{what}: память {'служит' if served else 'не служит'}",
+              f"{what}: память {'выдала ответ прежнего кода за ответ нового' if served else 'негодна'}")
+finally:
+    setattr(board_memory, "ROOT", real_code_root)
 
 # ── общие проходы с памятью = живые ──────────────────────────────────────
 print("── общие проходы ──")

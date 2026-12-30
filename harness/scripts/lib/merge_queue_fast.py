@@ -118,6 +118,7 @@ def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> 
             if checkout.returncode:
                 fields.update(причина="не развёрнута", ступень="выбор")
                 raise Stop(3, f"ворота не запущены: ветка не развёрнута: {checkout.stderr.strip()}")
+            start_cut_window(ctx)
             with contextlib.nullcontext() if gated else judged_by_master(
                     ctx, where, env, base, tip, entry.report, lambda: must_yield(ctx)):
                 if gated or checked_tree(ctx, tip):

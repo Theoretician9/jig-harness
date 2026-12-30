@@ -63,7 +63,8 @@ def mark_pack(ctx: Context, pack: list | None) -> None:
         return
     # Прерванную однажды второй раз не прерываем: срочные подряд гоняли бы её по кругу.
     cut_before = any(entry.request.get(RETURN_COUNTERS["срочная"]) for entry in pack)
-    ctx.cut_until, ctx.cut_for = 0.0 if cut_before else time.monotonic() + ctx.urgent_cut_seconds, ""
+    # Подготовку прерывают в любом возрасте: ворот ещё не было, терять нечего; срок ставит start_cut_window.
+    ctx.cut_until, ctx.cut_for = 0.0 if cut_before or not ctx.urgent_cut_seconds else float("inf"), ""
     # Уступившая поезду второй раз не уступает: иначе долгая пачка ждала бы каждый ход подряд.
     ctx.turn_urgent = any(entry.request.get("первой") for entry in pack)
     ctx.turn_yields = not ctx.turn_urgent and not any(entry.request.get(RETURN_COUNTERS["поезд"]) for entry in pack)

@@ -806,7 +806,7 @@ def probe_rm_second(yard: Yard) -> None:
     print("— 9) rm-сторож: одно «Да» — одна попытка (m5)")
     door = RmGuardDoor()
     st = yard.stand()
-    st.yes("удаление", door.subject(st))
+    st.button(YES, "удаление", door.subject(st), 0, asked_ago=0)      # файл стенда создан только что: просьба — после него
     first, out1 = door.call(st)
     second, out2 = door.call(st)
     verdict("9) первое rm цели по «Да» пропущено, второе rm той же цели → закрыто", first and not second,

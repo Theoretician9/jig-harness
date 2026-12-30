@@ -944,27 +944,27 @@ def _judge_cases(cases: list, env: dict, prefix: str, стенд: bool = False) 
 ПАСПОРТ_ВЛАДЕЛЬЦА = f'TG_CHAT_ID="{ВЛАДЕЛЕЦ_СТЕНДА}"\n'
 
 
-def _просьба_к(строка_нажатия: str) -> str:
+def _просьба_к(строка_нажатия: str, раньше_с: float = 30) -> str:
     """Просьба ask-consent к нажатию: тот же вид, цель и nonce, на полминуты раньше — живой порядок."""
     нажатие = json.loads(строка_нажатия)
-    когда = datetime.datetime.fromisoformat(нажатие["ts"]) - datetime.timedelta(seconds=30)
+    когда = datetime.datetime.fromisoformat(нажатие["ts"]) - datetime.timedelta(seconds=раньше_с)
     данные = {к: нажатие["data"][к] for к in ("nonce", "вид", "цель")}
     return json.dumps({"v": 1, "ts": когда.isoformat(timespec="seconds"), "src": "scripts/ask-consent.py",
                        "event": "consent.request", "outcome": "ok", "data": {**данные, "почему": "проба"}},
                       ensure_ascii=False) + "\n"
 
 
-def _button(logs: pathlib.Path, target, event: str = "consent.yes", minutes_ago: float = 1) -> None:
+def _button(logs: pathlib.Path, target, event: str = "consent.yes") -> None:
     """Нажатие кнопки вида «удаление» на realpath цели — конверт, как его пишет диспетчер канала,
-    с парной просьбой в журнале запросов."""
-    when = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=minutes_ago)
+    и парная просьба. Обе — сейчас: цель стенда создана только что, а изменённое после просьбы не стирается."""
+    when = datetime.datetime.now().astimezone()
     real = os.path.realpath(str(target))
     data = {"nonce": f"n-{event}-{abs(hash(real)) % 10**8}", "вид": "удаление", "цель": real,
             "message_id": 4000, "from_id": ВЛАДЕЛЕЦ_СТЕНДА}
     строка = json.dumps({"v": 1, "ts": when.isoformat(timespec="seconds"), "src": "проба",
                          "event": event, "outcome": "ok", "data": data}, ensure_ascii=False) + "\n"
     with open(logs / "consent-requests.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(_просьба_к(строка))
+        fh.write(_просьба_к(строка, раньше_с=0))
     with open(logs / "consent-buttons.jsonl", "a", encoding="utf-8") as fh:
         fh.write(строка)
 
@@ -5550,7 +5550,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     # Группа случаев отдельно: весь прогон сторожа долог для приёмки одной задачи.
     groups = {
-        "дорога": (lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил),),
+        "дорога": (lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил),), "цели": (check_delete_door_targets,),
         "коммит": (проверить_коммит_мимо_обёртки,), "дерево": (проверить_дерево_c11,),
         "удаление": (проверить_удаление_помощника,), "сброс": (проверить_сброс_дерева,),
         "место": (проверить_пробу_мимо_места,), "поезд": (check_train_doors_wrapped,),

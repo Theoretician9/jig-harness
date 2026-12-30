@@ -193,6 +193,7 @@
   - "pipeline-parity-probe-"          # scripts/test_pipeline_queue_parity.py:51
   - "quarantine-renewal-probe-"       # scripts/test_quarantine_renewal.py:245
   - "server-turn-"                    # scripts/test_server_turn.py
+  - "ssh-door-"                       # scripts/test_ssh_door.py, scripts/lib/ssh_door_setup.py
   - "queue-lock-probe-"               # scripts/test_queue_lock_single.py:326
   - "queue-traces-probe-"             # scripts/test_queue_install_traces.py:116
   - "rerun-red-"                      # scripts/test_rerun_red_test_files.py:55

@@ -137,9 +137,7 @@
     - 's@^    while цель_копии.exists():.*$@    while False:@'
     - 's@^    trouble = changed(path)$@    trouble = ""@'
     - 's@^        roots = корни_установки(слово_вл.конфиг_права("install.conf"), knobs)$@        roots = корни_установки()@'
-    - 's@ asked_at(folder, goal, pressed.get("nonce"))$@ pressed["когда"] + 86400@'
-    - 's@^                and nonce and row.get("nonce") == nonce and row.get("цель") == goal), default=0.0)$@                and row.get("цель") == goal), default=0.0) and max(слово_вл._времена_просьб(folder, "удаление", goal))@'
-    - 's@^    if not shown:$@    if False:@'
+    - 's@ delete_consent.asked_at(folder, goal, pressed.get("nonce"))$@ pressed["когда"] + 86400@'
     - 's@^    if not knobs:$@    if False:@'
     - 's@цель(order.names\[path\], order.roots@цель(path, order.roots@'
     мутация_случай:
@@ -149,10 +147,49 @@
     - 'каталог слепков в одном списке с секретом: содержимое секрета сохранено'
     - 'чужой паспорт в окружении: слепки сняты, след на машине (путей 1)'
     - 'секрет переписан, дата возвращена после «Да»: код 2'
-    - '«Да» на старом вопросе, файл изменён между просьбами: код 2, целы все (путей 1)'
-    - '«Да» под просьбой, которой нет в журнале: код 2, цел, назван выход'
     - 'harness.conf машины не прочитан: код 1, цел, файл назван'
     - 'секрет через ссылку: без слепка не удалён'
+  # Сторож команд: «Да» относится к содержимому, о котором спросили.
+  scripts/test_guard_delete_content.py:
+    механизм: scripts/lib/guard_data.py
+    доказательство: python3 scripts/test_guard_delete_content.py --случай файл --случай две-просьбы --случай чужое --случай ошибка --случай срок
+    подмена: из-копии
+    мутация:
+    - 's@^    беда = "" if названный else _changed_after_question(предмет)$@    беда = ""@'
+    - 's@^    except (FileNotFoundError, NotADirectoryError):$@    except OSError:@'
+    - 's@^    except СрокВышел:$@    except ZeroDivisionError:@'
+    - 's@^        shown = delete_consent.asked_at(слово_вл.носитель().папка, goal, pressed.get("nonce"))$@        shown = pressed["когда"]@'
+    - 's@^            if not (os.path.isabs(цель) and any(цель in простое\["argv"\] for простое in _звенья(cmd))):$@            if False:@'
+    - 's@ if {"-L", "-follow"} & set(argv) else \[\]$@ if False else []@'
+    мутация_случай:
+    - 'файл переписан, дата возвращена: отказ с причиной и дорогой'
+    - 'цель за закрытым каталогом: не «её нет», а отказ'
+    - 'сверка не уложилась в срок: отказ с дорогой'
+    - 'переписан между вопросом и нажатием: отказ'
+    - 'cd и относительный путь: отказ'
+    - 'find -L уходит по ссылкам в соседний каталог: отказ'
+  scripts/test_guard_delete_content.py#sight:
+    механизм: scripts/lib/guard_sight.py
+    доказательство: python3 scripts/test_guard_delete_content.py --случай срок
+    подмена: из-копии
+    мутация:
+    - 's@^                or _СЛОВО_ДВЕРИ_ДАННЫХ in cmd .*$@@'
+    мутация_случай:
+    - 'срок вышел на суде кнопки, цель названа через ссылку: отказ'
+  scripts/test_guard_delete_content.py#consent:
+    механизм: scripts/lib/delete_consent.py
+    доказательство: python3 scripts/test_guard_delete_content.py --случай ошибка --случай две-просьбы
+    подмена: из-копии
+    мутация:
+    - 's@цель не прочитана: {err.strerror}@цель не прочитана: {err}@'
+    - 's@isinstance(err, PermissionError)@False@'
+    - 's@^                and nonce and row.get("nonce") == nonce and row.get("цель") == goal), default=0.0)$@                and row.get("цель") == goal), default=0.0) and max(owner_word._времена_просьб(folder, "удаление", goal))@'
+    - 's@^    if not shown:$@    if False:@'
+    мутация_случай:
+    - 'в отказе нет имени файла (И-3)'
+    - 'каталог в глубине не читается: отказ с причиной и дорогой'
+    - '«Да» на старом из двух вопросов, перемена между ними: отказ'
+    - 'просьбы под этим «Да» в журнале нет: отказ'
   scripts/test_dir_delete_door.py#guard:
     механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_data.py]
     доказательство: python3 scripts/test_dir_delete_door.py
@@ -730,6 +767,10 @@
     - 's@pending.append((dash, slash or quote, mark))@pass@'
     - 's@ if arm_ahead else code$@ if False else code@'
     - 's@ if arm_ahead else code$@@'
+    - 's@^                bodies.append(\[начало.group(1), \(.*\)\])$@                bodies[:] = [[начало.group(1), \1]]@'
+    - 's@if closing and len(closing.group(1)) <= bodies.*:$@if closing:@'
+    - 's@^            if bodies\[-1\]\[2\] < 0:$@            if False:@'
+    - 's@return len(GROUP_OPENS.findall(code)) - @return -@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя в хвостовом комментарии — не вызов'
     - '$# — не комментарий'
@@ -743,6 +784,10 @@
     - 'БОЛЬНОЙ СЛУЧАЙ: имя в теле heredoc — текст чужого файла, а не вызов'
     - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя ветки case — не вызов'
     - 'вызов перед закрывающей скобкой многострочной подстановки — настоящий'
+    - 'вызов в теле ниже вложенного помощника — всё ещё тело, а не верхний уровень'
+    - 'скобка группы на своей строке тело функции не закрывает'
+    - 'тело закрыто в конце строки последней команды — файл ниже судится'
+    - 'группа, закрытая в конце строки, тело функции не закрывает'
   # Имя копии — обычное слово: строки опубликованного пакета не след, пакет хозяина судится весь.
   scripts/check-self-layer-neutral.py:
     механизм: scripts/check-self-layer-neutral.py
@@ -1837,8 +1882,14 @@
     механизм: scripts/check-external-callers.py
     доказательство: python3 scripts/check-external-callers.py --selftest
     подмена: из-копии
-    мутация: 's@^    код = \[файл, \*demon_parts.*$@    код = [файл]@'
-    мутация_случай: 'новее процесса только часть — служба на старом коде'
+    мутация:
+    - 's@^    код = \[файл, \*demon_parts.*$@    код = [файл]@'
+    - 's@поля\.get("SubState") != "exited"$@True@'
+    - 's@поля\.get("SubState") != "exited"$@False@'
+    мутация_случай:
+    - 'новее процесса только часть — служба на старом коде'
+    - 'oneshot отработал до правки файла — долг, не красное'
+    - 'живой процесс на старом коде — красное'
   scripts/test_signals.py:
     механизм: scripts/check-signals.py
     доказательство: python3 scripts/test_signals.py
@@ -2446,7 +2497,7 @@
     - s/return key_filter()(text)\[:TEXT_LIMIT\]/return text[:TEXT_LIMIT]/
     - 's/board\["беда"\] = f"карта не прочитана: {trouble}"/board["беда"] = None/'
     - 's@if board_memory.full_due(remembered, now) else@if False else@'
-    - 's/    for path in dirty + outside:/    for path in outside:/'
+    - 's/    for path in dirty + outside_inputs(/    for path in outside_inputs(/'
     - 's/write_atomic(target, dict(previous, снято=now.isoformat(timespec="seconds")))/write_atomic(target, previous)/'
     - 's@if judge is not None else contextlib.nullcontext()$@if False else contextlib.nullcontext()@'
     - 's@if _MUTATION_TABLES is not None and ключ in _MUTATION_TABLES:@if False:@'
@@ -2498,6 +2549,9 @@
     - 's@ and (fingerprint_again is None or fingerprint_again(card) == mark):@:@'
     - 's@^        found = None if self.full or mark is None else @        found = @'
     - 's@^        if not self.full:$@        if True:@'
+    - 's@^        self.full_at = now.isoformat() if usable and self.full else @        self.full_at = now.isoformat() if self.full else @'
+    - 's@^        _remember_code(getattr(args\[0\], "co_filename", ""))$@        pass@'
+    - 's@^        return all(mark is not None for mark, _, _ in self.judged)$@        return True@'
     мутация_случай:
     - 'коммит задачи не вход её карточки — доска не показывает его'
     - 'переписанная бумага карточку не меняет — доска держит прежнюю колонку'
@@ -2505,6 +2559,35 @@
     - 'карточка, судимая по смеси старых и новых бумаг, запомнена'
     - 'суточная полная сборка берёт карточки из памяти — сверять нечего'
     - 'расхождение памяти с полной сборкой не названо'
+    - 'смена кода судей сдвигает срок сверки — память не сверяется ни разу'
+    - 'слияние посреди сборки — ответы прежнего кода служат как ответы нового'
+    - 'чтение не ответило — доска сутки пишет «входы без изменений» над ложной бедой'
+  scripts/test_board_memory.py#build_board:
+    механизм: scripts/build-board.py
+    доказательство: python3 scripts/test_board_memory.py
+    подмена: из-копии
+    мутация:
+    - 's@\[step\], root, staged=False, closing=@[step], root, closing=@'
+    - 's@, closing=card.get("status") == "wip")$@)@'
+    - 's@\[Path(repo), \*(\[Path(product)\] if product else \[\])\]@[Path(repo)]@'
+    - 's@^            \*(log / name for name in board_memory.APPROVAL_JOURNALS),$@@'
+    - 's@hashlib.sha256(board_memory.common_inputs(config_files()).encode())$@hashlib.sha256()@'
+    - 's@ if compared else$@ if True else@'
+    - 's@memory.put(mark if len(memory.silent) == silent else None, card, known)@memory.put(mark, card, known)@'
+    - 's@ args, lambda code: code < 0)$@ args, lambda code: False)@'
+    - 's@\*\*kwargs), args, bool)$@**kwargs), args, lambda code: False)@'
+    - 's@return os.urandom(16).hex().encode() if done is None or done.returncode < 0 else done.stdout@return b"" if done is None else done.stdout@'
+    мутация_случай:
+    - 'чужой файл в индексе красит шаг «безопасность», и память хранит это сутки'
+    - 'задача в работе судится не меркой закрытия — доска пишет «закрыть в test» над устаревшей бумагой'
+    - 'бумага в репозитории продукта сменилась — доска пишет «входы без изменений»'
+    - 'слово владельца в журналах согласия отпечатка доски не меняет'
+    - 'паспорт установки и ключи сменились — доска пишет «входы без изменений»'
+    - 'сверять было не с чем, а сборка об этом молчит'
+    - 'карточка, судимая при молчащем git, запомнена'
+    - 'git убит сигналом — ответ карточки запомнен'
+    - 'сеть отказала — ответ карточки запомнен'
+    - 'git дважды промолчал о дереве — доска пишет «входы без изменений»'
   scripts/test_board_memory.py#shared_passes:
     механизм: scripts/lib/shared_passes.py
     доказательство: python3 scripts/test_board_memory.py
@@ -3141,7 +3224,7 @@
     мутация_случай:
     - 'поезд: «Стоп» владельца минуту назад, оповещения нет → закрыто («стоп владельца»)'
     - 'поезд: «Стоп» до прибытия прошлого поезда — новый поезд не отменяет → открыто'
-  # Поезд держит второй сервер до зелёного конца ворот и ждёт идущую пачку не дольше предела.
+  # Поезд держит второй сервер от конца чек-листа до зелёного конца ворот и ждёт идущую пачку не дольше предела.
   scripts/test_server_turn.py#train_ends:
     механизм: scripts/release-train.py
     доказательство: python3 scripts/test_server_turn.py --случай until_gates_end
@@ -3149,11 +3232,15 @@
     мутация:
     - 's@^    if ctx.turns and ctx.turn is None:$@    if False:@'
     - 's@^            on_progress()$@            pass@'
-    - 's@ and row\["data"\].get("код") == 0$@@'
+    - 's@^    if ("ворота", "конец", 0) in stages:$@    if any(stage[:2] == ("ворота", "конец") for stage in stages):@'
+    - 's@^    elif (WAIT_STAGE, "начало", None) in stages:$@    elif stages:@'
+    - 's@(ctx.journal)\[before:\] if row.get("event") == "train.stage"\]$@(ctx.journal) if row.get("event") == "train.stage"]@'
     мутация_случай:
-    - 'ход-сервера: в воротах держит поезд, после зелёных — никто'
-    - 'ход-сервера: в воротах держит поезд, после зелёных — никто'
+    - 'ход-сервера: на чек-листе — никто, в воротах держит поезд, после зелёных — никто'
+    - 'ход-сервера: на чек-листе — никто, в воротах держит поезд, после зелёных — никто'
+    - 'ход-сервера: на чек-листе — никто, в воротах держит поезд, после зелёных — никто'
     - 'ход-сервера-красные: держит до конца захода'
+    - 'ход-сервера: на чек-листе — никто, в воротах держит поезд, после зелёных — никто'
   scripts/test_server_turn.py#train_waits:
     механизм: scripts/lib/server_turn.py
     доказательство: python3 scripts/test_server_turn.py --случай waits_pack
@@ -3161,9 +3248,11 @@
     мутация:
     - 's@^    while holders(log_dir, PACK):$@    while False:@'
     - 's@ - held_seconds(log_dir, TRAIN)$@@'
+    - 's@^    while not holders(log_dir, TRAIN) and .*$@    while False:@'
     мутация_случай:
     - 'ждёт-пачку: ждал, пока пачка жива, убита — пошёл один'
-    - 'ждёт-пачку: предел от среза вышел — едет рядом, код 0'
+    - 'ждёт-пачку: предел от взятия хода вышел — едет рядом, код 0'
+    - 'ждёт-пачку: ход ещё не взят — пачку, вошедшую до взятия, ждёт'
   # Выпуск без новостей владельцу не сообщается, в журнале он есть.
   scripts/test_release_train.py#news_silent:
     механизм: scripts/release-train.py
@@ -5523,6 +5612,73 @@
     мутация_случай:
     - 'дорога: доводы дословно, вход дошёл'
     - 'дорога: прямая — docker занимает её процесс, предел времени снимает его самого'
+  # Дверь ssh: сломанная вход не запирает, предел держит, человек не ждёт.
+  scripts/test_ssh_door.py:
+    механизм: scripts/ssh-door.py
+    доказательство: python3 scripts/test_ssh_door.py --случай сломана
+    подмена: из-копии
+    мутация:
+    - 's@^    except BaseException as trouble:.*$@    except ZeroDivisionError as trouble:@'
+    - 's@^        with deadline(JUDGE_S):$@        with contextlib.nullcontext():@'
+    - 's@^            with deadline(JOURNAL_S):$@            with contextlib.nullcontext():@'
+    мутация_случай:
+    - 'ошибка внутри суда: вход агенту есть'
+    - 'суд завис: вход агенту есть'
+    - 'журнал держит запись: вход с причиной есть'
+  scripts/test_ssh_door.py#reason:
+    механизм: scripts/ssh-door.py
+    доказательство: python3 scripts/test_ssh_door.py --случай причина
+    подмена: из-копии
+    мутация:
+    - 's@free=not agent,@free=False,@'
+    мутация_случай:
+    - 'мест нет: человеку вход'
+  scripts/test_ssh_door.py#limit:
+    механизм: scripts/ssh-door.py
+    доказательство: python3 scripts/test_ssh_door.py --случай предел
+    подмена: из-копии
+    мутация:
+    - 's@if not free and len(slots) >= limit:@if not free and len(slots) > limit:@'
+    - 's@^                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)$@                pass@'
+    - 's@^    return any(happened \& @    return False and any(happened \& @'
+    - 's@ < URGENT_PER_WINDOW)$@ < 99)@'
+    - 's@ < float(at) <= now\]$@ < float(at)]@'
+    мутация_случай:
+    - '10 разом именем и псевдонимом: прошли ровно 3'
+    - 'замок счёта занят: запись в журнале'
+    - 'ssh убит во время ожидания: ни места, ни соединения'
+    - 'авария: пять без ожидания, шестая в общем порядке'
+    - 'отметка из будущего места не держит'
+  scripts/test_ssh_door.py#exec:
+    механизм: scripts/lib/ssh_door_setup.py
+    доказательство: python3 scripts/test_ssh_door.py --случай сломана
+    подмена: из-копии
+    мутация:
+    - 's@exec "timeout 5 {call}@exec "{call}@'
+    - 's@ | grep -qx {ALIVE}"@"@'
+    мутация_случай:
+    - 'дверь зависла до суда: вход агенту есть'
+    - 'файл двери пуст: вход агенту есть'
+  scripts/test_ssh_door.py#mux:
+    механизм: scripts/lib/ssh_door_setup.py
+    доказательство: python3 scripts/test_ssh_door.py --случай причина
+    подмена: из-копии
+    мутация:
+    - 's@ if api else ""))$@ if False else ""))@'
+    мутация_случай:
+    - 'вторая команда без причины: отказ'
+  scripts/test_ssh_door.py#setup:
+    механизм: scripts/lib/ssh_door_setup.py
+    доказательство: python3 scripts/test_ssh_door.py --случай постановка
+    подмена: из-копии
+    мутация:
+    - 's@^        text = with_system(own_text(folder))$@        text = with_system(read_text(folder / "config"))@'
+    - 's@, "canonicalizehostname")$@)@'
+    - 's@path.read_bytes().decode("utf-8", @path.read_text("utf-8", @'
+    мутация_случай:
+    - 'повтор ничего не меняет'
+    - 'имя достраивает CanonicalizeHostname: названо, код не 0, остальные стоят'
+    - 'концы строк CRLF: снятие вернуло файл байт в байт'
   scripts/test_code_debt.py:
     механизм: scripts/check-code-debt.py
     доказательство: python3 scripts/test_code_debt.py
@@ -7555,11 +7711,13 @@
     мутация:
     - 's/^STEPS_NOT_NARROWED = ("безопасность", "мутации")$/STEPS_NOT_NARROWED = ("мутации",)/'
     - 's/^STEPS_JUDGED_AT_ANY_LEVEL = ("безопасность", "мутации")$/STEPS_JUDGED_AT_ANY_LEVEL = ("мутации",)/'
-    - 's/            беды += security_debts(карточка, корень, staged)/            pass/'
+    - 's/            беды += security_debts(карточка, корень, staged, closing)/            pass/'
+    - 's/    верна = (not staged and not closing and /    верна = (not staged and /'
     мутация_случай:
     - 'характер «починка» снимает шаг «безопасность» → C14'
     - 'задача ниже «крупной» шаг «безопасность» на закрытии не проходит → D4'
     - 'проверить() не зовёт security_debts — шаг судится наличием файла или никак → D2, D3b, D4'
+    - 'доска зовёт закрыть задачу, чья бумага устарела, — закрывающий коммит откажет → C3f'
   harness/../scripts/./test_security_gate.py:
     # Гейт шага «безопасность» судит находки check-security.py (C1, M2 ревью r1). Ключ через harness/: проба читает чек-лист.
     механизм: scripts/check-security.py
@@ -8993,7 +9151,7 @@
     - '--применить: в карте пометка у названной'
   scripts/test_mutations_before_accept.py:
     # Мутации — долг до принятия: приёмка не принимает с долгом, ночь закрывает или заводит карточку.
-    механизм: [scripts/lib/acceptance_verdict.py, scripts/lib/acceptance_papers.py, scripts/lib/acceptance_runs.py]
+    механизм: [scripts/lib/acceptance_verdict.py, scripts/lib/acceptance_papers.py, scripts/lib/acceptance_runs.py, scripts/lib/acceptance_cards.py]
     доказательство: python3 scripts/test_mutations_before_accept.py
     подмена: из-копии
     мутация:
@@ -9009,6 +9167,13 @@
     - 's@^        elif (з.get("status") not in разбор_карточки.CLOSED_STATUSES$@        elif False and (True@'
     - 's@ДЫРЫ_БУМАГИ.fullmatch(часть)@False@'
     - 's@^        elif (з.get("status") not in разбор_карточки.CLOSED_STATUSES$@        elif (True@'
+    # Доказанная проверка до закрытия долга не перегоняется, а провал рядом с пометкой — перегоняется.
+    - 's@^    if proven_awaiting_mutations(задача):$@    if False:@'
+    - 's@^    return marks == {ПОМЕТКА_ИСХОДА\["ждёт-мутаций"\]} and@    return bool(marks) and@'
+    - 's@ if в\["исход"\] == "ждёт-мутаций" else имя_поля$@ if False else имя_поля@'
+    - 's@^    current = found\[0\] == proof_stamp(task, day) and @    current = @'
+    - 's@^PROOF_DAYS = 7$@PROOF_DAYS = 7000@'
+    - 's@{в.get("доказано_прогоном", сегодня)}@{сегодня}@'
     мутация_случай:
     - 'БОЛЬНОЙ: открытый долг мутаций не даёт принять'
     - 'свежий журнал «дыр 0» — долга нет'
@@ -9019,6 +9184,12 @@
     - 'БОЛЬНОЙ: хакатон с открытым -prod-debt — проход гонит его мутации'
     - 'БОЛЬНОЙ: дыры в бумаге неизменного кода повторно не гоняются'
     - 'закрытый долг хакатона не гоняется'
+    - 'БОЛЬНОЙ: доказанная карточка с открытым долгом'
+    - 'пометка рядом с провалом — команда идёт'
+    - 'БОЛЬНОЙ: доказанная проверка снимает прежний провал и ждёт мутаций'
+    - 'БОЛЬНОЙ: сменилось «ждём» — команда идёт'
+    - 'БОЛЬНОЙ: доказательству неделя — команда идёт'
+    - 'БОЛЬНОЙ: пропуск не молодит доказательство'
   scripts/test_mutations_step.py:
     # Мутации — шаг задачи до test: бумага по каждому механизму, дыр 0, не старше правки (05.11, hr.split-checks-and-dev-streams#2).
     механизм: [scripts/lib/acceptance_papers.py, scripts/lib/acceptance_lines.py]
@@ -9621,7 +9792,7 @@
     - 'К-5 внимание владельца выше тревоги'
     - 'К-5 провал проверки выше тревоги'
   scripts/test_archive_map.py:
-    # archive-map.py --снять … --причина (Ф0).
+    # archive-map.py --снять … --причина (Ф0); --перенести с долгом хакатон-задачи.
     механизм: scripts/archive-map.py
     доказательство: python3 scripts/test_archive_map.py
     подмена: HARNESS_ARCHIVE_MAP
@@ -9630,11 +9801,15 @@
     - 's@            if len(после) != 1 or not после\[0\].strip():@            if len(после) > 1:@'
     - 's@            if len(после) != 1 or not после\[0\].strip():@            if len(после) != 1:@'
     - 's@            ids = ids\[:место\]@            pass@'
+    - 's@(ид, ид.removesuffix(hackathon.DEBT_SUFFIX))@(ид,)@'
+    - 's@    живые = {ид for ид, блок, _, _ in все if статус(блок) not in ЗАКРЫТЫЕ}@    живые = {ид for ид, блок, _, _ in все if статус(блок) != "принято"}@'
     мутация_случай:
     - 'в архиве closed_reason — названная причина'
     - '--причина без текста — отказ своим словом, без трассировки'
     - '--причина из одних пробелов — отказ, карта не тронута'
     - '--снять id --причина «…» под flock лока карты — код 0'
+    - 'долг закрыт, задача в test — долг ждёт задачу'
+    - 'закрыты оба — уходят вместе'
   # ── hr.pane-send-now-switch: ручка PANE_SEND_NOW (аккорд C-x C-s) ──
   scripts/test_pane_send_now.sh:
     # lib/pane.sh: pane_send_now — два вызова, C-s только после успешного C-x.
@@ -11651,11 +11826,13 @@
     - 's/echo "проверено файлов: \$(printf/echo "изменений нет: $(printf/'
     - 's/\[ \$n = 0 \] && echo "изменений нет" || echo "проверено файлов: \$n"/echo "проверено файлов: $n"/'
     - 's/|| echo "проверено файлов: \$n"/|| echo "изменений нет"/'
+    - 's/cmd: env -u ROOT python3/cmd: python3/'
     мутация_случай:
     - 'имена файлов молчат на пустом наборе — чистое дерево: «имена файлов» говорит «изменений нет»'
     - '«изменений нет» в именах на непустом наборе — имена файлов: ок без «изменений нет»'
     - 'синтаксис молчит на пустом наборе — чистое дерево: «синтаксис» говорит «изменений нет»'
     - '«изменений нет» в синтаксисе на непустом наборе — синтаксис: ок без «изменений нет»'
+    - 'корень ворот доезжает до сторожа команд — код 0 на чистом дереве'
   scripts/./././test_hackathon_gates.sh:
     # Стенд выката отрезан от процессов машины: без отреза долгий claude машины
     # (демон-строитель) отменял выкат стенда — публикация 0.12.3 красная 15.11.2026.
@@ -17593,7 +17770,7 @@
     - 's@красные_после = проверить(только=check_set_s()) if главные is not None else проверить()@красные_после = проверить(только=главные) if главные is not None else проверить()@'
     - 's@красные_после = проверить(только=check_set_s()) if главные is not None else проверить()@красные_после = проверить()@'
     - 's@ if имя not in набор_s\]$@]@'
-    - 's@ за {минут} мин\. Проверки@. Проверки@'
+    - 's@ за {минут} мин\. {чьи}@. {чьи}@'
     - 's@        return {"поставлено": True, "коммит": ответ\["коммит"\], "проверки": строка@        return {"поставлено": not итог_хвоста.get("новые"), "коммит": ответ["коммит"], "проверки": строка@'
     - 's@основа=Красные(выбор\.reds) if выбор\.reds is not None and выбор\.service else None,@основа=Красные(выбор.reds) if выбор.reds is not None else None,@'
     - 's@основа=Красные(выбор\.reds) if выбор\.reds is not None and выбор\.service else None,@основа=Красные(выбор.reds or {}),@'
@@ -17611,6 +17788,10 @@
     - 's@^    return permitted and timer_enabled(timer) and timer_active(timer)$@    return permitted and timer_enabled(timer)@'
     - 's@^    return permitted and timer_enabled(timer) and timer_active(timer)$@    return timer_enabled(timer) and timer_active(timer)@'
     - 's@^        хвост += unrun_words(.*$@        pass@'
+    - 's@^        if красные:$@        if False:@'
+    - 's@строка + tail_summary(итог_хвоста)@строка@'
+    - 's@ or bool(tail.get("не успели"))$@@'
+    - 's@^    elif tail.get("красные"):$@    elif False:@'
     мутация_случай:
     - 'Хвост: один зов — выбор по файлам минус S'
     - 'П1 после раскладки ворота ПОСЛЕ — ровно один зов набором S, полного нет'
@@ -17634,6 +17815,10 @@
     - 'таймер ночи включён, но остановлен, а весть обещает ночные проверки'
     - 'режим погасил ночь, а весть обещает ночные проверки'
     - 'ночь погашена, новых красных нет — владелец о непрогнанных не узнаёт'
+    - 'красные хвоста без основы — владелец копии видит только нуль главных проверок'
+    - 'красные хвоста без основы — строка «проверки» итога несёт нуль'
+    - 'оборванный хвост назван «встало» и уходит в беклог сети'
+    - 'прежние красные хвоста — строка «проверки» итога несёт нуль'
   # Неполный клон пакета раскрывается до сверки «есть новое».
   scripts/test_update_shallow_history.py:
     механизм: scripts/lib/updater_version.py
@@ -21867,7 +22052,7 @@
     - 'т12: base в строке журнала есть'
   # Очередь сама подаёт отмеченную ветку: сдвиг вершины, зависимость, одна тревога, замок дежурного.
   scripts/test_merge_queue_ready.py:
-    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_ready.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
+    механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_ready.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
     доказательство: python3 scripts/test_merge_queue_ready.py
     подмена: из-копии
     мутация:
@@ -21883,11 +22068,15 @@
     - 's@ and len(packs) < DROUGHT_PACKS:$@:@'
     - 's@^    if minutes <= ctx.drought_minutes and @    if @'
     - 's@^    return release_waits(ctx) or urgent_waits(ctx) or train_waits(ctx)$@    return release_waits(ctx)@'
-    - 's@ = 0.0 if cut_before else time.monotonic()@ = time.monotonic()@'
+    - 's@ = 0.0 if cut_before or not ctx.urgent_cut_seconds else @ = @'
     - 's@^    if not ctx.cut_for and time.monotonic() < ctx.cut_until:$@    if not ctx.cut_for:@'
     - 's@^    if first and submit_first(ctx, mark):$@    if False:@'
     - 's@^                if urgent_queued(ctx):$@                if False:@'
     - 's@^        if list_names(ctx.queue_dir / "заявки"):$@        if False:@'
+    - 's@^    if ctx.cut_until == float("inf"):$@    if False:@'
+    - 's@ else float("inf"), ""$@ else time.monotonic() + ctx.urgent_cut_seconds, ""@'
+    - 's@^            if not check_map:$@            if True:@'
+    - 's@^            if not check_map:$@            if False:@'
     мутация_случай:
     - 'г3: не подана'
     - 'г2: зависимость не слита — ветка не подана, отметка цела'
@@ -21906,6 +22095,10 @@
     - 'у1: код 0, слита без хода дежурного'
     - 'у6: срочная слита'
     - 'у7: первая слита, пока дежурный на второй'
+    - 'u3: пачка доведена, срочная — следующей'
+    - 'у8: ворота моложе срока — прерваны'
+    - 'у9: слита, возвратов нет, ворота одни'
+    - 'у8: прервана на подготовке, ворота не начаты'
   # Спор карты основного дерева виден до ворот: ветки с картой лежат, остальные едут.
   scripts/test_merge_queue_map_dispute.py:
     механизм: [scripts/lib/merge_queue_fast.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_submit.py]
@@ -25045,6 +25238,8 @@
     - 's@^    if train and not ctx.turn_urgent:$@    if train:@'
     - 's@^        ctx.cut_until = now + ctx.urgent_cut_seconds$@        pass@'
     - 's@^    while server_turn.holders(ctx.log_dir, server_turn.TRAIN) == train:$@    while server_turn.holders(ctx.log_dir, server_turn.TRAIN):@'
+    - 's@^            turn.close()$@            pass@'
+    - 's@^        turn = server_turn.take(ctx.log_dir, server_turn.PACK)$@        pass@'
     мутация_случай:
     - '(х1) пока поезд держит ход, пачка взята, а задания нет'
     - '(х2) возвращена с причиной «поезд», счётчики вины нулевые'
@@ -25052,6 +25247,8 @@
     - '(х4) влита при живом ходе поезда, без возврата, доля 3'
     - '(х5) срочная слита при живом ходе поезда'
     - '(х7) второй поезд пачку не держит; прерванную раньше срочная не прервёт'
+    - '(х8) смотрит поезд со своим замком, ждёт без него, входит с ним'
+    - '(х8) смотрит поезд со своим замком, ждёт без него, входит с ним'
   # Строка «здесь» в runner.yaml — данные, а не код: мутируется копия runner.yaml в копии дерева.
   scripts/test_merge_queue_runner.py#here-row:
     механизм: harness/config/runner.yaml

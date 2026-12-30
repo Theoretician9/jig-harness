@@ -104,6 +104,12 @@ private_journals:
   - {name: запасной-вход, file: запасной-вход.jsonl, why: откуда и исход попыток запасного входа в панель; файл 0600 владельца панели}
 
 journals:
+  ssh-direct:
+    file: ssh-direct.jsonl
+    writers: [scripts/ssh-door.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   account-buttons:
     file: account-buttons.jsonl
     writers: [scripts/lib/account_buttons.py]

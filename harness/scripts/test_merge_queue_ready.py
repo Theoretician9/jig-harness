@@ -506,6 +506,52 @@ def case_urgent_from_queue(tmp: Path) -> None:
              (merged_packs(s), len(mq.rows_of(s, fix, "mq.слито"))))
 
 
+def case_urgent_slow_preparation(tmp: Path) -> None:
+    # Поломка: срок прерывания идёт со сборки пачки — долгая подготовка съедает его до ворот.
+    print("у8) подготовка дольше срока прерывания — срочная прерывает и ворота, и саму подготовку")
+    keys = {"MERGE_QUEUE_URGENT_CUT_MIN": "0.2"}
+    s, _, slow = busy_queue(tmp, "u8", {"MQ_TEST_PAUSE": "на_подготовке:15"}, **keys)
+    fix, _, _ = helper(s, "u8b", "b.txt")
+    urgent(s, fix)
+    mq.check("у8: ворота моложе срока — прерваны", True, mq.wait_for(lambda: cuts(s) == [fix], 10, (slow,)))
+    slow.wait(timeout=240)
+    s = stand(tmp, "u8p", **keys)
+    plain, where, _ = helper(s, "u8pa", "a.txt")
+    mq.write_request(s, "заявки", plain, where)
+    slow = slow_duty(s, MQ_STUB_SLEEP="", MQ_TEST_PAUSE="на_подготовке:30")
+    mq.wait_for(mq.pause_mark(s, "на_подготовке").exists, 60, (slow,))
+    fix, _, _ = helper(s, "u8pb", "b.txt")
+    urgent(s, fix)
+    mq.check("у8: прервана на подготовке, ворота не начаты", (True, 0),
+             (mq.wait_for(lambda: cuts(s) == [fix], 45, (slow,)), len(s.gate_blocks())))
+    late, _, _ = helper(s, "u8pc", "c.txt")
+    urgent(s, late)
+    slow.wait(timeout=240)
+    mq.check("у8: второй раз на подготовке не прервана", ([fix], [[fix, plain], [late]]), (cuts(s), merged_packs(s)))
+
+
+def case_rebuild_keeps_green(tmp: Path) -> None:
+    # Поломка: сборка на повторе уступает выпуску, и круг уже зелёных ворот идёт заново.
+    print("у9) ворота зелёные, master сдвинут картой, выпуск ждёт — пачка слита без второго круга")
+    s = stand(tmp, "u9")
+    s.change(s.proj, "dev-map.yaml", mq.MAP_TEXT, "карта")
+    plain, where, _ = helper(s, "u9a", "a.txt")
+    mq.write_request(s, "заявки", plain, where)
+    slow = slow_duty(s, MQ_STUB_SLEEP="", MQ_STUB_MOVE_ONCE=f"{s.proj}:dev-map.yaml", MQ_TEST_PAUSE="после_отказа_ff:10")
+    mq.check("у9: стенд — ff отказан, идёт повтор", True,
+             mq.wait_for(mq.pause_mark(s, "после_отказа_ff").exists, 90, (slow,)))
+    release = subprocess.Popen(["sleep", "300"])
+    try:
+        (mq.mq_dir(s) / "выпуск-ждёт").write_text(f"{release.pid} {int(time.time())}\n", encoding="utf-8")
+        merged = lands(s, plain, slow)
+    finally:
+        release.kill()
+        release.wait()
+    slow.wait(timeout=240)
+    mq.check("у9: слита, возвратов нет, ворота одни", (True, 0, 1),
+             (merged, len(mq.rows_of(s, plain, "mq.возврат")), len(s.gate_blocks())))
+
+
 def lands(s: mq.Stand, branch: str, *procs: subprocess.Popen) -> bool:
     """Ветка слита — по журналу: файл в дереве git на миг снимает, и чтение в этот миг роняет пробу."""
     return mq.wait_for(lambda: bool(mq.rows_of(s, branch, "mq.слито")), 150, procs)
@@ -564,7 +610,8 @@ CASES = (case_ready_submitted, case_ready_after, case_ready_moved, case_ready_re
          case_drought, case_drought_packs, case_no_drought, case_duty_free_while_merging,
          case_urgent_at_once, case_urgent_cuts_young, case_urgent_cuts_selection, case_urgent_spares_old,
          case_urgent_spares_transfer, case_urgent_from_queue, case_urgent_after_submitter,
-         case_urgent_duty_busy)
+         case_urgent_duty_busy, case_urgent_slow_preparation,
+         case_rebuild_keeps_green)
 
 
 def main() -> int:

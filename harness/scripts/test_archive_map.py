@@ -13,6 +13,9 @@ The archiver resolves its map and archive from its OWN location
 (КОРЕНЬ = parent of scripts/), so every case runs a COPY of it inside a stand
 tree: the live map is compared by sha1 before and after.
 
+The transfer (`--перенести`) is judged by the real `hackathon.py --проверить-карту`:
+a closed debt card stays while its task is open, otherwise the map turns red.
+
 Door for mutation runs ([[probe-loads-the-live-mechanism]]):
     HARNESS_ARCHIVE_MAP   path of archive-map.py under test
 Last line: `archive-map --причина: случаев N, падений F`.
@@ -31,6 +34,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import hackathon  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 
 ARCHIVER = Path(os.environ.get("HARNESS_ARCHIVE_MAP") or HERE / "archive-map.py")
@@ -61,6 +65,10 @@ lines:
         summary: "образец"
 """
 
+TASK = "hr.hack"
+DEBT = hackathon.debt_id(TASK)
+HACKATHON_DEPTH = f"        глубина: {{ уровень: {hackathon.LEVEL} }}\n"
+
 cases = Cases()
 check = cases.check
 
@@ -72,24 +80,35 @@ def sha1(path: Path) -> str:
         return "нет файла"
 
 
+def transfer_map(statuses: dict) -> str:
+    """A map with the given cards and one closed neighbour that always leaves."""
+    text = MAP.split("      - id:")[0]
+    for card_id, status in {**statuses, "hr.closed": "done"}.items():
+        text += (f"      - id: {card_id}\n        status: {status}\n"
+                 + (HACKATHON_DEPTH if card_id == TASK else "")
+                 + '        title: "x"\n        summary: "x"\n')
+    return text
+
+
 class Stand:
-    def __init__(self, base: Path):
+    def __init__(self, base: Path, map_text: str = MAP):
         self.root = base
         (base / "scripts").mkdir(parents=True)
         (base / "docs").mkdir()
         shutil.copytree(HERE / "lib", base / "scripts" / "lib",
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(ARCHIVER, base / "scripts" / "archive-map.py")
+        shutil.copy(HERE / "hackathon.py", base / "scripts" / "hackathon.py")
         self.map = base / "dev-map.yaml"
         self.archive = base / "docs" / "dev-map-archive.yaml"
         self.lock = base / "dev-map.lock"
-        self.map.write_text(MAP, encoding="utf-8")
+        self.map.write_text(map_text, encoding="utf-8")
 
-    def run(self, *args: str, under_flock: bool = False) -> tuple[int, str]:
+    def run(self, *args: str, under_flock: bool = False, script: str = "archive-map.py") -> tuple[int, str]:
         env = dict(os.environ)
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-        command = [sys.executable, str(self.root / "scripts" / "archive-map.py"), *args]
+        command = [sys.executable, str(self.root / "scripts" / script), *args]
         if under_flock:
             command = ["flock", "-w", "20", str(self.lock), *command]
         try:
@@ -157,6 +176,20 @@ def main() -> int:
         rc, out = st.run("--снять", "hr.no-such", "--причина", REASON)
         check("неизвестный id с --причина — код 1, карта и архив не тронуты", (1, before, False),
               (rc, sha1(st.map), st.archive.exists()))
+
+        print("── --перенести: хакатон-задача и её долг ──")
+        for number, (name, statuses, stays) in enumerate((
+                ("долг закрыт, задача в test — долг ждёт задачу",
+                 {TASK: "test", DEBT: "принято"}, {TASK, DEBT}),
+                ("задача закрыта, долг открыт — долг остаётся работой в карте",
+                 {TASK: "принято", DEBT: "plan"}, {DEBT}),
+                ("закрыты оба — уходят вместе", {TASK: "done", DEBT: "принято"}, set()),
+                ("задача уже не в карте, долг закрыт — долг уходит", {DEBT: "принято"}, set()))):
+            st = Stand(Path(tmp) / f"debt-{number}", transfer_map(statuses))
+            rc, _ = st.run("--перенести")
+            check_rc, _ = st.run("--проверить-карту", str(st.map), script="hackathon.py")
+            check(name, (0, stays, {*statuses, "hr.closed"} - stays, 0),
+                  (rc, st.map_ids(), set(st.archived()), check_rc))
     check("боевая карта не тронута", live_before, sha1(LIVE_MAP))
     print(f"archive-map --причина: случаев {cases.paths}, падений {cases.failures}")
     return 0 if cases.ok else 1

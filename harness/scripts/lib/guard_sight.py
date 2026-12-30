@@ -308,6 +308,7 @@ def _необратимое_на_вид(cmd: str) -> bool:
     текст = f"{cmd}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}"
     executed = _executed_text(cmd)
     return bool(re.search(r"\bgit\b", cmd) and re.search(r"\b(?:push|send-pack)\b", cmd)
+                or _СЛОВО_ДВЕРИ_ДАННЫХ in cmd          # удаление по «Да»: защищённое бывает названо через ссылку
                 or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ_НА_ВИД.search(cmd)
                 or _ОБРЫВ_СМЕНЫ_НА_ВИД.search(cmd) or _сброс_на_вид(cmd)
                 or _согласие_на_вид(cmd) or _секрет_на_вид(cmd)
