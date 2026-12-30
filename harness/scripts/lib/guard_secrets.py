@@ -385,6 +385,15 @@ _ПОДСТАНОВКА = re.compile(r"\$\{([^}]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)"
 _ИМЯ_И_ФОРМА = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(.*)", re.DOTALL)
 
 
+def secret_read_refusal(cmd: str) -> str | None:
+    """Чтение файла секрета. Тела heredoc судятся отдельно: интерпретатору со stdin они — код, остальным — текст."""
+    conf = read_conf()
+    return secret_read.bash_denial(
+        heredoc_вырезан(cmd), [тело for _, тело in _heredoc_разобран(cmd)[1]],
+        conf.get("SECRETS_DIR", ""), os.getcwd(), conf.get("PROJECT_DIR", ""),
+        lambda: str(конф.katalog_paketa()), own_secret_dirs)
+
+
 def печать_секрета(cmd: str) -> str | None:
     """Имя секретной переменной, чьё ЗНАЧЕНИЕ команда способна напечатать."""
     for найдено in _ПОДСТАНОВКА.finditer(cmd):

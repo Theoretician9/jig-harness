@@ -37,6 +37,15 @@ DB_FILE_FLAG = LazyPattern(
     re.MULTILINE,
 )
 
+
+def database_wipe(cmd: str, visible: str) -> bool:
+    """Уничтожение базы. dropdb судится по видимому: «|» внутри шаблона grep -E 'a|dropdb' иначе читается как конвейер.
+    Вложенное sh -c '…' судит рекурсия check(), тело heredoc для оболочки — тела_для_оболочки."""
+    return bool(DROPDB_CMD.search(visible)
+                or any(DROPDB_CMD.search(кавычки_погашены(тело)) for тело in тела_для_оболочки(cmd))
+                or DB_CLIENT.search(cmd) and DROP_SQL.search(cmd))
+
+
 # И-1: rm с рекурсией по каталогам данных/бэкапов. Захватываем аргументы rm до
 # ближайшего разделителя и смотрим компоненты путей.
 RM_CMD = LazyPattern(("rm",), _POS + r"rm\s+([^|;&()]*)", re.MULTILINE)

@@ -372,6 +372,12 @@ def probe_named_guards(yard: Path) -> None:
     s.yes(s.protected.parent)
     code, alive, _out = s.run(s.protected.parent)
     check("7) данные, внутри которых корень защиты, — отказ даже с «Да»", (2, True), (code, alive))
+    # Рабочее место знает только паспорт машины: в конфиге из окружения его нет.
+    home = s.tree(outside / "chetvertyj" / "data")
+    s.carrier["паспорт"] = {**s.carrier["паспорт"], "PROJECT_DIR": f"{home}/proekt"}
+    s.yes(home)
+    code, alive, _out = s.run(home)
+    check("7) данные, внутри которых проект по паспорту машины, — отказ даже с «Да»", (2, True), (code, alive))
     # Проект лежит внутри временного data: корнем защиты он не назван, но это рабочее место.
     work = s.tree(s.dir / "rabota" / "data")
     with (s.dir / "install.conf").open("a", encoding="utf-8") as fh:

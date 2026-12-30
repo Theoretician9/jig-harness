@@ -105,11 +105,12 @@ def shape_refusal(paths: list[str]) -> str:
     return ""
 
 
-def last_change(path: str, linked: set[tuple[int, int]]) -> float:
+def last_change(path: str, linked: dict[tuple[int, int], tuple[int, int]]) -> float:
     """Последняя перемена файла или дерева по ctime: дату правки вернёт любой, ctime ставит ядро.
 
-    У файла с несколькими жёсткими ссылками ctime меняет и удаление соседней ссылки, поэтому он судится
-    по дате правки; linked помнит такие файлы между зовами, когда ссылка осталась одна.
+    У файла с несколькими жёсткими ссылками ctime меняет и удаление соседней ссылки. Первый зов — до
+    удалений — судит и его по ctime и запоминает в linked размер и дату правки; дальше прежние размер
+    и дата значат, что сменилось только число ссылок.
     """
     def fail(error: OSError) -> None:
         raise error
@@ -119,13 +120,14 @@ def last_change(path: str, linked: set[tuple[int, int]]) -> float:
         places += [os.path.join(folder, name) for name in folders + names]
     for place in places:
         info = os.lstat(place)
+        inode, content = (info.st_dev, info.st_ino), (info.st_size, info.st_mtime_ns)
+        newest = max(newest, info.st_mtime if linked.get(inode) == content else info.st_ctime)
         if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-            linked.add((info.st_dev, info.st_ino))
-        newest = max(newest, info.st_mtime if (info.st_dev, info.st_ino) in linked else info.st_ctime)
+            linked.setdefault(inode, content)
     return newest
 
 
-def drift(path: str, shown: float, linked: set[tuple[int, int]]) -> str:
+def drift(path: str, shown: float, linked: dict[tuple[int, int], tuple[int, int]]) -> str:
     """Почему на диске уже не то, о чём спрошен владелец; пусто — то самое. Метки журнала — до секунды."""
     if os.path.realpath(path) != path:
         return f"{path} — путь подменён ссылкой"

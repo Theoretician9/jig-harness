@@ -261,7 +261,7 @@ def _spec_danger(spec: dict, files: _ComposeFiles, scene: _Scene) -> str | None:
             for key in ("pid", "ipc", "network_mode"):
                 value = str(service.get(key) or "")
                 dangers.append(_HOST if key == "pid" and value == "host" else _shared(value, scene) if value else None)
-            dangers += [_target(str(name).removeprefix("container:").split(":")[0], scene) for name in each(service.get("volumes_from"))
+            dangers += [_container_target(str(name).removeprefix("container:").split(":")[0], scene) for name in each(service.get("volumes_from"))
                         if str(name).startswith("container:")]
             dangers.append(_HOST if service.get("privileged") or service.get("devices")
                            or re.search("ADMIN|ALL", str(service.get("cap_add") or "")) else None)

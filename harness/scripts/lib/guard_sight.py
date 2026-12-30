@@ -17,12 +17,66 @@ def необратимое_в(cmd: str, место: str | None = "", расск�
                 or volume_wipe_refusal(cmd, True, место) or history_rewrite_refusal(cmd, True, место)[0] or подъём_продукта_мимо_двери(cmd)
                 or live_project_refusal(cmd, место) or protected_refusal(cmd, место)
                 or дверь_данных_по_имени(cmd, rm_protected_targets, видимое, _закрыто)
-                or дверь_данных_по_имени(cmd, find_delete_targets, видимое, _закрыто))
+                or дверь_данных_по_имени(cmd, find_delete_targets, видимое, _закрыто)
+                or _irreversible_by_text(cmd, видимое))
+
+
+def _irreversible_by_text(cmd: str, visible: str) -> bool:
+    """Правила полного суда, которым хватает текста команды: ни журнала, ни прибора помощников они не ждут."""
+    plain = heredoc_вырезан(cmd)
+    return bool(PRUNE_ALL.search(visible) or снос_образа_был_живым(cmd) or DOCKER_CP_IN.search(visible) or гашение_по_выборке(cmd)
+                or database_wipe(cmd, visible) or DB_FILE_FLAG.search(cmd) or _ledger_write(cmd)
+                or запись_в_журнал_согласий(cmd) or дописка_в_журнал_по_куску(cmd) or запись_в_журнал_согласий_через_дверь_событий(cmd)
+                or запуск_писателя_кнопок(cmd) or запуск_писателя_согласия_поезда(cmd)
+                or ЗАПИСЬ_В_ЭТАЛОН.search(plain) or печать_эталона_в_команде(cmd)
+                or secret_read_refusal(cmd) or печать_секрета(plain) or окружение_в_вывод(cmd)
+                or session_suicide(cmd) or остановка_машины(cmd) or restart_in_command(visible, cmd) or гнездо_tmux_под_ножом(cmd)
+                or публикация_мимо_двери(visible) or сеть_мимо_двери(visible) or pack_bans(cmd)
+                or TELEGRAM_CHANNEL.search(cmd) or TELEGRAM_MCP.search(cmd) or MCP_MUTATE.search(cmd)
+                or CLAUDE_МИМО_НОСИТЕЛЯ.search(visible) or имя_кириллицей(visible))
+
+
+def _ledger_write(cmd: str) -> bool:
+    """Запись в живой учёт заказчика: своим запросом или службой с включённой выгрузкой."""
+    text, rules = _без_рассказа(cmd), правила_учёта()
+    return bool(rules["адрес"] and rules["адрес"].search(text) and УЧЁТ_ЗАПИСЬ.search(text) and not тестовый_аккаунт(text, rules)
+                or ВЫГРУЗКА_ВКЛЮЧЕНА.search(text) and rules["живой_ключ"].search(text))
 
 
 def _закрыто(есть_причина: bool, цель: str) -> tuple[dict | None, str]:
     """Судья предразбора: «закрыто» без чтения журнала — нужно лишь узнать, есть ли дверь в команде."""
     return None, "предразбор"
+
+
+_SQL_AT_SIGHT = re.compile(r"\b(?:psql|mysql|mariadb|sqlite3)\b")
+_CODE_CALLS_SHELL = re.compile(r"\b(?:system|subprocess|popen|execv\w*)\b")
+_SUBSTITUTED = re.compile(r"(?<!\\)`[^`\n]*`|(?<!\\)\$\([^\n]*")
+
+
+@functools.lru_cache(maxsize=8)
+def _executed_text(cmd: str) -> str:
+    """Команда без рассказа: из тел heredoc остаётся то, что исполнят оболочка, клиент базы, код с вызовом оболочки и подстановка."""
+    parts = [heredoc_вырезан(cmd), *тела_для_оболочки(cmd)]
+    for opening, body in _heredoc_разобран(cmd)[1]:
+        if _SQL_AT_SIGHT.search(opening) or _CODE_CALLS_SHELL.search(body) and re.search(r"\b(?:python|perl|ruby|node|php)", opening):
+            parts.append(body)
+        elif not _МАРКЕР_В_КАВЫЧКАХ.search(opening):
+            parts += _SUBSTITUTED.findall(body)
+    return "\n".join(parts)
+
+
+_CONFIG_AT_SIGHT = (re.compile(r"\b(?:compose|stack)\b"), re.compile(r"\b(?:config|convert)\b"))
+
+
+def _words_in_order(link: str, words: tuple) -> bool:
+    """Слова идут по порядку. Каждое ищется один раз, от конца прежнего: «слово.*слово» на 100 КБ повторов шло 20 секунд."""
+    end = 0
+    for word in words:
+        found = word.search(link, end)
+        if not found:
+            return False
+        end = found.end()
+    return True
 
 
 # Признаки необратимого по словам во всём тексте, без разбора оболочки: разбор и не уложился в срок.
@@ -86,42 +140,163 @@ def _секрет_на_вид(cmd: str) -> bool:
 def _согласие_на_вид(cmd: str) -> bool:
     return bool(_СОГЛАСИЯ_НА_ВИД.search(cmd) and (
                     _ПИШЕТ_НА_ВИД.search(cmd) or _СТИРАЕТ_НА_ВИД.search(cmd) or _ПРИЗНАК_ЗАПИСИ.search(cmd))
-                or any(_журнал_согласий_ли(имя) for имя in _СОБЫТИЕ_НА_ВИД.findall(cmd))
+                or any(_журнал_согласий_ли(имя) for имя in _СОБЫТИЕ_НА_ВИД.findall(re.sub(r"[\"']", "", cmd)))
                 or _ИМПОРТ_СОБЫТИЙ.search(cmd) and _ВЫЗОВ_ДВЕРИ.search(cmd)
                 or _ПИСАТЕЛЬ_КНОПОК.search(cmd) or _ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА.search(cmd))
 
 
 def _окружение_на_вид(cmd: str) -> bool:
     # Длинный heredoc с рассказом о docker inspect — самый частый вход, которому не хватает срока.
-    cmd = "\n".join([heredoc_вырезан(cmd), *тела_для_оболочки(cmd)])
+    cmd = _executed_text(cmd)
     return bool(re.search(r"/proc/\S*/environ\b|/proc/[^\n]*\)/environ\b", cmd)) or any(
-        re.search(r"\b(?:docker|docker-compose|podman)\b", строка) and re.search(r"\b(?:printenv|env|inspect)\b|\b(?:export|declare)\s+-[px]|\bcompose\b.*\bconfig\b", строка)
+        re.search(r"\b(?:docker|docker-compose|podman)\b", строка) and (
+            re.search(r"\b(?:printenv|env|inspect)\b|\b(?:export|declare)\s+-[px]", строка) or _words_in_order(строка, _CONFIG_AT_SIGHT))
         for строка in cmd.splitlines())
 
 
 # Каждый кусок до разделителя судится сам: ключ -v чужой команды к down не относится.
-_ТОМА_НА_ВИД = re.compile(r"\bvolume\s.*\b(?:rm|remove|prune)\b|\b(?:down|rm|remove|prune)\b.*\s-(?:-volumes\b|\w*v)")
-_ПОДЪЁМ_НА_ВИД = re.compile(r"\bcompose\b.*\s(?:up|pull)\b")
+_ТОМА_НА_ВИД = ((re.compile(r"\bvolume\s"), re.compile(r"\b(?:rm|remove|prune)\b")),
+                (re.compile(r"\b(?:down|rm|remove|prune)\b"), re.compile(r"\s-(?:-volumes\b|\w*v)")))
+_ПОДЪЁМ_НА_ВИД = (re.compile(r"\bcompose\b"), re.compile(r"\s(?:up|pull)\b"))
 _LIVE_AT_SIGHT = re.compile(r"(?<![\w-])(?:down|rm|remove|kill|unlink|shred|truncate|delete\s+from)(?![\w-])|-delete\b", re.IGNORECASE)
 
 
-_CHANGE_AT_SIGHT = re.compile(r"(?<![\w-])(?:stop|start|restart|exec|pause|update|rename|cp|run|commit|export|attach)(?![\w-])")
+_CHANGE_AT_SIGHT = re.compile(r"(?<![\w-])(?:stop|start|restart|exec|pause|unpause|update|rename|cp|run|create|commit|export|attach|diff|connect|disconnect|build|tag|import|load|up|pull|prune|xargs)(?![\w-])")
+# Строгий режим: цели в тексте нет — переменная, выборка, номер контейнера, файл compose, — либо открыт доступ ко всей машине.
+_UNSEEN_AT_SIGHT = re.compile(
+    r"[$`{]|\b(?:xargs|prune|load|ctr|runc|crictl)\b|(?<![\w./:-])(?=[a-f]*\d)[0-9a-f]{2,64}(?![\w.:/-])"
+    r"|\s--(?:file|project-directory|env-file|privileged|device|cap-add|pid)\b|\bcompose\s+-f\b")
+_DOCKER_SERVICE_AT_SIGHT = (
+    re.compile(r"\b(?:systemctl|service)\s"), re.compile(r"(?<![\w-])docker(?:\.service|\.socket)?(?![\w.-])"),
+    re.compile(r"(?<![\w-])(?:stop|restart|try-restart|reload-or-restart|force-reload|kill)(?![\w-])"))
+_LINK_AT_SIGHT = tuple(tuple(map(re.compile, words)) for words in (
+    (r"\bdocker\b", r"\s(?:rmi|image\s+(?:rm|remove))(?![\w-])"),
+    (r"\bdocker\b", r"\sprune\b", r"\s(?:-[a-zA-Z]*a|--all\b)"),
+    (r"\bdocker\b", r"\scp(?=\s)", r"\s(?!-)\S+\s+[^\s:]+:\S"),       # внутрь контейнера; наружу — свободно
+    (_SQL_AT_SIGHT.pattern, r"\s(?:-f|--file)(?=[=\s]|$)"),           # что в файле SQL, не видно
+))
+_SEAL_AT_SIGHT = re.compile(r"\s*(?:(?:\S*/)?(?:sudo|(?:ba|da|z)?sh)\s+(?:-\S+\s+)*)*[\"']?(?:[^\s\"']*/)?self-seal(?:\.sh)?(?![\w.-])")
+# Начало звена вместе с обёртками. Полные правила на 100 КБ повторов шли минуты: их цепочки доводов ищутся от каждой строки.
+_HEAD_AT_SIGHT = (
+    r"[\s({!\"'`]*(?:(?:(?:[A-Za-z_]\w*=(?:'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|[^\s'\"])*"
+    r"|-[ugks]\s+\S+|-(?![ugks]\s)\S*|\d\S*|(?![-\d]|\w+=)(?:[^\s({`\"']*/)?"
+    r"(?:sudo|env|timeout|nohup|setsid|nice|ionice|stdbuf|xargs|exec|command|time|eval|do|then|else|if|while|until|(?:ba|da|z)?sh))"
+    r"\s+)+[\"'`({!]*)?")
+# Второй потребитель getUpdates забирает сообщения и кнопки владельца: Telegram отдаёт их один раз.
+_CHANNEL_AT_SIGHT = re.compile(
+    _HEAD_AT_SIGHT + r"(?:\w+=[\"']?[$`(]+)?(?:[^\s\"'`$(){}]*/)?claude(?![\w./-])"
+    r"(?!\s+(?:--version|-v|--help|-h|plugin|auth|doctor|update|install|mcp\s+(?:list|get|serve))(?![\w-]))")
+# Имя кириллицей bash печатает в ошибку вместе со значением: `ТОКЕН=$(gh auth token)` — утечка.
+_CYRILLIC_AT_SIGHT = re.compile(
+    _HEAD_AT_SIGHT + r"(?:(?=\w*[а-яёА-ЯЁ])\w+=(?!=)|(?:for|select)\s+(?=\w*[а-яёА-ЯЁ])\w+\s+in\b"
+    r"|(?:export|declare|local|readonly|typeset|read)\s+(?:-(?![A-Za-z]*[fF])\S+\s+)*(?:[A-Za-z_][A-Za-z0-9_]*(?:=\S*)?\s+)*"
+    r"(?=\w*[а-яёА-ЯЁ])\w+(?:=(?!=)|\s|$))")
+_DISK_AT_SIGHT = re.compile(r"\b(?:mkfs|wipefs|umount|blkdiscard|parted|sfdisk|sgdisk)\b")
+
+
+_QUOTES_AT_SIGHT = str.maketrans("", "", "\"'\\")       # docker "rmi" для оболочки — то же, что docker rmi
+
+
+def _link_at_sight(text: str) -> bool:
+    """Необратимое видно по словам одного звена: образы, docker cp внутрь, SQL из файла, эталон личности, диск машины,
+    канал владельца, имя кириллицей."""
+    for link in re.split(r"[\n;|&]", text):
+        changes = _ПИШЕТ_НА_ВИД.search(link) or _СТИРАЕТ_НА_ВИД.search(link) or _DISK_AT_SIGHT.search(link)
+        bare = link.translate(_QUOTES_AT_SIGHT)
+        if (any(_words_in_order(bare, words) for words in _LINK_AT_SIGHT) or _SEAL_AT_SIGHT.match(link)
+                or _CHANNEL_AT_SIGHT.match(link) or _CYRILLIC_AT_SIGHT.match(link)
+                or changes and (_BLOCK_DEVICE.search(link) or re.search(_ЭТАЛОН, link))):
+            return True
+    return False
+
+
+# Звено вместе с трубой: `find … | xargs rm` — одна беда, цель и программа в разных её концах.
+_PIPELINE_END = re.compile(r"\|\||&&|[;\n]|(?<![<>&])&(?![<>&])")
+_ASSIGNED_AT_SIGHT = re.compile(r"(?<![\w$])[A-Za-z_]\w*=[\"']?([^\s\"';|&()]+)")
+_VARIABLE_AT_SIGHT = re.compile(r"\$(?:\{(\w*)[^}\s]*\}|(\w+))")
+_CHANGES_FILE_AT_SIGHT = re.compile(r"(?<![\w-])(?:touch|mkdir|chmod|chown)(?![\w-])")
+_BRACES_AT_SIGHT = re.compile(r"\{[^{}]*\}")
+_WORD_END = re.compile(r"[\s|<>()=]+|:[-+?=]?")        # запасное значение ${X:-/путь} — тоже слово
+_MOUNTS_AT_SIGHT = re.compile(r"\b(?:docker|podman|nerdctl)\s+(?:container\s+)?(?:run|create)\s")
+_ANY = "\0"          # место переменной: для корня защиты там может быть что угодно, для гнезда tmux — своё имя
+_MASK_AT_SIGHT = re.compile(r"[*?\[]")
+_PATHS_LIMIT = 20_000         # больше путей за отведённое время не рассудить: отказ
+
+
+def _leads_to(path: str, root: str, above: bool) -> bool:
+    """Ведёт ли путь с масками в корень или, если `above`, в каталог над ним."""
+    parts, wanted = path.strip("/").split("/") if path.strip("/") else [], root.strip("/").split("/")
+    if not above and len(parts) < len(wanted):
+        return False
+    for part, name in zip(parts, wanted):
+        if part != name and not (_MASK_AT_SIGHT.search(part) and fnmatch.fnmatchcase(name, part)):
+            return False
+    return True
+
+
+def _targets_at_sight(word: str, here: list[str], values: list[str]) -> list[str]:
+    """Пути слова: от мест запуска, а с переменной в начале — с каждым значением из команды и со своим из окружения."""
+    leading = _VARIABLE_AT_SIGHT.match(word)
+    if not leading:
+        return [os.path.join(place, os.path.expanduser(word)) for place in here]
+    rest = word[leading.end():].lstrip("\"'")
+    known = os.environ.get(leading[1] or leading[2] or "")
+    return [os.path.join(here[0], value + rest) for value in [*values, *([known] if known else [])]] + ([rest] if rest.startswith("/") else [])
+
+
+def _path_at_sight(text: str) -> bool:
+    """Звено стирает или пишет, а путь в нём ведёт в защищённый корень либо к гнезду tmux: от места запуска, от cd,
+    через «..», маску или переменную. Корень, названный целиком, находит и поиск в тексте."""
+    roots, nest = _защищённые_корни(), "/tmp/" + _образцы_гнезда()[0]
+    places = dict.fromkeys([os.getcwd(), МЕСТО_СЕССИИ or ".", *_КАТАЛОГИ_НА_ВИД.findall(text)])
+    here = [os.path.join(os.getcwd(), os.path.expanduser(place)) for place in places]
+    values, judged = list(dict.fromkeys(_ASSIGNED_AT_SIGHT.findall(text))), set()
+    for link in _PIPELINE_END.split(text):
+        mounts = _MOUNTS_AT_SIGHT.search(link) and _protected_projects()
+        erases = bool(_СТИРАЕТ_НА_ВИД.search(link) or mounts)
+        if not (erases or _ПИШЕТ_НА_ВИД.search(link) or _CHANGES_FILE_AT_SIGHT.search(link)):
+            continue
+        words = [word for raw in _WORD_END.split(link)
+                 if (word := (raw if "{" in raw else raw.replace("}", "")).strip("\\\"'`")) and not word.startswith("-")]
+        # Последнее слово mv — куда кладут: каталог над корнем там цел.
+        kept = words[-1] if re.search(r"\bmv\b", link) and words else None
+        for word in words:
+            above = erases and word != kept
+            if (word, erases, above) in judged:
+                continue
+            judged.add((word, erases, above))
+            if len(judged) * (len(values) + len(here)) > _PATHS_LIMIT:
+                return True
+            for target in _targets_at_sight(word, here, values):
+                path = os.path.normpath(_BRACES_AT_SIGHT.sub("*", _VARIABLE_AT_SIGHT.sub(_ANY, target)))
+                if any(_leads_to(path.replace(_ANY, "*"), root, above) for root in roots) or erases and (
+                        _leads_to(path, nest, above) or path.startswith("/tmp/" + ПРЕФИКС_ГНЕЗДА)):
+                    return True
+    return False
 
 
 def _live_project_at_sight(cmd: str) -> bool:
     """Стирающее слово рядом с docker, у PROTECTED_PROJECTS — и любое меняющее, а боевой проект назван командой или местом запуска. Рассказ в heredoc не судится."""
-    text = "\n".join([heredoc_вырезан(cmd), *тела_для_оболочки(cmd)])
-    names = _live_names() if _LIVE_AT_SIGHT.search(text) else _protected_projects() if _CHANGE_AT_SIGHT.search(text) else set()
-    if "docker" not in text or not names:
+    text, strict = _executed_text(cmd), _protected_projects()
+    erases, changes = _LIVE_AT_SIGHT.search(text), _CHANGE_AT_SIGHT.search(text)
+    if strict and any(all(word.search(link) for word in _DOCKER_SERVICE_AT_SIGHT) for link in re.split(r"[\n;|&]", text)):
+        return True
+    if not ("docker" in text or strict and (_STRICT_AT_SIGHT.search(text) or _RUNS_VARIABLE.search(text))) or not (erases or changes):
         return False
+    if strict and _STRICT_AT_SIGHT.search(text) and _UNSEEN_AT_SIGHT.search(text):
+        return True
+    names = strict
+    if erases:
+        live = _live_project()
+        names = {name.lower() for name in live.projects | live.containers | live.volumes}
     places = f"{text}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}".lower()
     return any(re.search(rf"(?:(?<![a-z0-9])|(?<=\s-p)){re.escape(name)}(?![a-z0-9])", places) for name in names)
 
 
 def _docker_at_sight(cmd: str) -> bool:
-    куски = [к for к in re.split(r"[\n;|&]", cmd) if "docker" in к]
-    return any(_ТОМА_НА_ВИД.search(к) for к in куски) or _live_project_at_sight(cmd) or (
-        any(_ПОДЪЁМ_НА_ВИД.search(к) for к in куски) and bool(имена_продукта() or путь_продукта()))
+    куски = [к for к in re.split(r"[\n;|&]", _executed_text(cmd)) if "docker" in к]
+    return any(_words_in_order(к, words) for к in куски for words in _ТОМА_НА_ВИД) or _live_project_at_sight(cmd) or (
+        any(_words_in_order(к, _ПОДЪЁМ_НА_ВИД) for к in куски) and bool(имена_продукта() or путь_продукта() or _protected_projects()))
 
 
 # Помощнику чужое место закрыто целиком, а цель по словам не судится: любое удаление — отказ с просьбой повторить.
@@ -131,6 +306,7 @@ _УДАЛЯЕТ_НА_ВИД = re.compile(r"\b(?:rm|unlink|rmdir|shred|rmtree)\b|
 def _необратимое_на_вид(cmd: str) -> bool:
     cmd = _без_продолжений(cmd)
     текст = f"{cmd}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}"
+    executed = _executed_text(cmd)
     return bool(re.search(r"\bgit\b", cmd) and re.search(r"\b(?:push|send-pack)\b", cmd)
                 or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ_НА_ВИД.search(cmd)
                 or _ОБРЫВ_СМЕНЫ_НА_ВИД.search(cmd) or _сброс_на_вид(cmd)
@@ -139,4 +315,6 @@ def _необратимое_на_вид(cmd: str) -> bool:
                 or ПОМОЩНИК and _УДАЛЯЕТ_НА_ВИД.search(cmd)
                 or re.search(_STOP_VERB, cmd) and re.search(_CONTAINER_LIST, cmd)
                 or _СТИРАЕТ_НА_ВИД.search(cmd) and _ДАННЫЕ_НА_ВИД.search(текст)
-                or any(корень in текст for корень in _защищённые_корни()))
+                or any(корень in текст for корень in _защищённые_корни())
+                or _link_at_sight(executed) or _path_at_sight(executed) or _ledger_write(cmd)
+                or печать_секрета(heredoc_вырезан(cmd)) or pack_bans(cmd))

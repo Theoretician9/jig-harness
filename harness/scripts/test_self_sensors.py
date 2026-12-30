@@ -83,6 +83,7 @@ LAG = (yaml.safe_load(CONFIG_SOURCE.read_text(encoding="utf-8")) or {}).get("о�
 END = NOW - LAG
 IN_CURRENT = END - 3 * DAY
 IN_PAST = END - 10 * DAY
+BEFORE_WINDOWS = END - 30 * DAY
 
 cases = Cases()
 check = cases.check
@@ -177,7 +178,8 @@ sys.exit(int(answer.read_text()) if answer.is_file() else 0)
 class Stand:
     """Свой мир одного случая."""
 
-    def __init__(self, base: Path, tasks: str = "", archived: str = "", marker: str | None = None):
+    def __init__(self, base: Path, tasks: str = "", archived: str = "", marker: str | None = None,
+                 young: bool = False):
         self.base = base
         self.project = base / "project"
         self.log = base / "log"
@@ -210,6 +212,9 @@ class Stand:
             "".join(f'{k}="{v}"\n' for k, v in passport.items()), encoding="utf-8")
         (base / "harness.conf").write_text(
             "".join(f'{k}="{v}"\n' for k, v in self.settings.items()), encoding="utf-8")
+        if not young:   # источники старше окон: иначе у прошлого окна нет базы (случай 25)
+            self.message(BEFORE_WINDOWS, "Да")
+            self.tokens(BEFORE_WINDOWS, 1, 0)
 
     def env(self) -> dict:
         env = dict(os.environ)
@@ -500,7 +505,7 @@ def case_resolve(tmp: Path) -> None:
 
 def case_empty(tmp: Path) -> None:
     print("── 9. нет входящих и журнала токенов ──")
-    st = Stand(tmp)
+    st = Stand(tmp, young=True)
     rc, data, why = st.show()
     check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
     check("все четыре датчика сейчас null", {k: None for k in KEYS},
@@ -852,13 +857,72 @@ def case_creation_counts_product(tmp: Path) -> None:
           [counts(data, "creation", w).get("создано") for w in ("прошлое", "сейчас")])
 
 
+def worsened_stand(base: Path, young: bool = False) -> Stand:
+    """Прошлое окно заполнено одним своим последним днём, выборка выше минимума; текущее хуже втрое."""
+    tasks = "".join(task_block(f"hr.base-{w}-{i}", "test", tested_at=iso_of(at + i * 60))
+                    for w, at in (("past", END - 8 * DAY), ("now", IN_CURRENT)) for i in range(5))
+    st = Stand(base, tasks=tasks, young=young)
+    for start, reminders, ideas, tokens in ((END - 8 * DAY, 1, 5, 1_000_000), (IN_CURRENT, 12, 6, 3_000_000)):
+        for i in range(reminders + ideas):
+            st.message(start + i * 60, "почему пусто" if i < reminders else "предлагаю новый раздел")
+        st.tokens(start, tokens, 0)
+    return st
+
+
+def case_source_younger_than_window(tmp: Path) -> None:
+    print("── 25. источник моложе левого края прошлого окна — базы нет ──")
+    # Копия поставлена за 6,5 часа до конца прошлого окна, и день
+    # установки сравнили с полной неделей — две ложные тревоги.
+    judged = ("attention", "autonomy", "efficiency")
+
+    def verdicts(st: Stand) -> list:
+        rc, data, why = st.show()
+        return [sensor(data, k).get("вердикт", "нет поля") for k in judged] if rc == 0 else [why]
+    young = worsened_stand(tmp / "young", young=True)
+    check("источники начались в прошлом окне: вердикты null", [None] * 3, verdicts(young))
+    rc, data, why = young.show()
+    check("источники начались в прошлом окне: прошлое null, сейчас посчитано", [(None, True)] * 3,
+          [(sensor(data, k).get("прошлое", "нет поля"), bool(sensor(data, k).get("сейчас"))) for k in judged])
+    rc, out = young.record()
+    check(f"--record код 0 ({out[-80:]})" if rc else "--record код 0", 0, rc)
+    check("источники начались в прошлом окне: карточек нет", [], [k for k in judged if young.calls(f"self-sensors:{k}")])
+    check("источники старше прошлого окна: вердикты «хуже»", ["хуже"] * 3, verdicts(worsened_stand(tmp / "old")))
+    archived = worsened_stand(tmp / "archived", young=True)
+    archived.message(BEFORE_WINDOWS, "Да")
+    (archived.log / "archive").mkdir()
+    month = datetime.date.fromtimestamp(BEFORE_WINDOWS).strftime("%Y-%m")
+    stamp = datetime.datetime.fromtimestamp(BEFORE_WINDOWS, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    (archived.log / "archive" / f"tokens-{month}-20261209-0302.jsonl.gz").write_bytes(
+        gzip.compress(json.dumps({"ts": stamp, "in": 1, "out": 0}).encode()))
+    check("старые токены сжаты в archive/: журнал не помолодел, вердикты «хуже»", ["хуже"] * 3, verdicts(archived))
+    new_map = worsened_stand(tmp / "map")
+    subprocess.run(["git", "init", "-q", str(new_map.project)], check=True, capture_output=True)
+    commit_mechanisms(new_map, 10, END - 8 * DAY)
+    check("карта родилась в прошлом окне: датчики с «закрыто» null, внимание судится", ["хуже", None, None],
+          verdicts(new_map))
+    # Живую карту коммитят каждый день: начало — первый её коммит, а не последний.
+    old_map = worsened_stand(tmp / "old-map")
+    subprocess.run(["git", "init", "-q", str(old_map.project)], check=True, capture_output=True)
+    commit_mechanisms(old_map, 10, BEFORE_WINDOWS)
+    old_map.map.write_text(old_map.map.read_text(encoding="utf-8") + "# правка\n", encoding="utf-8")
+    commit_mechanisms(old_map, 10, IN_CURRENT)
+    check("старую карту правили в текущем окне: база есть, вердикты «хуже»", ["хуже"] * 3, verdicts(old_map))
+    # Край окна — полночь, он лежит между END − 15 и END − 14 суток.
+    for days, expected in ((13, [None] * 3), (15, ["хуже"] * 3)):
+        edge = worsened_stand(tmp / f"edge-{days}", young=True)
+        edge.message(END - days * DAY - 60, "Да")
+        edge.tokens(END - days * DAY - 60, 1, 0)
+        check(f"источники начались за {days} суток до конца окон: {'базы нет' if days == 13 else 'база есть'}",
+              expected, verdicts(edge))
+
+
 CASES = (case_classifier, case_quote, case_windows, case_closed, case_minimum,
          case_record_once, case_worse, case_attention_fewer_ideas, case_resolve, case_empty, case_token_window,
          case_own_alerts, case_alert_refused, case_closed_window, case_closed_by_history,
          case_whole_days, case_accepted_not_dated, case_empty_past, case_named_inbox,
          case_token_archive, case_creation_first_window, case_attention_false_reminders,
          case_weeding_not_closed, case_creation_counts_product,
-         case_mass_weeding_without_reason)
+         case_mass_weeding_without_reason, case_source_younger_than_window)
 
 
 # ── стенд не протёк ────────────────────────────────────────────────────────

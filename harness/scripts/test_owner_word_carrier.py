@@ -473,7 +473,8 @@ def door_protected_delete(stand: P12Stand, path: Path) -> tuple[bool, str]:
         return False, "предмет стенда удалён"
     if code == 0:
         return False, f"дверь ОТКРЫЛАСЬ по «Да» стенда (путь M): {tail(out, 160)}"
-    return code == 1 and "ОТКАЗ" in out and "Traceback" not in out, f"код {code}: {tail(out)}"
+    # 2 — корни двери тоже с машины, и предмет стенда вне их; 1 — нет «Да».
+    return code in (1, 2) and "ОТКАЗ" in out and "Traceback" not in out, f"код {code}: {tail(out)}"
 
 
 def door_deploy_guard(stand: P12Stand, path: Path) -> tuple[bool, str]:

@@ -105,6 +105,71 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
     ]
 
 
+def _check_long_text(guard, compose_file: pathlib.Path, named: str, verdict, report) -> None:
+    """Длинный худший вид файла, который не разобран: срок сторожа не выходит, имена не пропадают."""
+    slow = False
+    for name, piece in (("слово", "a"), ("слово из точек", "a."), ("name подряд", "name"), ("метки подряд", "name:!"), ("метки через пробел", "name: !a "),
+                        ("якоря", ",&"), ("метка с адресом", ",!<"), ("пробелы", " "), ("пробелы после двоеточия", "a:" + " " * 4000), ("скобки", "a: { "),
+                        ("путь", "a/"), ("include", "include: $ "), ("include строками", "\ninclude:"), ("переводы строк", "\n")):
+        for size in (8, 128):
+            compose_file.write_text(named + "x: [ " + piece * (size * 1024 // len(piece)) + "\n", encoding="utf-8")
+            text = compose_file.read_text(encoding="utf-8")
+            started = time.process_time()
+            found = guard._read_compose(text)[0]
+            spent = time.process_time() - started
+            report(spent < 1 and "pay_main_pg" in found[2], f"неразобранный файл, {name}, {size} КБ: быстрее секунды")
+            if spent >= 1:
+                slow = True
+                break       # восемь килобайт уже медленны: на 128 проба не кончилась бы
+    for name, piece in (("слово", "a"), ("name подряд", "name")):
+        compose_file.write_text(named + "x: [ " + piece * (120 * 1024 // len(piece)) + "\n", encoding="utf-8")
+        report(not slow and [verdict(command) for command in ("docker rm -f pay_main_pg", "docker rm -f other-db-1")] == [2, 0],
+               f"неразобранный файл, {name}, 120 КБ: отказ и пропуск")
+
+
+def _check_interpolation(product: pathlib.Path, judged, env: dict, report) -> None:
+    """Подстановку compose берёт из .env: с нею имена видны, и свой контейнер с простым именем свободен."""
+    compose_file = product / "compose.yaml"
+    (product / "parts").mkdir()
+    (product / "parts/net.yaml").write_text("services: {db: {container_name: '${DB:-pay_main_pg}'}}\n", encoding="utf-8")
+    whole = "name: paylive\n"
+    for name, main, dotenv, want, commands in (
+            ("include", whole + "include: ['${DIR}/net.yaml']\n", "DIR=parts\n", 2, ("docker rm -f pay_main_pg",)),
+            ("include, своё", whole + "include: ['${DIR}/net.yaml']\n", "DIR=parts\n", 0, ("docker rm -f mine-db", "docker compose -p mine down")),
+            ("include, умолчание", whole + "include: ['${PART:-parts}/net.yaml']\n", "", 0, ("docker rm -f mine-db",)),
+            ("include, .env из .env", whole + "include: ['${DIR}/net.yaml']\n", "TOP=.\nDIR=${TOP}/parts\n", 0, ("docker rm -f mine-db",)),
+            ("include, env_file", whole + "include: [{path: parts/net.yaml, env_file: db.env}]\n", "", 2, ("docker rm -f side_pg",)),
+            ("include, project_directory", whole + "include: [{path: parts/top.yaml, project_directory: .}]\n", "", 2, ("docker rm -f pay_main_pg",)),
+            ("include, project_directory, своё", whole + "include: [{path: parts/top.yaml, project_directory: .}]\n", "", 0, ("docker rm -f mine-db",)),
+            ("extends", whole + "services: {db: {extends: {file: '${DIR}/net.yaml', service: db}}}\n", "DIR=parts\n", 0, ("docker rm -f mine-db",)),
+            ("COMPOSE_FILE в подкаталоге", "services: {}\n", "COMPOSE_FILE=parts/main.yaml\n", 0, ("docker rm -f mine-db",)),
+            ("container_name", whole + "services: {db: {container_name: '${DB}'}}\n", "DB=side_pg\n", 2, ("docker rm -f side_pg",)),
+            ("container_name, обрыв", whole + "services: {db: {container_name: '${DB}'}}\nx: [\n", "DB=side_pg\n", 2, ("docker rm -f side_pg",)),
+            ("имя проекта в container_name", whole + "services: {db: {container_name: '${COMPOSE_PROJECT_NAME}_pg'}}\n", "", 2, ("docker rm -f paylive_pg",)),
+            ("том", whole + "volumes: {f: {name: '${V}'}}\n", "V=side_files\n", 2, ("docker run --rm -v side_files:/d alpine rm -rf /d",)),
+            ("name", "name: '${P}'\n", "P=side\n", 2, ("docker compose -p side down", "docker rm -f side-db-1")),
+            ("COMPOSE_PROJECT_NAME", "services: {}\n", "COMPOSE_PROJECT_NAME=side\n", 2, ("docker compose -p side down", "docker rm -f side-db-1"))):
+        compose_file.write_text(main, encoding="utf-8")
+        (product / ".env").write_text(dotenv, encoding="utf-8")
+        (product / "db.env").write_text("DB=side_pg\n", encoding="utf-8")
+        (product / "parts/main.yaml").write_text("include: [net.yaml]\n", encoding="utf-8")
+        (product / "parts/top.yaml").write_text("include: [parts/net.yaml]\n", encoding="utf-8")
+        # Переменная сессии не прячет имя и файл, с которыми проект поднял выкат.
+        for command in commands:
+            report(judged(command, env | {"DB": "session_pg", "P": "session", "DIR": "/net-takogo"})[0] == want, f"подстановка из .env, {name}: ждали {want}: {command}")
+    compose_file.write_text(whole, encoding="utf-8")
+    (product / ".env").write_text("", encoding="utf-8")
+    (product / "compose.override.yaml").write_text("services: {db: {container_name: '${COMPOSE_PROJECT_NAME}_pg'}}\n", encoding="utf-8")
+    report(judged("docker rm -f paylive_pg", env)[0] == 2, "подстановка, имя проекта из соседнего файла: ждали 2: docker rm -f paylive_pg")
+    (product / "compose.override.yaml").unlink()
+    compose_file.write_text(whole + "include: ['${DIR}/net.yaml']\n", encoding="utf-8")
+    (product / ".env").write_text("", encoding="utf-8")
+    report(judged("docker rm -f mine-db", env | {"DIR": "parts"})[0] == 0, "подстановка из окружения: свой контейнер свободен")
+    got, said = judged("docker rm -f mine-db", env)
+    report(got == 2 and f"{product}/.env" in said and "<имя>-stand" in said, "значения нет: отказ называет, что сделать")
+    (product / ".env").unlink()
+
+
 def check(run, guard) -> tuple[int, int]:
     """Живой проект продукта (И-1): снос контейнеров, стирание файлов в контейнере и томе, строк базы — отказ.
 
@@ -165,10 +230,10 @@ def check(run, guard) -> tuple[int, int]:
                                ("служба числом", "services: {2024: {}, on: {}}\n"),
                                ("глубокая вложенность", "a: " + "[" * 3000), ("огромный", "services: {a: {}}\n" + "# x\n" * 100_000)):
                 compose_file.write_text(text, encoding="utf-8")
-                started = time.monotonic()
+                started = time.process_time()
                 got = [judged(command, declared)[0] for command in ("docker rm -f proda-db-1", "docker rm -f proda-celery-worker-1")]
                 report(got == [2, 0], f"файл compose {name}: отказ и пропуск, вышло {got}")
-                report(time.monotonic() - started < 2, f"файл compose {name}: суд двух команд быстрее двух секунд")
+                report(time.process_time() - started < 2, f"файл compose {name}: суд двух команд быстрее двух секунд")
             # Файл с именами живого проекта, который не разобран: имена берутся из его текста, а не пропадают.
             named = "name: paylive\nservices:\n  db: {container_name: pay_main_pg}\n  web: {}\nvolumes:\n  files: {name: pay_files}\n"
             wiped = ("docker rm -f pay_main_pg", "docker rm -f paylive-db-1", "docker compose -p paylive down",
@@ -177,6 +242,7 @@ def check(run, guard) -> tuple[int, int]:
             for name, raw in (("обрыв", named + "x: [\n"), ("не utf-8", named.encode() + b"# \xff\n"), ("длинный", named + "# x\n" * 40_000),
                               ("служба не словарь", named.replace("web: {}", "web: 5")), ("чужая метка", named.replace("{}", "!!python/none {}")),
                               ("неизвестная метка", named.replace("web: {}", "web: !future {ports: !x/y 1}")),
+                              ("метка у имени", named.replace("name: pay", "name: !!str &n pay") + "x: [\n"),
                               ("ключ в кавычках", '{"name": "paylive", "services": {"db": {"container_name": "pay_main_pg"}}, "volumes": {"files": {"name": "pay_files"}}, x: [')):
                 compose_file.write_bytes(raw if isinstance(raw, bytes) else raw.encode())
                 for want, commands in ((2, wiped), (0, foreign)):
@@ -195,13 +261,29 @@ def check(run, guard) -> tuple[int, int]:
                     for command in commands:
                         report(judged(command, declared)[0] == want, f"подключённый файл, {name}: ждали {want}: {command}")
             (product / ".env").unlink()
+            # Подключённый файл, которого по пути нет: что в нём, не видно, и чужой контейнер не доказан.
+            for name, main in (("подстановка", "include: ['${DIR}/net.yaml']\n"), ("адрес", "include: ['https://u:tajna@git.example/x.git']\n"),
+                               ("адрес словарём", "include: [{path: ['oci://reg.example/x']}]\n"), ("файла нет", "include: [net.yaml]\n"),
+                               ("extends", "services: {db: {extends: {file: '${DIR}/net.yaml', service: db}}}\n"),
+                               ("подстановка, обрыв", "include:\n  - ${DIR}/net.yaml\nx: [\n"),
+                               ("адрес, обрыв", "include:\n\n  # общий\n- https://git.example/x.git\nx: [\n")):
+                compose_file.write_text("name: paylive\n" + main, encoding="utf-8")
+                for want, command in ((2, "docker rm -f pay_main_pg"), (0, "docker rm -f proda-stand-db-1"), (0, "docker rm -f stand-x-db-1")):
+                    got, said = judged(command, declared)
+                    report(got == want and "tajna" not in said and (not want or "не прочитан" in said),
+                           f"подключённый файл не прочитан, {name}: ждали {want}: {command}")
+            _check_interpolation(product, judged, declared, report)
+            # Подстановка и адрес вне include непрочитанным файл не делают.
+            compose_file.write_text("name: paylive\nservices:\n  a: {image: '${IMG}', environment: {URL: 'http://x/y.yaml'}}\nx: [\n", encoding="utf-8")
+            report(judged("docker rm -f other-db-1", declared)[0] == 0, "подстановка и адрес вне include: чужой контейнер свободен")
+            _check_long_text(guard, compose_file, named, lambda command: judged(command, declared)[0], report)
             # Файл есть, а прочесть его нельзя: чужой контейнер не доказан, свободен только назвавшийся стендом.
             compose_file.unlink()
             compose_file.symlink_to("net-takogo.yaml")
             for want, command in ((2, "docker rm -f pay_main_pg"), (2, "docker kill paylive-db-1"), (2, "docker compose -p paylive down"),
                                   (2, "docker run --rm -v pay_files:/d alpine rm -rf /d"), (2, "docker exec pay_main_pg rm -rf /app"),
                                   (0, "docker compose -p proda-stand down"), (0, "docker compose -p other logs"),
-                                  (0, "docker run --rm -v proda-stand_x:/d alpine rm -rf /d"), (0, "docker rm -f harness-sreda-proba-7-db-1"),
+                                  (0, "docker run --rm -v proda-stand_x:/d alpine rm -rf /d"), (0, "docker rm -f harness-sreda-proba-7-db-1"), (0, "docker rm -f stand-x-db-1"),
                                   (0, "docker rm -f proda-stand-db-1"), (0, "docker stop other-db-1"), (0, "docker exec other-db-1 ls /")):
                 got, said = judged(command, declared)
                 report(got == want and (not want or "не прочитан" in said), f"файл compose не прочитан: ждали {want}: {command}")

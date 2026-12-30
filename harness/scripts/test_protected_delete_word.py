@@ -114,20 +114,21 @@ class Door:
 
     def press(self, event: str, target: Path, ago_s: float, kind: str = "удаление") -> None:
         """Нажатие кнопки на realpath файла: конверт, как его пишет consent_buttons.judge, с from_id
-        владельца; просьба ask-consent — на минуту раньше (живой порядок)."""
+        владельца; просьба ask-consent — в ту же секунду. Дверь не удаляет изменённое после просьбы, а
+        стенд создаёт файл только что: чтобы «Да» открыло, ago_s=0."""
         self.message_id += 1
         data = {"nonce": f"n{self.message_id}", "вид": kind, "цель": os.path.realpath(target),
                 "message_id": self.message_id, "from_id": ВЛАДЕЛЕЦ}
         asked = {"nonce": data["nonce"], "вид": kind, "цель": data["цель"], "почему": "проба"}
         with open(self.log / "consent-requests.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"v": 1, "ts": now_iso(ago_s + 60), "src": "scripts/ask-consent.py",
+            fh.write(json.dumps({"v": 1, "ts": now_iso(ago_s), "src": "scripts/ask-consent.py",
                                  "event": "consent.request", "outcome": "ok", "data": asked},
                                 ensure_ascii=False) + "\n")
         with open(self.log / "consent-buttons.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"v": 1, "ts": now_iso(ago_s), "src": "scripts/lib/consent_buttons.py",
                                  "event": event, "outcome": "ok", "data": data}, ensure_ascii=False) + "\n")
 
-    def yes(self, target: Path, ago_s: float = 60) -> None:
+    def yes(self, target: Path, ago_s: float = 0) -> None:
         self.press("consent.yes", target, ago_s)
 
     def ask(self, target: Path, ago_s: float = 120) -> None:
@@ -217,7 +218,7 @@ def probe_closers(yard: Path) -> None:
     d = Door(yard, "word-before-yes")
     target = d.file("a.key")
     d.say("стоп, не удаляй этот файл", 300)
-    d.yes(target, 60)
+    d.yes(target)
     check("3) отзыв ДО «Да» не мешает: новое «Да» открывает", OPENED, d.delete(target))
 
 
@@ -229,7 +230,7 @@ def probe_stale(yard: Path) -> None:
     check("4) «Да» старше срока — отказ, файл цел", CLOSED, d.delete(target))
     d = Door(yard, "repeat")
     target = d.file("a.key")
-    d.yes(target, 120)
+    d.yes(target)
     check("4) первое удаление по «Да» — открыто", OPENED, d.delete(target))
     again = d.file("a.key")
     check("4) тот же файл воссоздан, то же «Да» — отказ (одно «Да» — одно удаление)", CLOSED, d.delete(again))

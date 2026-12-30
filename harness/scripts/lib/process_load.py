@@ -44,6 +44,7 @@ TRANSCRIPT_TAIL = 256 * 1024
 # а trigger-runner пишет решение каждой строки таблицы каждую минуту (~13 МБ в сутки).
 RUN_FILES = ("process-load", "process-runs", "trigger-runner")
 EVENT_DAY = re.compile(r'\{"ts": "(\d{4}-\d\d-\d\d)T')
+TOKEN_MONTH = re.compile(r"tokens-(\d{4}-\d\d)[-.]")
 UNDETERMINED = "не определён"
 UNDETERMINED_RETRY_S = 600
 
@@ -837,6 +838,25 @@ def launch_counts(pointers: dict, now: float, hours: float) -> dict:
     return runs
 
 
+def token_month_texts(logs, month: str) -> list:
+    """Тексты журнала токенов за месяц: сжатые части из archive/, затем живой файл."""
+    archived = sorted(glob.glob(os.path.join(logs, "archive", f"tokens-{month}-*.jsonl.gz")))
+    return [*(gzip.decompress(Path(p).read_bytes()).decode("utf-8", "replace") for p in archived),
+            read_text(os.path.join(logs, f"tokens-{month}.jsonl"))]
+
+
+def tokens_started(logs) -> float | None:
+    """Момент первого события журнала токенов, архив в счёт; событий нет — None."""
+    names = (os.path.basename(p) for folder in (logs, os.path.join(logs, "archive"))
+             for p in glob.glob(os.path.join(folder, "tokens-*.jsonl*")))
+    for month in sorted({found[1] for name in names if (found := TOKEN_MONTH.match(name))}):
+        moments = [parse_ts(event.get("ts")) for text in token_month_texts(logs, month)
+                   for event in jsonl_rows(text.splitlines())]
+        if known := [m for m in moments if m is not None]:
+            return min(known)
+    return None
+
+
 def token_events(logs, since: float, now: float) -> list:
     """События tokens-YYYY-MM.jsonl с ts ≥ since. Читаются файлы месяцев окна (с запасом в сутки на пояс);
     символлинк tokens.jsonl не читается: это тот же файл, окно вышло бы вдвое.
@@ -848,11 +868,8 @@ def token_events(logs, since: float, now: float) -> list:
         day += 86400
     events, first_day = [], dt.datetime.fromtimestamp(since - 86400, dt.timezone.utc).strftime("%Y-%m-%d")
     for month in sorted(months):
-        archived = sorted(glob.glob(os.path.join(logs, "archive", f"tokens-{month}-*.jsonl.gz")))
-        texts = [gzip.decompress(Path(p).read_bytes()).decode("utf-8", "replace") for p in archived]
-        texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")))
         # День виден в строке без разбора JSON; сутки запаса — на пояс.
-        lines = (line for text in texts for line in text.splitlines()
+        lines = (line for text in token_month_texts(logs, month) for line in text.splitlines()
                  if not (day := EVENT_DAY.match(line)) or day[1] >= first_day)
         for event in jsonl_rows(lines):
             moment = parse_ts(event.get("ts"))

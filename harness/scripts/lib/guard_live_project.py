@@ -3,6 +3,7 @@
 Отдельно не импортируется: точка входа исполняет её в своём пространстве имён по кортежу PARTS.
 Боевой проект назван именами продукта и его каталогом; продукт не объявлен — правила молчат.
 """
+import collections
 import typing
 
 _SQL_CLIENTS = frozenset({"psql", "mysql", "mariadb", "sqlite3"})
@@ -18,17 +19,22 @@ _COMPOSE_MAX_BYTES = 128 * 1024
 # `docker ps` без фильтра, отданный целиком: в $(…), в `…` или через xargs.
 _EVERY_CONTAINER = _CONTAINER_LIST + r"(?:\s+(?:-[aq]+|--all|--quiet|--no-trunc))*(?=\s*(?:[)`]|\|\s*xargs\b))"
 _COMPOSE_CONTAINERS = r"\bdocker(?:\s+|-)compose\b[^|;&\n)`]*?\sps\b"
-# Имена в тексте файла compose, который не разобран: метка и якорь перед значением — не имя.
-_NAME_VALUE = r"""name["']?\s*:\s*(?:[!&]\S*\s+)*["']?([\w.-]+)"""
+# Имена в тексте файла compose, который не разобран. Поиск идёт по тексту один раз: срок сторожа вышел бы на длинном
+# слове, поэтому слово берётся только с его начала. Метка и якорь перед значением — не имя, их снимает _YAML_MARK.
+_YAML_MARK = re.compile(r"""(?<![^\s:,\[{])(?:!<[^>\s]{0,200}>|[!&][^\s,{}\[\]"']*)""")
+_NAME_VALUE = r"""name["']?\s*:\s*["']?([\w.-]+)"""
 _CONTAINER_NAMES = re.compile("container_" + _NAME_VALUE)
 _PROJECT_NAMES = re.compile(r"""^\ufeff?\{?\s?["']?""" + _NAME_VALUE, re.MULTILINE)
-_VOLUME_NAMES = re.compile(r"(?<!\w)" + _NAME_VALUE + r"""|([\w.-]+)["']?\s*:\s*\{?\s*["']?external\b""")
+_VOLUME_NAMES = re.compile(r"(?<!\w)" + _NAME_VALUE + r"""|(?<![\w.-])([\w.-]+)["']?\s*:\s*(?:\{\s*)?["']?external\b""")
+_YAML_PATHS = re.compile(r"(?<![\w./-])[\w./-]+\.ya?ml\b")
+# Ключ include и строки под ним: с отступом, пунктом списка, комментарием или пустые.
+_INCLUDE_BLOCK = re.compile(r"""\binclude["']?[ \t]*:.*(?:\n(?:[ \t#-].*)?(?=\n|\Z))*""")
 _REMOVE_VERB = re.compile(rf"docker\s+(?:container\s+)?(?!{_REREAD_KILL})(?:rm|kill)\b")
 
 
 class _Live(typing.NamedTuple):
     """Имена живого проекта: проекты compose, службы, контейнеры и тома, названные в его файлах прямо.
-    `unread` — файлы compose, которых прочесть нельзя: чей контейнер, по ним не видно."""
+    `unread` — файлы compose, которых прочесть нельзя либо чей include ведёт неизвестно куда: чей контейнер, не видно."""
     projects: set[str]
     services: set[str]
     containers: set[str]
@@ -51,7 +57,7 @@ def _names_in_spec(spec: dict) -> tuple[set[str], ...]:
     """Проект, службы, контейнеры и тома разобранного файла compose."""
     services, volumes = spec.get("services") or {}, spec.get("volumes") or {}
     name = str(spec.get("name") or "")
-    return ({name if "$" in name else _имя_compose(name)}, set(map(str, services)),
+    return ({name}, set(map(str, services)),
             {str(service.get("container_name") or "") for service in services.values() if service},
             {str(volume.get("name") or key) for key, volume in volumes.items()
              if volume and (volume.get("name") or volume.get("external"))})
@@ -59,28 +65,59 @@ def _names_in_spec(spec: dict) -> tuple[set[str], ...]:
 
 def _names_in_text(text: str) -> tuple[set[str], ...]:
     """То же из текста файла, который не разобран: лишнее имя запретит лишнее, пропавшее сотрёт данные."""
+    text = _YAML_MARK.sub("", text)
     return (set(map(_имя_compose, _PROJECT_NAMES.findall(text))), set(re.findall(r"[\w.-]+", text)),
             set(_CONTAINER_NAMES.findall(text)), {word for pair in _VOLUME_NAMES.findall(text) for word in pair})
 
 
-def _linked_files(spec: dict) -> list[str]:
-    """Файлы, которые compose подключает из этого: include и extends."""
-    entries = [entry.get("path") if isinstance(entry, dict) else entry for entry in spec.get("include") or []]
-    entries += [service["extends"].get("file") for service in (spec.get("services") or {}).values()
+class _Linked(typing.NamedTuple):
+    """Файл, который compose подключает из другого; каталог и env_file бывают только у include."""
+    path: str
+    folder: str = ""
+    env_files: tuple[str, ...] = ()
+
+
+def _linked_files(spec: dict, values: dict[str, str]) -> list[_Linked]:
+    """Файлы, которые compose подключает из этого: include и extends, с раскрытой подстановкой."""
+    def filled(value) -> tuple[str, ...]:
+        return tuple(_interpolated(str(word), values) for word in (value if isinstance(value, list) else [value]) if word)
+
+    entries = [entry if isinstance(entry, dict) else {"path": entry} for entry in spec.get("include") or []]
+    entries += [{"path": service["extends"].get("file")} for service in (spec.get("services") or {}).values()
                 if service and isinstance(service.get("extends"), dict)]
-    return [str(path) for entry in entries for path in (entry if isinstance(entry, list) else [entry]) if path]
+    return [_Linked(path, "".join(filled(entry.get("project_directory"))), filled(entry.get("env_file")))
+            for entry in entries for path in filled(entry.get("path"))]
 
 
-def _read_compose(text: str) -> tuple[tuple[set[str], ...], list[str]]:
-    """(имена, подключённые файлы) файла compose; не разобран или слишком длинный — по его тексту."""
+def _with_dotenv(values: dict[str, str], *files: str) -> dict[str, str]:
+    """Значения подстановок, дополненные из файлов .env; уже известное важнее."""
+    found: dict[str, str] = {}
+    known = collections.ChainMap(values, found, os.environ)
+    for path in files:
+        for name, value in (_dotenv(path) or {}).items():
+            found[name] = _interpolated(value, known)
+    return {**found, **values}
+
+
+def _links_in_text(text: str) -> tuple[list[_Linked], bool]:
+    """(пути, есть ли include с подстановкой или адресом) из текста файла, который не разобран."""
+    return [*map(_Linked, _YAML_PATHS.findall(text))], any("$" in block or "://" in block for block in _INCLUDE_BLOCK.findall(text))
+
+
+def _read_compose(text: str, folder: str = "", values: dict[str, str] | None = None) -> tuple[tuple[set[str], ...], list[_Linked], bool]:
+    """(имена, подключённые файлы, потерян ли из них хоть один) файла compose в каталоге `folder`.
+
+    Не разобран или слишком длинный — по его тексту: там имя файла бывает и не ссылкой, отсутствие ничего не значит."""
+    values = values or {}
     try:
         if len(text) > _COMPOSE_MAX_BYTES:
             raise ValueError("файл длиннее предела")
         import yaml_fast
         spec = yaml_fast.load_compose(text) or {}
-        return _names_in_spec(spec), _linked_files(spec)
+        linked = _linked_files(spec, values)
+        return _names_in_spec(spec), linked, not all(os.path.lexists(os.path.join(folder, link.path)) for link in linked)
     except Exception:      # чужой вид файла не роняет сторожа
-        return _names_in_text(text), re.findall(r"[\w./-]+\.ya?ml\b", text)
+        return _names_in_text(_interpolated(text, values)), *_links_in_text(text)
 
 
 def _live_project(names: set[str] | None = None) -> _Live:
@@ -89,29 +126,56 @@ def _live_project(names: set[str] | None = None) -> _Live:
     home = путь_продукта()
     if not live.projects or not home:
         return live
-    listed = (_dotenv(os.path.join(home, ".env")) or {}).get("COMPOSE_FILE", "").split(":")
-    waiting, seen = [os.path.join(home, name) for name in (*_COMPOSE_FILES, *listed) if name], set()
+    # Живой проект поднял выкат, а не эта сессия: .env продукта важнее её окружения, а имя судится и с ним, и без него.
+    dotenv = _with_dotenv({}, os.path.join(home, ".env"))
+    project = dotenv.get("COMPOSE_PROJECT_NAME", "")
+    live.projects.update({_имя_compose(project)} - {""})
+    listed = dotenv.get("COMPOSE_FILE", "").split(":")
+    paths = [os.path.join(home, name) for name in (*_COMPOSE_FILES, *listed) if name]
+    waiting, seen = [(path, os.path.dirname(path), dotenv) for path in reversed(paths)], set()
     while waiting:
-        path = os.path.normpath(waiting.pop())
+        path, folder, dotenv = waiting.pop()
+        values = {**os.environ, **dotenv}
+        path = os.path.normpath(path)
         if path in seen or not os.path.lexists(path):
             continue
         seen.add(path)
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
-                found, linked = _read_compose(fh.read())
+                found, linked, lost = _read_compose(fh.read(), folder, values)
         except OSError:
             live.unread.add(path)
             continue
-        waiting += [os.path.join(os.path.dirname(path), name) for name in linked]
-        for known, words in zip(live, found):
-            known |= {word for word in words if word and "$" not in word}
+        if lost:            # сам адрес не называем: в нём бывает пароль
+            live.unread.add(f"подключённый из {path}")
+        named = {_имя_compose(_interpolated(name, known)) for name in found[0] for known in (dotenv, values)} - {""}
+        # Имя проекта compose подставляет сам: из .env, иначе из name:, иначе по каталогу.
+        project = project or min(named, default="")
+        own_name = {"COMPOSE_PROJECT_NAME": project or _имя_compose(os.path.basename(home))}
+        readings = ({**dotenv, **own_name}, {**values, **own_name})
+        for link in linked:
+            linked_path = os.path.join(folder, link.path)
+            linked_folder = os.path.join(folder, link.folder) if link.folder else os.path.dirname(linked_path)
+            env_files = [os.path.join(folder, name) for name in link.env_files] or [os.path.join(linked_folder, ".env")]
+            waiting.append((linked_path, linked_folder, _with_dotenv(dotenv, *env_files)))
+        live.projects.update(named)
+        for kept, words in zip(live[1:], found[1:]):
+            kept |= {name for word in words for known in readings if (name := _interpolated(word, known)) and "$" not in name}
     return live
 
 
 def _maybe_live(name: str, live: _Live) -> bool:
     """Файл compose не прочитан, а по имени проекта, контейнера или тома не видно, что это стенд."""
-    return bool(name and live.unread) and not name.startswith(("-", *door_subjects.PROBE_PREFIXES)) \
+    return bool(name and live.unread) and not name.startswith(("-", *_ONE_OFF)) \
         and not re.search(r"[-_]stand(?![a-zA-Z0-9])", name)
+
+
+def _unread_note(live: _Live) -> str:
+    if not live.unread:
+        return ""
+    return (f"Файл compose продукта не прочитан ({', '.join(sorted(live.unread))}): чьё это, не видно.\n"
+            f"Чтобы сторож его прочёл: переменные из include и extends запиши в {путь_продукта()}/.env теми значениями,\n"
+            "с которыми проект поднят, а файл по адресу положи на диск и подключи путём. До того свободны контейнеры и проекты stand-<имя> и <имя>-stand.\n")
 
 
 def _live_container(name: str, live: _Live) -> bool:
@@ -332,7 +396,6 @@ def live_project_refusal(cmd: str, место: str | None = "") -> str | None:
     if not damage:
         return None
     action, loss = damage
-    unread = f"Файл compose продукта не прочитан ({', '.join(sorted(live.unread))}): чьё это, не видно.\n" if live.unread else ""
-    return (f"«{action}» {_LIVE_REFUSALS[loss]}{unread}"
+    return (f"«{action}» {_LIVE_REFUSALS[loss]}{_unread_note(live)}"
             "Кнопки «Да» на эту команду нет: дверь удаления открывает только пути и тома.\n"
             "Если это правда нужно, команду выполняет сам владелец на сервере.")

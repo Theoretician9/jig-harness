@@ -35,6 +35,7 @@ def _files(yard: pathlib.Path) -> dict[str, str]:
         "live/unnamed.yaml": "services: {}\n", "live/names.env": "COMPOSE_PROJECT_NAME=shop\n",
         "dotenv/compose.yaml": "services: {}\n", "dotenv/.env": "COMPOSE_PROJECT_NAME=shop\n",
         "own/compose.yaml": "name: mine\nservices: {x: {volumes: !override ['./x:/x', 'cache:/c'], ports: !reset [], env_file: .env}}\nvolumes: {cache: {}}\n",
+        "own/from.yaml": "name: mine\nservices: {x: {volumes_from: ['container:main_pg']}}\n",
         "live/root-live.env": f"ROOT={yard}/srv\n", "live/root-empty.env": "ROOT=\n", "live/root-stand.env": f"ROOT='{yard}/stand'  # свой\n",
         "live/volumes.yaml": "x-a: &a\n  volumes:\n    - {type: bind, source: '${ROOT}/shop-data/postgres', target: /x}\n"
                              "services:\n  postgres:\n    <<: *a\n",
@@ -144,6 +145,35 @@ def check(run, guard) -> tuple[int, int]:
             report(judged("docker stop other-db-1", strict)[0] == 2, "второй проект списка через запятую тоже боевой")
             got, said = judged(f"echo x > {yard}/conf/shop-etc/keys/imya-klyucha-777", strict)
             report(got == 2 and "imya-klyucha-777" not in said, "отказ не печатает имя файла (И-3)")
+            # Файл compose продукта не прочесть: контейнер, про который не видно, что он чужой, — невидимая цель.
+            product_file = yard / "product/compose.yaml"
+            readable = product_file.read_text(encoding="utf-8")
+            hidden = ("docker stop main_pg", "docker restart main_pg", "docker restart -t 5 main_pg", "docker exec main_pg ls", "docker exec -it /main_pg sh",
+                      "docker pause main_pg", "docker cp main_pg:/x .", "docker container stop main_pg", "docker stop mine-db-1 main_pg",
+                      "docker run --rm --volumes-from main_pg alpine ls", "docker run --rm --network container:main_pg alpine id",
+                      "docker stop $(docker ps -q --filter name=^main_pg$)", "echo main_pg | xargs docker stop", "N=main_pg; docker stop $N",
+                      "bash -c 'docker stop main_pg'", "docker compose -f own/from.yaml up -d")
+            foreign = ("docker stop mine-db-1", "docker restart mine_db_1", "docker exec mine-db-1 ls", "docker stop stand-x-db-1", "docker stop shop-stand-db-1",
+                       "docker exec main-stand ls", "docker stop throwaway-pg", "docker compose -p mine stop", "docker compose -p stand-x exec db ls",
+                       "docker stop $(docker ps -q --filter name=^stand-)", 'docker exec "$OWN_DB" ls', "docker stop $(docker run -d alpine)",
+                       "docker logs main_pg", "docker network rm mine-net", "docker run --rm --name mine alpine ls", "docker ps -a", "docker start --help")
+            for name, spoil in (("прочитан", None), ("оборванная ссылка", lambda: (product_file.unlink(), product_file.symlink_to("net.yaml"))),
+                                ("include с подстановкой", lambda: (product_file.unlink(), product_file.write_text("name: shop\ninclude: ['${D}/a.yaml']\n", encoding="utf-8")))):
+                if spoil:
+                    spoil()
+                for want, commands in ((2, hidden), (0, foreign)):
+                    for command in commands:
+                        got, said = judged(command, strict)
+                        report(got == want and (not want or SIGN in said and (not spoil or "не прочитан" in said)),
+                               f"файл compose, {name}: ждали {want}: {command}")
+            # Имя из соседнего прочитанного файла боевое, хотя само оно похоже на чужое.
+            product_file.unlink()
+            product_file.symlink_to("net.yaml")
+            (yard / "product/compose.override.yaml").write_text("services: {side: {container_name: side-db-1}}\n", encoding="utf-8")
+            report(judged("docker stop side-db-1", strict)[0] == 2, "файл compose не прочитан, имя названо в соседнем: docker stop side-db-1")
+            (yard / "product/compose.override.yaml").unlink()
+            product_file.unlink()
+            product_file.write_text(readable, encoding="utf-8")
             os.chdir(yard / "srv/shop-data")
             report(judged("touch x", strict)[0] == 2, "запись из каталога внутри защищённого пути")
             os.chdir(yard)

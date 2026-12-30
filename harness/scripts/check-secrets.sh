@@ -55,11 +55,12 @@ export LC_ALL=C.UTF-8
 # пароля: построчный поиск склеить литералы не может, а такой обрубок адресом без
 # хоста не бывает.
 # В обрубке «\n», «\r», «\t» — знак перевода строки, а не буква пароля:
-# адрес с портом 18080 и «\n» перед кавычкой пароля не несёт. С «@» судятся все знаки.
+# адрес с портом 18080 и «\n» перед кавычкой пароля не несёт. Текст за этим знаком паролю
+# тоже не принадлежит, но и не прячет пароль, стоящий до него. С «@» судятся все знаки.
 DSN='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:([^$/{<@[:space:]"'"'"'*;][^@/[:space:]"'"'"';]*)?([A-Za-z][^@/[:space:]"'"'"';]*[0-9]|[0-9][^@/[:space:]"'"'"';]*[A-Za-z])[^@/[:space:]"'"'"';]*@'
 # Обратная черта в скобках удвоена: git grep читает её там как экранирование, bash — буквально.
 DSN_ZNAK='([^\\@/[:space:]"'"'"';]|\\[^nrt@/[:space:]"'"'"';])'
-DSN_OBRUBOK='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:(([^\\$/{<@[:space:]"'"'"'*;]|\\[^nrt@/[:space:]"'"'"';])'"$DSN_ZNAK"'*)?([A-Za-z]'"$DSN_ZNAK"'*[0-9]|[0-9]'"$DSN_ZNAK"'*[A-Za-z])'"$DSN_ZNAK"'*(\\[nrt]?)*["'"'"']'
+DSN_OBRUBOK='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:(([^\\$/{<@[:space:]"'"'"'*;]|\\[^nrt@/[:space:]"'"'"';])'"$DSN_ZNAK"'*)?([A-Za-z]'"$DSN_ZNAK"'*[0-9]|[0-9]'"$DSN_ZNAK"'*[A-Za-z])'"$DSN_ZNAK"'*(\\([nrt][^@/[:space:]"'"'"';]*)?)*["'"'"']'
 PATTERNS=(
     -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"'$/{<[:space:]][^"'"'"'[:space:]]{5,}'
     -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*[^"'"'"'$/{<+(*[:space:]-][^][()"'"'"'[:space:]]{3,}[0-9][^][()"'"'"'[:space:]]*([[:space:]]|$)'
@@ -1275,14 +1276,18 @@ SHIM
             printf '%s\n' "printf 'SITE_URL=http://127.0.0.1:18080\\r\\n' > .env"  # не-секрет: стенд
             printf '%s\n' "printf 'URL=postgresql://app:Hunt3rPass77@db:5432/app\\n' > .env"  # не-секрет: стенд
             printf '%s\n' "printf 'URL=postgresql://app:Hunt3rPass77\\n' > .env"  # не-секрет: стенд
+            # После \n — ещё текст: пароль перед ним остаётся паролем, порт — портом.
+            printf '%s\n' "printf 'URL=postgresql://app:Hunt3rPass77\\nMODE=prod' > .env"  # не-секрет: стенд
+            printf '%s\n' "printf 'URL=postgresql://app:Hunt3rPass77\\r\\nMODE=prod\\n' > .env"  # не-секрет: стенд
+            printf '%s\n' "printf 'SITE_URL=http://127.0.0.1:18080\\nMODE=prod2\\n' > .env"  # не-секрет: стенд
         } > "$T/baza.py"
         git -C "$T" add baza.py >/dev/null 2>&1
         local vyvod n; vyvod=$(run_scan "$T" all "" "$KONF_PUSTOJ" 2>&1 || true)
         rm -f "$T/baza.py"; git -C "$T" rm -q --cached baza.py
-        for n in 1 2 3 11 12; do
+        for n in 1 2 3 11 12 13 14; do
             printf %s "$vyvod" | grep -q "baza.py:$n: dsn" || { echo "  пароль адреса базы в строке $n не пойман"; return 1; }
         done
-        if printf %s "$vyvod" | grep -qE 'baza.py:([4-9]|10):'; then
+        if printf %s "$vyvod" | grep -qE 'baza.py:([4-9]|10|15):'; then
             echo "  адрес без пароля принят за секрет"; return 1
         fi
     }

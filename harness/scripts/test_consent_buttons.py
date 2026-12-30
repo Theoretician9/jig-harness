@@ -1562,10 +1562,12 @@ class Door:
         return path
 
     def decide(self, event: str, target: Path, ago_s: float) -> None:
-        """Решение без поля «вид» (старая форма = удаление); просьба ask-consent — на минуту раньше."""
+        """Решение без поля «вид» (старая форма = удаление); просьба ask-consent — в ту же секунду.
+
+        Дверь не удаляет изменённое после просьбы, а стенд создаёт файл только что: чтобы «Да» открыло, ago_s=0."""
         data = {"nonce": secrets.token_urlsafe(16), "цель": os.path.realpath(target),
                 "message_id": 4000 + int(ago_s), "from_id": OWNER}
-        self.ask(target, ago_s + 60, data["nonce"])
+        self.ask(target, ago_s, data["nonce"])
         with open(self.buttons, "a", encoding="utf-8") as fh:
             fh.write(envelope("scripts/lib/consent_buttons.py", event, now_iso(ago_s), data) + "\n")
 
@@ -1591,7 +1593,7 @@ def probe_door(yard: Yard) -> None:
     a = d.file("a.txt")
     rc, _ = d.delete(a)
     check("7) контроль: без слова и без кнопки — отказ, файл цел", (1, True), (rc, a.exists()))
-    d.decide(YES,a, 30)
+    d.decide(YES,a, 0)
     rc, out = d.delete(a)
     copies = list((d.backups / "секреты-удалённые").glob("a.txt.*"))
     check("7а) «да» на путь: удалён (код 0)", (0, False), (rc, a.exists()))
@@ -1627,12 +1629,12 @@ def probe_door(yard: Yard) -> None:
     check("7д) «Да», затем «Нет» вторым запросом — отказ", (1, True), (rc, f.exists()))
     g = d.file("g.txt")
     d.decide(NO,g, 90)
-    d.decide(YES,g, 30)
+    d.decide(YES,g, 0)
     rc, _ = d.delete(g)
     check("7д) контроль: «Нет», затем «Да» — удалён (судится последнее)", (0, False), (rc, g.exists()))
 
     h = d.file("h.txt")
-    d.decide(YES,h, 30)
+    d.decide(YES,h, 0)
     rc_dry, _ = d.delete(h, "--сухо")
     check("7е) --сухо: код 0, файл цел", (0, True), (rc_dry, h.exists()))
     rc, _ = d.delete(h)
@@ -1646,11 +1648,11 @@ def probe_door(yard: Yard) -> None:
     long_ago = time.time() - 40 * 86400
     old_copy = d.file("staraja.dump", d.backups)
     os.utime(old_copy, (long_ago, long_ago))
-    d.decide(YES,old_copy, 30)
+    d.decide(YES,old_copy, 0)
     rc, _ = d.delete(old_copy)
     check("7з) копия старше порога по кнопке удалена", (0, False), (rc, old_copy.exists()))
     fresh = d.file("svezhaja.dump", d.backups)
-    d.decide(YES,fresh, 30)
+    d.decide(YES,fresh, 0)
     rc, _ = d.delete(fresh)
     # Кнопка снимает порог возраста (спека §2): «Да» названо на этот самый файл.
     check("7з) свежая копия: «Да» кнопкой на неё снимает порог возраста", (0, False), (rc, fresh.exists()))
@@ -2107,7 +2109,8 @@ def probe_kind_door(yard: Yard) -> None:
     rc, _ = d.delete(a)
     check("в8а) «Да» вида «пуш» с целью = путь файла — отказ, файл цел", (1, True), (rc, a.exists()))
     b = d.file("v8-b.txt")
-    button(d.log, YES, "удаление", os.path.realpath(b), 30)
+    # Просьба — сейчас: файл стенда создан только что, а изменённое после просьбы дверь не удаляет.
+    button(d.log, YES, "удаление", os.path.realpath(b), 0, asked_before=0)
     rc, _ = d.delete(b)
     check("в8б) охранный: «Да» вида «удаление» на путь — удалён", (0, False), (rc, b.exists()))
 

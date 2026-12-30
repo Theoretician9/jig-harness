@@ -607,7 +607,8 @@ class ProtectedDeleteDoor(Door):
 
     def call(self, st):
         rc, out, _ = st.door(PROTECTED_DELETE, str(st.target))
-        return rc == 0, out
+        # «Изменён после вопроса» — согласие дверь открыло, удержала сверка содержимого: закрытием кнопки это не считать.
+        return rc == 0 or "изменён после вопроса" in out, out
 
     def subject(self, st):
         return os.path.realpath(st.target)
@@ -707,7 +708,8 @@ def probe_door(yard: Yard, door: Door) -> None:
     if needs_subject_first(door):
         door.call(st)
         named = st.rewrite_subject()[1]
-    st.yes(door.kind, door.subject(st))
+    # Просьба — сейчас: предмет стенда создан только что, а изменённое после просьбы дверь не удаляет.
+    st.button(YES, door.kind, door.subject(st), 0, asked_ago=0)
     opened, out = door.call(st)
     live = verdict(f"{door.name}: 2) «Да» кнопкой на предмет → открыто{tag(door)}", opened,
                    "кнопка «Да» дверь не открыла" + ("" if named else "; дверь не назвала предмет запросом"),

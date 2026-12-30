@@ -341,14 +341,48 @@ def judged(rule: dict, raw: dict, values: dict, threshold: float) -> str | None:
     return word
 
 
+def map_started(world: World) -> float | None:
+    """Момент первого коммита живой карты; нет git или коммита — None."""
+    live_map = world.maps[0]
+    stamps = subprocess.run(["git", "-C", str(live_map.parent), "log", "--first-parent", "--format=%ct",
+                             "--", live_map.name],
+                            capture_output=True, text=True).stdout.split()
+    return float(stamps[-1]) if stamps else None
+
+
+def messages_started(world: World) -> float | None:
+    moments = map(received_at, (world.log / "inbox" / "обработано").glob("*.txt"))
+    return min((m for m in moments if m is not None), default=None)
+
+
+# Источник → (когда начался, какие счёты даёт). «создано» судит mechanisms_at, а «сломано» —
+# журнал событий беды: его первая запись говорит о первой беде, а не о начале учёта.
+SOURCES = (
+    (messages_started, ("напоминания", "идеи", "сообщения")),
+    (lambda world: process_load.tokens_started(str(world.log)), ("токены",)),
+    (map_started, ("закрыто",)),
+)
+
+
+def drop_partial_base(world: World, past: dict) -> None:
+    """Источник начался позже левого края прошлого окна — окно неполное, базы нет: счёт None.
+    Начало — первая уцелевшая запись: после чистки прошлое окно неполно так же, как у новой
+    копии, и база возвращается сама, когда край окна её минует. Пустой источник не судится."""
+    for started, fields in SOURCES:
+        start = started(world)
+        if start is not None and start > world.windows["прошлое"][0]:
+            past.update(dict.fromkeys(fields))
+
+
 def window_counts(world: World) -> tuple[dict, int]:
     """Сырые счёты обоих окон по всем источникам; вторым — задач закрыто без даты."""
     closed, product, undated = closed_counts(world)
     parts = {"закрыто": closed, "токены": token_counts(world),
              "создано": created_counts(world, product), "сломано": broken_counts(world)}
     messages = message_counts(world)
-    return {w: {**messages[w], **{name: part[w] for name, part in parts.items()}}
-            for w in world.windows}, undated
+    counts = {w: {**messages[w], **{name: part[w] for name, part in parts.items()}} for w in world.windows}
+    drop_partial_base(world, counts["прошлое"])
+    return counts, undated
 
 
 def measure(world: World) -> dict:

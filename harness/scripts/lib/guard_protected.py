@@ -50,6 +50,7 @@ class _Scene(typing.NamedTuple):
     reads: dict[str, list]
     place: str | None
     paths: bool             # названы ли в команде защищённые пути: без этого путей не судим
+    product: _Live          # живой проект продукта: `unread` непуст — не все его контейнеры известны
     judged: set             # уже судимые вложенные команды с их каталогом и значениями переменных
 
 
@@ -75,6 +76,14 @@ def _target(word: str, scene: _Scene) -> str | None:
         return _HIDDEN if not known or any(project.startswith(known.lower()) for project in scene.projects) else None
     is_id = re.fullmatch(r"[0-9a-f]{2,64}", word) and (re.search(r"\d", word) or len(word) >= 12)
     return _HIDDEN if is_id or not re.fullmatch(r"[\w.-]+", word) else None
+
+
+def _container_target(word: str, scene: _Scene) -> str | None:
+    """То же о контейнере. Файл compose продукта не прочитан — свободны стенд и `<чужой проект>-<служба>-<номер>`."""
+    danger = _target(word, scene)
+    if danger or word == _OWN or not _maybe_live(name := word.lstrip("/"), scene.product):
+        return danger
+    return None if re.fullmatch(r"[^-_].*([-_]).+\1\d+\$?", name) else _HIDDEN
 
 
 def _worst(dangers) -> str | None:
@@ -127,7 +136,7 @@ def _own_pattern(pattern: str, scene: _Scene) -> bool:
     if _protected_name(literal, scene):
         return False
     if pattern.startswith("^"):
-        return bool(literal) and _target(literal + "$", scene) is None
+        return bool(literal) and _container_target(literal + "$", scene) is None
     return literal.startswith(_ONE_OFF) or bool(re.search(r"\w[-_]stand(?![a-zA-Z0-9])", literal))
 
 
@@ -267,7 +276,7 @@ def _shared(value: str, scene: _Scene) -> str | None:
     """--network, --pid, --ipc: чужое пространство имён даёт тот же доступ, что вход в контейнер."""
     kind, colon, name = value.partition(":")
     if kind == "container" and colon:
-        return _worst(_target(word, scene) for word in _expanded(name, scene))
+        return _worst(_container_target(word, scene) for word in _expanded(name, scene))
     return _PROTECTED if _protected_name(value, scene) else None
 
 
@@ -283,7 +292,7 @@ def _run_danger(options: list[tuple[str, str]], place: str | None, scene: _Scene
         elif flag in ("--network", "--net", "--pid", "--ipc", "--uts"):
             dangers.append(_HOST if flag == "--pid" and value == "host" else _shared(value, scene))
         elif flag == "--volumes-from":
-            dangers += [_target(word, scene) for word in _expanded(value.split(":")[0], scene)]
+            dangers += [_container_target(word, scene) for word in _expanded(value.split(":")[0], scene)]
         elif flag == "--name":
             dangers.append(_PROTECTED if _protected_name(value, scene) else None)
         elif flag == "--env-file":
@@ -338,7 +347,8 @@ def _docker_danger(argv: list[str], env: dict[str, str], place: str | None, scen
         # Локальную сторону судит правило путей.
         words = [word.split(":")[0] for word in words if re.match(r"[^/.:][^/:]*:", word)]
     devices = [value.rpartition("device=")[2] for _, value in options if "device=" in value]
-    return _worst([*(_target(found, scene) for word in words for found in _expanded(word, scene)),
+    judge = _container_target if group in ("", "container") else _target
+    return _worst([*(judge(found, scene) for word in words for found in _expanded(word, scene)),
                    *(_source_danger(path, place, scene) for path in devices)])
 
 
@@ -457,14 +467,16 @@ def protected_refusal(cmd: str, место: str | None = "") -> str | None:
         return None
     product = _live_project(_product_names())
     # Имена из файлов compose продукта боевые, только когда продукт и есть защищённый проект.
-    names = product.containers | product.volumes if product.projects & projects else set()
+    # Файл не прочитан — имя проекта могло пропасть вместе с ним.
+    names = product.containers | product.volumes if product.projects & projects or product.unread else set()
     own = {name for name in re.findall(r"\w+", conf.get("PROTECTED_PROJECTS_OWN_VARS") or "")
            if not re.search(_CHANGES_VARIABLE.format(re.escape(name)), cmd)}
     place = (МЕСТО_СЕССИИ or os.getcwd()) if место == "" else место
-    danger = _strict_danger(cmd, place, _Scene(projects, names, roots, own, {}, [], {}, place, paths, set()))
+    danger = _strict_danger(cmd, place, _Scene(projects, names, roots, own, {}, [], {}, place, paths, product, set()))
     if not danger:
         return None
     return (_STRICT_REFUSALS[danger].format(root=f" ({', '.join(roots)})" if roots else "") + "\n"
+            f"{_unread_note(product) if danger == _HIDDEN else ''}"
             "Свободно: смотреть (ps, logs, stats, port, events, inspect), стенды stand-<имя> и <имя>-stand, свой контейнер по имени.\n"
             "Цель называй прямо: docker rm -f <имя>, --filter name=^<приставка>, docker compose -p <стенд> …\n"
             "Изменить боевой проект — только ./scripts/deploy.sh; кнопки «Да» у этого правила нет.")

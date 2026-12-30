@@ -116,14 +116,14 @@ def request(log: Path, kind: str, target: str, ago_s: float, nonce: str = "") ->
                             ensure_ascii=False) + "\n")
 
 
-def button(log: Path, event: str, kind: str | None, target: str, ago_s: float) -> None:
+def button(log: Path, event: str, kind: str | None, target: str, ago_s: float, asked_before: float = 60) -> None:
     """Решение владельца в журнале кнопок стенда; kind=None — запись старой формы без вида.
 
-    Живой порядок: просьба ask-consent на минуту раньше нажатия.
+    Живой порядок: просьба ask-consent на asked_before секунд раньше нажатия.
     """
     data = {"nonce": secrets.token_urlsafe(16), "цель": target, "message_id": 5000 + int(ago_s),
             "from_id": OWNER}
-    request(log, kind or "удаление", target, ago_s + 60, data["nonce"])
+    request(log, kind or "удаление", target, ago_s + asked_before, data["nonce"])
     if kind is not None:
         data["вид"] = kind
     with open(log / "consent-buttons.jsonl", "a", encoding="utf-8") as fh:

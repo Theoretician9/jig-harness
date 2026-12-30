@@ -96,8 +96,9 @@
     - 's@^        if above:$@        if False:@'
     - 's@^                and not any(Path(path).is_relative_to(entry.resolve()) for path in removed)$@@'
     - 's@^                and backup_age.is_ready(entry)):$@                ):@'
-    - 's@ in linked else info.st_ctime)$@ in linked else info.st_mtime)@'
-    - 's@^            linked.add((info.st_dev, info.st_ino))$@            pass@'
+    - 's@ == content else info.st_ctime)$@ == content else info.st_mtime)@'
+    - 's@^            linked.setdefault(inode, content)$@            pass@'
+    - 's@ if linked.get(inode) == content else @ if info.st_nlink > 1 else @'
     - 's@^    if (log / FOLDER).is_symlink():$@    if False:@'
     - 's@if OWN_FILE.fullmatch(old.name) and @if @'
     мутация_случай:
@@ -109,6 +110,7 @@
     - 'свежая не дописана'
     - 'файл переписан, дата возвращена'
     - 'две жёсткие ссылки одного файла: удалены обе'
+    - 'файл с двумя жёсткими ссылками переписан, дата возвращена'
     - 'каталог списков — ссылка на секреты'
     - 'отживший список снят, чужой файл цел'
   scripts/test_delete_list_door.py#owner:
@@ -127,7 +129,7 @@
     - '«оставь первые два» без имени'
   scripts/test_delete_list_door.py#door:
     механизм: scripts/protected-delete.py
-    доказательство: python3 scripts/test_delete_list_door.py --случай форма --случай свежая --случай слепок --случай изменён --случай окружение
+    доказательство: python3 scripts/test_delete_list_door.py --случай один --случай две-просьбы --случай форма --случай свежая --случай слепок --случай изменён --случай окружение
     подмена: из-копии
     мутация:
     - 's@^        if not any(_внутри(Path(path), root) for root in real_roots):$@        if False:@'
@@ -135,12 +137,22 @@
     - 's@^    while цель_копии.exists():.*$@    while False:@'
     - 's@^    trouble = changed(path)$@    trouble = ""@'
     - 's@^        roots = корни_установки(слово_вл.конфиг_права("install.conf"), knobs)$@        roots = корни_установки()@'
+    - 's@ asked_at(folder, goal, pressed.get("nonce"))$@ pressed["когда"] + 86400@'
+    - 's@^                and nonce and row.get("nonce") == nonce and row.get("цель") == goal), default=0.0)$@                and row.get("цель") == goal), default=0.0) and max(слово_вл._времена_просьб(folder, "удаление", goal))@'
+    - 's@^    if not shown:$@    if False:@'
+    - 's@^    if not knobs:$@    if False:@'
+    - 's@цель(order.names\[path\], order.roots@цель(path, order.roots@'
     мутация_случай:
     - 'данные по имени вне корней'
     - 'свежей копии нет'
     - 'три секрета с одним именем: три слепка'
     - 'каталог слепков в одном списке с секретом: содержимое секрета сохранено'
-    - 'чужой паспорт в окружении: слепки сняты, след на машине'
+    - 'чужой паспорт в окружении: слепки сняты, след на машине (путей 1)'
+    - 'секрет переписан, дата возвращена после «Да»: код 2'
+    - '«Да» на старом вопросе, файл изменён между просьбами: код 2, целы все (путей 1)'
+    - '«Да» под просьбой, которой нет в журнале: код 2, цел, назван выход'
+    - 'harness.conf машины не прочитан: код 1, цел, файл назван'
+    - 'секрет через ссылку: без слепка не удалён'
   scripts/test_dir_delete_door.py#guard:
     механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_data.py]
     доказательство: python3 scripts/test_dir_delete_door.py
@@ -171,7 +183,7 @@
     - '6) ссылку со слэшем'
     - '7) слепок этого секрета снят'
     - '7) каталог данных с secrets внутри'
-    - '7) данные, внутри которых корень защиты'
+    - '7) данные, внутри которых проект по паспорту машины'
     - '6) по «Да» — удаляет'
   # Части сторожа команд: негодная — отказ, и до копии точка входа без частей не доезжает.
   scripts/hooks/test_guard_entry.py#parts:
@@ -6314,10 +6326,18 @@
     - 's/^        if имя\[:2\] in с_доводом and len(имя) > 2:.*$/        if False:/'
     - 's/re.search(r"\\bexecute\\b.*", sql, /re.search("execute", sql, /'
     - 's/^\(_REREAD_KILL = .*(?!\[.w-\])\).*$/\1"/'
-    - 's/^        return _names_in_text(text), .*$/        return (set(),) * 4, []/'
+    - 's/^        return _names_in_text(_interpolated(text, values)), .*$/        return (set(),) * 4, [], False/'
     - 's/^            live.unread.add(path)$/            pass/'
-    - 's/^        waiting += .*$/        pass/'
+    - 's/^        for link in linked:$/        for link in []:/'
     - 's/ any(_внутри(где, .* for где in (место, \*места_файлов)))$/ _внутри(место, os.path.realpath(путь)))/'
+    - 's/^        if lost: .*$/        if False:/'
+    - 's/^    return \[\*map(_Linked, _YAML_PATHS.findall(text))\], any(.*$/    return [*map(_Linked, _YAML_PATHS.findall(text))], False/'
+    - 's/|(?<!\[\\w.-\])(/|(/'
+    - 's/^    text = _YAML_MARK.sub("", text)$/    pass/'
+    - 's/^        values = {\*\*os.environ, \*\*dotenv}$/        values = {**dotenv, **os.environ}/'
+    - 's/, filled(entry.get("env_file")))$/, ())/'
+    - 's/^    live.projects.update({_имя_compose(project)} - {""})$/    pass/'
+    - 's/ for known in readings if (name := / for known in readings[1:] if (name := /'
     мутация_случай:
     - "живой проект: ждали=2 получили=0  'docker compose -p proda down'"
     - "живой проект: ждали=2 получили=0  'docker rm -f proda-db-1'"
@@ -6337,6 +6357,14 @@
     - 'файл compose не прочитан: ждали 2: docker rm -f pay_main_pg'
     - 'подключённый файл, include: ждали 2: docker rm -f pay_main_pg'
     - 'несколько файлов, ждали 2: docker compose -f /b.yaml'
+    - 'подключённый файл не прочитан, подстановка: ждали 2: docker rm -f pay_main_pg'
+    - 'подключённый файл не прочитан, подстановка, обрыв: ждали 2: docker rm -f pay_main_pg'
+    - 'неразобранный файл, слово, 8 КБ: быстрее секунды'
+    - 'файл compose, метка у имени: ждали 2: docker rm -f pay_main_pg'
+    - 'подстановка из .env, include, своё: ждали 0: docker rm -f mine-db'
+    - 'подстановка из .env, include, env_file: ждали 2: docker rm -f side_pg'
+    - 'подстановка из .env, COMPOSE_PROJECT_NAME: ждали 2: docker compose -p side down'
+    - 'подстановка из .env, include: ждали 2: docker rm -f pay_main_pg'
   # Строгий режим PROTECTED_PROJECTS: каждое правило снято по одному.
   scripts/hooks/test_guard_bash.py#protected_projects:
     механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_protected_paths.py, scripts/lib/guard_release.py, scripts/lib/guard_syntax.py]
@@ -6366,6 +6394,10 @@
     - 's/^    scene.substitutions.extend(\(.*\))$/    scene.substitutions[:] = [\1]/'
     - 's/^        stops = _SERVICE_STOPS .*$/        stops = False/'
     - 's/ or _внутри(root, here) and os.path.relpath(root, here).split("\/")\[0\] in cmd for root in roots)$/ for root in roots)/'
+    - 's/^    return None if re.fullmatch(r"\[^-_\].*$/    return None/'
+    - 's/^    judge = _container_target if .*$/    judge = _target/'
+    - 's/ if product.projects & projects or product.unread else set()$/ if product.projects \& projects else set()/'
+    - 's/dangers += \[_container_target(str(name)/dangers += [_target(str(name)/'
     мутация_случай:
     - "строгий режим: ждали=2 получили=0  'docker stop shop-postgres-1'"
     - "строгий режим: ждали=2 получили=0  'docker rm -f \"$NAME\"'"
@@ -6390,6 +6422,10 @@
     - 'X=$(docker run -d alpine); docker stop $C"'
     - "строгий режим: ждали=2 получили=0  'systemctl stop docker'"
     - "строгий режим: ждали=2 получили=0  'cp a conf/shop-etc/b'"
+    - 'строгий режим: файл compose, оборванная ссылка: ждали 2: docker stop main_pg'
+    - 'строгий режим: файл compose, оборванная ссылка: ждали 2: docker exec main_pg ls'
+    - 'файл compose не прочитан, имя названо в соседнем: docker stop side-db-1'
+    - 'файл compose, оборванная ссылка: ждали 2: docker compose -f own/from.yaml up -d'
   # Каталог, откуда зовут compose, назван именем продукта: без -p это боевой проект.
   scripts/hooks/test_guard_bash.py#compose_namesake:
     механизм: scripts/lib/guard_release.py
@@ -9506,6 +9542,10 @@
     - 's@^            weeded |= weeded_by_mass(world, newly)$@            pass@'
     - 's@ if not ALERT_CARD.search(task)}$@}@'
     - 's@ and rule.get("хуже_при_росте_счёта"):$@ and False:@'
+    - 's@^        if start is not None and start > world.windows\["прошлое"\]\[0\]:$@        if False:@'
+    - 's@^    (map_started, ("закрыто",)),$@@'
+    - 's@float(stamps\[-1\])@float(stamps[0])@'
+    - 's@^        if start is not None and start > world.windows\["прошлое"\]\[0\]:$@        if start is not None and start > world.windows["прошлое"][0] + 5 * DAY:@'
     мутация_случай:
     - 'внимание 0.17 → 0.67: вердикт «хуже»'
     - 'второй отвечает «уже есть»'
@@ -9521,6 +9561,10 @@
     - 'закрыто 8: малая пачка 4, тревоги 3 и карточка с кодом; 20 писем не в счёте'
     - 'закрыто 8: малая пачка 4, тревоги 3 и карточка с кодом; 20 писем не в счёте'
     - 'напоминания 11 → 9, идеи 22 → 10: вердикт «в пороге»'
+    - 'источники начались в прошлом окне: вердикты null'
+    - 'карта родилась в прошлом окне: датчики с «закрыто» null, внимание судится'
+    - 'старую карту правили в текущем окне: база есть, вердикты «хуже»'
+    - 'источники начались за 13 суток до конца окон: базы нет'
   harness/../scripts/test_self_sensors.py:
     # Данные датчиков self-sensors.yaml: маркер «почему» и порядок дат «закрыта».
     механизм: harness/config/self-sensors.yaml
@@ -13353,7 +13397,8 @@
     - 's/|\[0-9\]\[^@\/\[:space:\]/|[^@\/[:space:]/'
     - 's/^    "dsn|\$DSN|\$DSN_OBRUBOK"$/    "net|net-takogo-shablona"/'
     - 's/^DSN_ZNAK=.*$/DSN_ZNAK=./'
-    - 's/(\\\\\[nrt\]?)\*//'
+    - 's/(\\\\(\[nrt\]\[^@.*)?)\*//'
+    - 's/(\[nrt\]\[^@.*)?)\*/[nrt]?)*/'
     - 's/^export LC_ALL=C.UTF-8$/true/'
     - 's/^export LC_ALL=C.UTF-8$/export LC_ALL=C/'
     - 's/\[ "\$kod" = 0 \] || { echo "  LC_ALL=/[ "$kod" != 0 ] || { echo "  LC_ALL=/'
@@ -13383,6 +13428,7 @@
     - 'M25 находка не называет вид dsn: «selftest 33/33»'
     - 'порт и перевод строки в кавычках снова пароль: «пароль в адресе базы»'
     - 'пароль перед переводом строки не судится: «пароль в адресе базы»'
+    - 'пароль перед переводом строки и текстом не судится: «пароль в адресе базы»'
     - 'M26 локаль снята, гейт берёт LC_ALL=C вызывающего: «selftest 34/34: локаль вызывающего»'
     - 'M27 гейт закрепляет LC_ALL=C вместо C.UTF-8: «selftest 34/34: локаль вызывающего»'
     - 'M28 случай 34 перевёрнут, здоровая локаль C.UTF-8 судится красной: «selftest 34/34»'
@@ -14467,8 +14513,8 @@
     доказательство: python3 scripts/./test_protected_delete_word.py
     подмена: из-копии
     мутация:
-    - 's@^    открыто, причина = слово_вл.судить_кнопкой("удаление", os.path.realpath(кандидат))$@    открыто, причина = True, "проба: суд снят"@'
-    - 's@^        след({"ts": time.strftime@        (lambda *_: None)({"ts": time.strftime@'
+    - 's@ if ask else слово_вл.судить_кнопкой("удаление", order.goal)$@ if ask else (True, "проба: суд снят")@'
+    - 's@^    след({\*\*row, "вид": kind, "копия": str(saved)}, order.logs)$@    pass@'
     мутация_случай:
     - '1) дверь не спрашивает судью — текст владельца удаляет файл'
     - '4) удаление не оставило следа — то же «Да» удаляет воссозданный файл'
@@ -15016,7 +15062,7 @@
     - 's/counted = \[v for i, v in runs.items() if i not in constant\]/counted = list(runs.values())/'
     - 's/^        if alive(pid, started):$/        if True:/'
     - 's/^            tear(ident, pid, started)$/            pass/'
-    - 's/^        texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")))$/        texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")) + (read_text(os.path.join(logs, "tokens.jsonl")) if month == max(months) else ""))/'
+    - 's/ in token_month_texts(logs, month) for line in / in [*token_month_texts(logs, month), read_text(os.path.join(logs, "tokens.jsonl")) if month == max(months) else ""] for line in /'
     - 's/^    if path.name.startswith("agent-"):$/    if False:/'
     мутация_случай:
     - '§В.3 п.3 разрешитель отдаёт claude-session до проверки headless (голова демона — в сессию)'
@@ -22818,6 +22864,109 @@
     - '--selftest-devmap — отказ'
     - 'процесс сторожа, помощник, текст отказа называет обёртку'
     - 'голый python3 scripts/test_x.py — отказ'
+  # Запасные суды сторожа: необратимое, отменённое полным судом, отменяют и по сроку, и после падения.
+  scripts/hooks/test_guard_bash.py#fallback:
+    механизм: [scripts/lib/guard_sight.py]
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай запасной
+    подмена: из-копии
+    мутация:
+    - 's@link.translate(_QUOTES_AT_SIGHT)@link@'
+    - 's@ or restart_in_command(visible, cmd) or@ or@'
+    - 's@or _CHANNEL_AT_SIGHT.match(link) or@or@'
+    - 's@ or _CYRILLIC_AT_SIGHT.match(link)$@@'
+    - 's@or CLAUDE_МИМО_НОСИТЕЛЯ.search(visible) or@or@'
+    - 's@ or имя_кириллицей(visible))$@)@'
+    - 's@or TELEGRAM_CHANNEL.search(cmd) or TELEGRAM_MCP.search(cmd) or MCP_MUTATE.search(cmd)$@@'
+    - 's@or _link_at_sight(executed) or@or@'
+    - 's@ or _path_at_sight(executed) or@ or@'
+    - 's@path_at_sight(executed) or _ledger_write(cmd)$@path_at_sight(executed)@'
+    - 's@or печать_секрета(heredoc_вырезан(cmd)) or@or@'
+    - 's@^\(                or печать_секрета(.*\) or pack_bans(cmd))$@\1)@'
+    - 's@(?:rmi|image\\s+(?:rm|remove))@(?:image\\s+(?:rm|remove))@'
+    - 's@(?:rmi|image\\s+(?:rm|remove))@(?:rmi)@'
+    - 's@\\sprune\\b", r"@\\sprunX\\b", r"@'
+    - 's@r"\\scp(?=\\s)", r@r"\\scX(?=\\s)", r@'
+    - 's@^    (_SQL_AT_SIGHT.pattern, @    (r''нет-такого'', @'
+    - 's@ or _SEAL_AT_SIGHT.match(link)$@@'
+    - 's@(_BLOCK_DEVICE.search(link) or re@(re@'
+    - 's@ and _UNSEEN_AT_SIGHT.search(text):@ and False:@'
+    - 's@live.projects | live.containers | live.volumes@live.projects@'
+    - 's@above = erases and word != kept@above = False@'
+    - 's@_leads_to(path, nest, above) or path@path@'
+    - 's@^    known = os.environ.get(.*@    known = ""@'
+    - 's@ or path.startswith("/tmp/" + ПРЕФИКС_ГНЕЗДА)@@'
+    - 's@^        elif not _МАРКЕР_В_КАВЫЧКАХ.search(opening):$@        elif False:@'
+    - 's@^        if _SQL_AT_SIGHT.search(opening) or @        if @'
+    - 's@bool(PRUNE_ALL.search(visible) or @bool(@'
+    - 's@ or снос_образа_был_живым(cmd) or@ or@'
+    - 's@ or DOCKER_CP_IN.search(visible)@@'
+    - 's@ or гашение_по_выборке(cmd)$@@'
+    - 's@or database_wipe(cmd, visible) or@or@'
+    - 's@ or DB_FILE_FLAG.search(cmd) or@ or@'
+    - 's@DB_FILE_FLAG.search(cmd) or _ledger_write(cmd)$@DB_FILE_FLAG.search(cmd)@'
+    - 's@or запись_в_журнал_согласий(cmd) or дописка_в_журнал_по_куску(cmd) or@or@'
+    - 's@ or запись_в_журнал_согласий_через_дверь_событий(cmd)$@@'
+    - 's@or запуск_писателя_кнопок(cmd) or@or@'
+    - 's@ or запуск_писателя_согласия_поезда(cmd)$@@'
+    - 's@or ЗАПИСЬ_В_ЭТАЛОН.search(plain) or@or@'
+    - 's@ or печать_эталона_в_команде(cmd)$@@'
+    - 's@or secret_read_refusal(cmd) or@or@'
+    - 's@ or печать_секрета(plain) or@ or@'
+    - 's@ or окружение_в_вывод(cmd)$@@'
+    - 's@or session_suicide(cmd) or@or@'
+    - 's@ or остановка_машины(cmd) or@ or@'
+    - 's@ or гнездо_tmux_под_ножом(cmd)$@@'
+    - 's@ or сеть_мимо_двери(visible) or pack_bans(cmd)$@ or сеть_мимо_двери(visible)@'
+    - 's@in re.split(r\"\[\\n;|&\]\", _executed_text(cmd)) if \"docker\"@in re.split(r\"[\\n;|\&]\", cmd) if \"docker\"@'
+    мутация_случай:
+    - 'срок 0, '
+    - 'суд упал, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'срок 0, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'суд упал, '
+    - 'обычная работа проходит везде'
   # Свой срок сторожа команд: по сроку необратимое — отказ, прочее — пропуск.
   scripts/hooks/test_guard_bash.py#deadline:
     механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_sight.py]
@@ -25617,7 +25766,7 @@
     - 'tar --directory=предок — чтение'
     - 'curl -H со значением подстановкой $(cat)'
   scripts/hooks/test_guard_bash.py#secret-read-main:
-    механизм: scripts/hooks/guard_bash.py
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_secrets.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py
     подмена: из-копии
     мутация:
