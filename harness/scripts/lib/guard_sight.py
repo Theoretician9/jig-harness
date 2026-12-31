@@ -7,14 +7,14 @@ def необратимое_в(cmd: str, место: str | None = "", расск�
     """Ловит ли команду хоть одна необратимая дверь. Кнопок не читает и сети не трогает: зовётся, когда сторож упал."""
     cmd = _без_продолжений(cmd)
     видимое = кавычки_погашены(heredoc_вырезан(cmd))
-    with nested_values(cmd):
+    with nested_values(cmd, место):
         if any(необратимое_в(нагрузка, где, рассказ or эта_рассказ)
                for нагрузка, _, где, эта_рассказ in вложенные_нагрузки(cmd, место)):
             return True
     return bool(GIT_PUSH.search(видимое) or DEPLOY_SH.search(видимое) or RMI_PREVIOUS.search(видимое)
                 or ДВЕРЬ_ПО_ИМЕНИ.search(видимое) or _зов_двери(cmd)
                 or защищённая_цель(cmd, _закрыто, место) or удаление_вне_места(cmd, место, рассказ)
-                or not рассказ and unseen_goal_refusal(cmd, место)
+                or not рассказ and unseen_goal_refusal(cmd, место) or foreign_code_refusal(cmd, место)
                 or volume_wipe_refusal(cmd, True, место) or history_rewrite_refusal(cmd, True, место)[0] or подъём_продукта_мимо_двери(cmd)
                 or live_project_refusal(cmd, место) or protected_refusal(cmd, место)
                 or дверь_данных_по_имени(cmd, rm_protected_targets, видимое, _закрыто)
@@ -25,7 +25,7 @@ def необратимое_в(cmd: str, место: str | None = "", расск�
 def _irreversible_by_text(cmd: str, visible: str) -> bool:
     """Правила полного суда, которым хватает текста команды: ни журнала, ни прибора помощников они не ждут."""
     plain = heredoc_вырезан(cmd)
-    return bool(PRUNE_ALL.search(visible) or снос_образа_был_живым(cmd) or DOCKER_CP_IN.search(visible) or гашение_по_выборке(cmd)
+    return bool(PRUNE_ALL.search(visible) or images_by_selection(cmd) or снос_образа_был_живым(cmd) or DOCKER_CP_IN.search(visible) or гашение_по_выборке(cmd)
                 or database_wipe(cmd, visible) or DB_FILE_FLAG.search(cmd) or _ledger_write(cmd)
                 or запись_в_журнал_согласий(cmd) or дописка_в_журнал_по_куску(cmd) or запись_в_журнал_согласий_через_дверь_событий(cmd)
                 or запуск_писателя_кнопок(cmd) or запуск_писателя_согласия_поезда(cmd)
@@ -285,6 +285,9 @@ def _path_at_sight(text: str) -> bool:
     places = dict.fromkeys([os.getcwd(), МЕСТО_СЕССИИ or ".", *_КАТАЛОГИ_НА_ВИД.findall(text)])
     here = [os.path.join(os.getcwd(), os.path.expanduser(place)) for place in places]
     values, judged = list(dict.fromkeys(_ASSIGNED_AT_SIGHT.findall(text))), set()
+    # D=$PWD: каталог на миг присваивания — любое место, куда вели cd, и цепочкой тоже.
+    chain = list(itertools.accumulate(_КАТАЛОГИ_НА_ВИД.findall(text)[:50], lambda at, step: os.path.join(at, os.path.expanduser(step)), initial=os.getcwd()))
+    values += [place + value[name.end():] for value in values if (name := _PLACE_NAME.match(value)) for place in dict.fromkeys([*here, *chain])]
     for link in _PIPELINE_END.split(text):
         mounts = _MOUNTS_AT_SIGHT.search(link) and _protected_projects()
         erases = bool(_СТИРАЕТ_НА_ВИД.search(link) or mounts)
@@ -292,7 +295,7 @@ def _path_at_sight(text: str) -> bool:
             continue
         words = [word for raw in _WORD_END.split(link)
                  if (word := (raw if "{" in raw else raw.replace("}", "")).strip("\\\"'`")) and not word.startswith("-")]
-        if re.search(r"\bfind\s+-", link):         # без корня find обходит текущий каталог
+        if re.search(r"\bfind\s+[\"']?[-$]", link):         # без корня или с пустым именем find обходит текущий каталог
             words.append(".")
         # Последнее слово mv — куда кладут: каталог над корнем там цел.
         kept = words[-1] if re.search(r"\bmv\b", link) and words else None
@@ -403,4 +406,5 @@ def _необратимое_на_вид(cmd: str) -> bool:
                 or _СТИРАЕТ_НА_ВИД.search(cmd) and _ДАННЫЕ_НА_ВИД.search(текст)
                 or any(корень in текст for корень in _защищённые_корни())
                 or _link_at_sight(executed) or _unseen_at_sight(executed) or _path_at_sight(executed) or _ledger_write(cmd)
+                or _foreign_at_sight(cmd, [os.getcwd(), *(os.path.join(os.getcwd(), os.path.expanduser(place)) for place in _КАТАЛОГИ_НА_ВИД.findall(cmd)[:50])])
                 or печать_секрета(heredoc_вырезан(cmd)) or pack_bans(cmd))

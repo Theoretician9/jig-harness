@@ -66,9 +66,9 @@ def _sets_unseen_names(argv: list[str]) -> bool:
 class nested_values:
     """Пока судится вложенная команда, переменные внешней видны ей: "$B" раскроет ещё внешняя оболочка."""
 
-    def __init__(self, cmd: str):
+    def __init__(self, cmd: str, place: str | None = ""):
         cmd = _plain_text(cmd)
-        links = _звенья(cmd)
+        links = _with_remembered_place(cmd, _звенья(cmd), place)
         self.values = _значения_в_команде(cmd, links)
         # Проект compose, поставленный перед самой оболочкой (`COMPOSE_FILE=… bash -c "…"`): под своим ключом он не
         # раскрывает $имя и не заменяет export — лишь добавляет окружение, которое судит _compose_given.
@@ -138,7 +138,30 @@ def _подставить(токен: str, значения: dict) -> str:
 _МЕНЯЕТ_КАТАЛОГ = re.compile(r"\b(?:cd|pushd|popd)\b|\s-\w*[CD]|\s--[\"'\\]*[cw]|" + _СВОЙСТВО_КАТАЛОГА)
 
 
-def _звенья_на_местах(cmd: str, место: str | None = "") -> list[tuple[dict, list[str], dict, str | None, bool, str | None]]:
+_REMEMBERS_PLACE = re.compile(r"=[^\s;&|]*\$\{?(?:OLD)?PWD\b")
+_PLACE_NAME = re.compile(r"\$(?:\{(OLDPWD|PWD)(?::?[-?=+%#][^{}]*|%%[^{}]*|##[^{}]*)?\}|(OLDPWD|PWD)\b)")
+
+
+def _with_remembered_place(cmd: str, links: list[dict], place: str | None) -> list[dict]:
+    """Звенья, где `D=$PWD` уже хранит каталог в миг присваивания: после следующего cd имя ведёт туда же."""
+    if not _REMEMBERS_PLACE.search(cmd):
+        return links
+    kept = [dict(link) for link in links]
+    for seen, *_ in _звенья_на_местах(cmd, place, помнит=False):
+        now = {"PWD": seen["снаружи"][0], "OLDPWD": seen["прежний"]}
+
+        def value(text: str) -> str:
+            return _PLACE_NAME.sub(lambda name: _подставить(name[0], now) if now[name[1] or name[2]] else "${__place}", text)
+
+        link = kept[seen["номер"]]
+        if not link["argv"]:
+            link["env"] = {name: value(text) for name, text in link["env"].items()}
+        elif link["argv"][0] in _ОБЪЯВЛЕНИЯ:
+            link["argv"] = [value(word) if _ПРИСВАИВАНИЕ.match(word) else word for word in link["argv"]]
+    return kept
+
+
+def _звенья_на_местах(cmd: str, место: str | None = "", помнит: bool = True) -> list[tuple[dict, list[str], dict, str | None, bool, str | None]]:
     """Звенья с подставленными значениями: (звено, argv, env, каталог, был ли cd, каталог вложенной команды).
 
     У имени несколько значений — звено идёт столько же раз, с каждым из них («повтор» — не первый раз):
@@ -149,25 +172,28 @@ def _звенья_на_местах(cmd: str, место: str | None = "") -> li
     Вложенную команду судим от прежнего места, если cd мог и не сработать: каталога нет на диске либо cd
     стоял под условием, а цепочка && от него уже оборвалась.
     """
-    звенья, итог = _звенья(cmd), []
+    звенья, итог, прежний = _звенья(cmd), [], None
+    звенья = _with_remembered_place(cmd, звенья, место) if помнит else звенья
     значения = _значения_в_команде(cmd, звенья)
     if "CLAUDE_PROJECT_DIR" not in os.environ and (проект := read_conf().get("PROJECT_DIR", "")):
         значения.setdefault("CLAUDE_PROJECT_DIR", [проект])
     место = (МЕСТО_СЕССИИ or os.getcwd()) if место == "" else место
     оболочки = _ПоОболочкам((место, False, место))
-    условное = False
-    for звено in звенья:
+    условное, стопка = False, []         # стопка — каталоги, в которые вернёт popd
+    for порядок, звено in enumerate(звенья):
         оболочки.перейти(звено["переход"])
         каталог, после_cd, вложенной = оболочки.место
         if условное and звено["переход"] != "&&":
             вложенной, условное = место, False
         слова = [*звено["argv"], *звено["пишет"], *звено["env"].values(), *звено["каталоги"]]
         # $PWD ведёт сама оболочка: у хука в окружении стоит его собственный.
-        прочтения = [{**п, "PWD": каталог} for п in _readings(слова, значения)]
+        прочтения = [{**п, "PWD": каталог, "OLDPWD": прежний} for п in _readings(слова, значения)]
         # Куда ведёт cd с несколькими значениями — не доказано: слово остаётся переменной.
         argv = [_подставить(а, прочтения[0]) for а in звено["argv"]] if len(прочтения) == 1 else звено["argv"]
         if argv[:1] in (["cd"], ["pushd"], ["popd"]):
-            каталог, после_cd, условное = _каталог_после_cd(argv, каталог), True, звено["условное"]
+            новый = прежний if argv[1:] == ["-"] else стопка.pop() if argv == ["popd"] and стопка else _каталог_после_cd(argv, каталог)
+            стопка += [каталог] if argv[0] == "pushd" and len(argv) > 1 else []
+            каталог, прежний, после_cd, условное = новый, каталог, True, звено["условное"]
             вложенной = каталог if каталог is None or _каталог_будет(каталог) else место
         оболочки.место = каталог, после_cd, вложенной
         for номер, здесь in enumerate(прочтения):
@@ -176,7 +202,7 @@ def _звенья_на_местах(cmd: str, место: str | None = "") -> li
                 пишет = [os.path.join(каталог or os.getcwd(), os.path.expanduser(т)) if т[:1] not in ("$", "`") else т for т in пишет]
                 внутри = functools.reduce(lambda где, слово: _каталог_после_cd(["cd", _подставить(слово, здесь)], где), звено["каталоги"], каталог)
                 место_звена = внутри, True, внутри
-            итог.append(({**звено, "пишет": пишет, "повтор": номер > 0, "снаружи": оболочки.место},
+            итог.append(({**звено, "пишет": пишет, "повтор": номер > 0, "снаружи": оболочки.место, "номер": порядок, "прежний": прежний},
                          _road_as_docker([_подставить(а, здесь) for а in звено["argv"]]),
                          {и: _подставить(з, здесь) for и, з in звено["env"].items()}, *место_звена))
     return итог

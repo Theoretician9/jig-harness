@@ -13,6 +13,15 @@ import time
 from unittest import mock
 
 
+def _images_by_selection() -> list[tuple[int, str, str]]:
+    """Образы выборкой: среди них живой и тот, на который вернётся откат. Первые три — из письма копии."""
+    bad = (
+        "docker rmi -f $(docker images -q)", "docker rmi -f $(docker images -q app)", "docker images -q | xargs docker rmi -f", "docker images | awk '{print $3}' | xargs -r docker rmi", "I=$(docker images -q); docker rmi $I",
+        "for i in $(docker image ls -q); do docker rmi $i; done", "docker image rm $(docker images -aq)", "sudo docker rmi `docker images -q`", "docker rmi -f $(docker --context x images -q)")
+    good = ("docker rmi mine/x:1", "docker rmi $(docker images -f dangling=true -q)", "docker images -qf dangling=true | xargs docker rmi", "docker images -q | head", "docker images; docker rmi mine/x:1")
+    return [*((2, "Снос образов выборкой", text) for text in bad), *((0, "", text) for text in good)]
+
+
 def _nested_environment(product: pathlib.Path, removes: str) -> list[tuple[int, str, str]]:
     """Окружение звена достаётся и оболочке, которую оно запускает."""
     bad = (
@@ -98,6 +107,7 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             f"env -C {product}", f"env --chdir={product}", f"sudo -D {product}", f"systemd-run --working-directory={product}", f"cd {product.parent} && env -C {product.name}")),
         *((0, "", command) for command in ("env -C /srv/other docker compose down", f"env -C {product} docker compose ps", f"env -C {product} docker compose -p stand-x down")),
         *_nested_environment(product, removes), *_product_mounts(product, erases), *_named_env_files(product, removes),
+        *_images_by_selection(),
         # 2. Файлы внутри контейнера.
         *((2, erases, command) for command in (
             "docker exec proda-db-1 rm -rf /var/lib/postgresql/x", "docker exec -u root -it proda-db-1 rm -f /app/x",
@@ -472,7 +482,7 @@ def check(run, guard) -> tuple[int, int]:
             for want, sign, command in listed:
                 got, said = judged(command, declared)
                 report(got == want and sign in said, f"ждали={want} получили={got}  {command[:110]!r}")
-                if want:
+                if want and sign != "Снос образов выборкой":        # образы бережёт и машина без продукта
                     report(judged(command, nobody)[0] == 0, f"продукт не объявлен — молчит: {command[:90]!r}")
             for command in ("docker compose -p proda down", "docker kill proda-db-1"):
                 report(judged(command, by_path)[0] == 2, f"назван только PRODUCT_PATH: {command}")

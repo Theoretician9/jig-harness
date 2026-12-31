@@ -372,7 +372,7 @@ def _unfold(cmd: str, place: str | None, substitutions: list):
     substitutions += [(sub, place) for sub in inner]
     scene = _empty_scene(substitutions, place)
     text = _with_plain_words(text, range(first, len(substitutions)), scene)
-    values = nested_values(text) if "$" in text or "xargs" in text else contextlib.nullcontext()
+    values = nested_values(text, place) if "$" in text or "xargs" in text else contextlib.nullcontext()
     # ${X:?} обрывает команду, только пока имени никто не дал значения; read и source его дают, а проверки пути в нём нет.
     text = _EXPANSION.sub(lambda m: f"${{{m['braced']}}}" if (m["op"] or "").endswith("?") and m["braced"] in values.values else m[0], text)
     links = list(_pipelines(text, place))
@@ -409,14 +409,14 @@ def _unfold(cmd: str, place: str | None, substitutions: list):
 
 def _with_plain_words(text: str, numbers, scene: _Scene) -> str:
     """Подстановка, которая даёт одно слово, встаёт в текст: дальше её видят cd, присваивания и вложенные команды."""
-    values, places = (nested_values(text), _places(text, scene.place)) if numbers else (None, {})
+    values, places = (nested_values(text, scene.place), _places(text, scene.place)) if numbers else (None, {})
     for number in numbers:
         scene.substitutions[number] = scene.substitutions[number][0], places.get(number, scene.place)
         with values:
             words = None if _changes_lines(number, scene) else _substituted(number, scene._replace(place=scene.substitutions[number][1]))
         if words and len(words) == 1 and _PLAIN_WORD.fullmatch(words[0]):
             text = text.replace(f"${{__sub{number}}}", words[0])
-            values, places = nested_values(text), _places(text, scene.place)
+            values, places = nested_values(text, scene.place), _places(text, scene.place)
     return text
 
 
@@ -717,7 +717,7 @@ def _strict_danger(cmd: str, place: str | None, scene: _Scene, depth: int = 0) -
     inner += [(sub, place) for sub in substitutions]
     inner += [('"' + body.replace('"', "") + '"', place) for opening, body in bodies
               if re.search(r"`|\$\(", body) and not _МАРКЕР_В_КАВЫЧКАХ.search(opening)]
-    with nested_values(text):
+    with nested_values(text, place):
         dangers += [_strict_danger(payload, where, scene, depth + 1) for payload, where in inner]
     return _worst(dangers)
 

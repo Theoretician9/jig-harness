@@ -127,6 +127,7 @@
   - harness/scripts/lib/guard_consent.py
   - harness/scripts/lib/guard_data.py
   - harness/scripts/lib/guard_docker.py
+  - harness/scripts/lib/guard_foreign.py
   - harness/scripts/lib/guard_ledger.py
   - harness/scripts/lib/guard_live_project.py
   - harness/scripts/lib/guard_places.py

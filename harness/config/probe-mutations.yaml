@@ -6450,7 +6450,7 @@
     - 's#_stopped_selection(текст, имя)#_stopped_selection(кавычки_погашены(текст), имя)#'
     - 's#^                marked.pop(name, None)$#                pass#'
     - 's#^        elif argv\[0\] in ("for", "select") and len(argv) > 1:$#        elif False:#'
-    - 's#^        with nested_values(cmd):$#        with nested_values(""):#'
+    - 's#^        with nested_values(cmd, место):$#        with nested_values(""):#'
     - 's#^                or ПОМОЩНИК and _УДАЛЯЕТ_НА_ВИД.search(cmd)$##'
     - 's#^    for звено, argv, env, каталог, _ in _both_readings(cmd, место):$#    for звено, argv, env, каталог, _ in ((з, з["argv"], з["env"], з["каталог"], 0) for з in _звенья(cmd)):#'
     - 's#^        if goal:$#        if False:#'
@@ -6550,7 +6550,7 @@
   # Доказательство — только случай «поезд»: весь набор не нужен для этих строк.
   # Цель удаления не словом: место подстановки, имена из файла и eval, метка xargs в sh -c, фильтры трубы.
   scripts/hooks/test_guard_bash.py#unseen_goal:
-    механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_syntax.py, scripts/lib/guard_places.py]
+    механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_foreign.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай защита
     подмена: из-копии
     мутация:
@@ -6573,6 +6573,15 @@
     - 's#^    if имя in _RUNNERS and имя not in _SHELLS: .*$#    if False:#'
     - 's#{\*\*_ФЛАГ_СО_ЗНАЧЕНИЕМ_У, \*\*_КЛЮЧИ_РАЗБОРА}#_ФЛАГ_СО_ЗНАЧЕНИЕМ_У#'
     - 's#^                нагрузки.append(shlex.join(\[обёртка, .*$#                pass#'
+    - 's#^    if not _REMEMBERS_PLACE.search(cmd):$#    if True:#'
+    - 's#^            новый = прежний if .* else #            новый = #'
+    - 's#^            стопка += .*$#            pass#'
+    - 's#^_PLACE_NAME = .*$#_PLACE_NAME = re.compile(r"\\$(?:\\{(OLDPWD|PWD)\\}|(OLDPWD|PWD)\\b)")#'
+    - 's#^    return "\\n".join(\[\*env.values(), .*$#    return ""#;s#^                      link\["строка_на_вход"\] or "", piped\])$##'
+    - 's#^    below = .*$#    below = []#'
+    - 's#^    return _COMMENT_LINE\[comment\].*$#    return code#'
+    - 's#^        if code and _ERASES_IN_CODE.search(code) and .*$#        if False:#'
+    - 's#^    if any(_внутри(place or "/", root) or root in code for root in roots):$#    if any(root in code for root in roots):#'
     мутация_случай:
     - '&& rm -rf "$NEIZV"'
     - '&& rm -rf "$(pwd)/kopii"'
@@ -6593,6 +6602,15 @@
     - 'unshare bash <<< '
     - 'command -p rm -rf '
     - 'sudo --novyj-klyuch 5 rm -rf '
+    - 'D=$PWD; cd /tmp; rm -rf $D'
+    - 'cd /tmp; cd -; rm -rf a'
+    - 'pushd /tmp; popd; rm -rf a'
+    - 'D=${PWD%/}; cd /tmp; rm -rf $D/a'
+    - 'shutil.rmtree(os.environ'
+    - 'python3 -c "import shutil; shutil.rmtree('
+    - '# rm -rf и os.remove(f) здесь не нужны'
+    - 'fs.rmSync('
+    - 'python3 -c "import shutil; shutil.rmtree(''a'')"'
   scripts/hooks/test_guard_bash.py#train_wrapper:
     механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_consent.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай поезд

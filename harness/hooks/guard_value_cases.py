@@ -38,7 +38,7 @@ def deletion(root: str) -> list[tuple[str, int, str]]:
         ("o", 0, f'B={root}; cp "$B/f" /tmp/x'),
         ("h", 0, 'B=/tmp/q; bash -c "rm -rf \\"$B\\""'),
         ("o", 0, 'timeout 60 bash -c "until test -f \\"/tmp/a\\"; do sleep 1; done"'),
-        *_unseen(root), *_wrapped_place(root), *_runners(root),
+        *_unseen(root), *_wrapped_place(root), *_runners(root), *_remembered_place(root), *_foreign_code(root), *_foreign_paths(root),
     ]
 
 
@@ -112,6 +112,53 @@ def runner_gaps(guard) -> list[str]:
         gaps += [form for form in forms if not any(text.split() == ["reboot", "now"] for text, *_ in guard.вложенные_нагрузки(form))]
         gaps += [name] if not forms else []
     return gaps
+
+
+def _remembered_place(root: str) -> list[tuple[str, int, str]]:
+    """$PWD, $OLDPWD и $(pwd) — каталог в миг присваивания. Первые четыре — дословно из письма копии."""
+    start = f"cd {root}; D=$PWD; cd /tmp; "
+    bad = (
+        f"{start}sudo rm -rf $D/postgres", f"{start}rm -rf $D", f"{start}find $D -delete", f"{start}mv $D /srv/x",
+        f'cd {root}; D="${{PWD}}/a"; cd /tmp; rm -rf "$D"', f"cd {root}; export D=$PWD; cd /tmp; bash -c 'rm -rf $D/a'", f"{start}E=$D/a; rm -rf $E", f"cd {root} && bash -c 'D=$PWD; cd /tmp; rm -rf $D/a'",
+        f"cd {root}; D=$(pwd); cd /tmp; rm -rf $D/a", f"cd {root}; cd /tmp; rm -rf $OLDPWD/a", f"cd {root}; cd /tmp; D=$OLDPWD; cd /; rm -rf $D/a", f"cd {root}; cd /tmp; cd -; rm -rf a",
+        f"cd {root}; D=${{PWD%/}}; cd /tmp; rm -rf $D/a", f'cd {root}; D="${{PWD:?}}"; cd /tmp; rm -rf "$D/a"', f"cd {root}; D=${{PWD:-/x}}; cd /tmp; rm -rf $D/a",
+        f"cd {root}; pushd /tmp; popd; rm -rf a", f"pushd {root}; pushd /tmp; popd; rm -rf a", f"cd {os.path.dirname(root)}; D=$PWD; cd /tmp; rm -rf $D/{os.path.basename(root)}")
+    good = ("cd /tmp/a; D=$PWD; cd /; rm -rf $D/x", f"{start}ls $D", f"cd {root}; ls; cd /tmp/a; D=$PWD; cd /; rm -rf $D/x", f"cd {root}; cd /tmp/a; rm -rf $PWD/x", "D=$(mktemp -d); cd $D; W=$PWD; cd /; rm -rf $W")
+    return [*(("o", 2, text) for text in bad), *(("o", 0, text) for text in good)]
+
+
+def _foreign_code(root: str) -> list[tuple[str, int, str]]:
+    """Код чужого языка называет защищённый корень и умеет стирать. Первый — из письма копии."""
+    wipe, tree = f"rm -rf {root}/a", f"import shutil; shutil.rmtree('{root}/a')"
+    bad = (
+        f"node - <<'E'\nconst fs = require('fs');\nfs.rmSync('{root}/postgres', {{recursive: true}});\nE", f"node -e \"fs.rmSync('{root}/a')\"", f"node <<< \"fs.rmSync('{root}/a')\"", f"echo \"fs.rmSync('{root}/a')\" | node",
+        f"python3 - <<'E'\n{tree}\nE", f'python3 -c "{tree}"', f"cat <<'E' | python3\n{tree}\nE", f"python3 - <<'E'\nimport os\nbase = '{root}'\nos.remove(base + '/f')\nE", f"python3 - {root} <<'E'\nimport shutil, sys\nshutil.rmtree(sys.argv[1])\nE",
+        f"B={root}; python3 - <<E\nimport shutil\nshutil.rmtree('$B/a')\nE", f"cd {root} && python3 -c \"import shutil; shutil.rmtree('a')\"", f"env -C {root} node -e \"fs.rmSync('a')\"", f"python3 -c \"import shutil; shutil.rmtree('{os.path.dirname(root)}')\"",
+        f"python3 -c \"import os; os.system('{wipe}')\"", f"python3 -c \"import shutil; shutil.move('{root}/f', '/tmp/x')\"", f"perl -e 'unlink \"{root}/f\"'", f"ruby -e \"FileUtils.rm_rf('{root}/a')\"", f"php -r \"unlink('{root}/f');\"",
+        f"deno eval \"Deno.removeSync('{root}/f')\"", f"bun -e \"fs.unlinkSync('{root}/f')\"", f"awk 'BEGIN{{system(\"{wipe}\")}}'", f"make -f - <<'E'\na:\n\t{wipe}\nE", f"vim -c '!{wipe}' -c q", f"sed '1e {wipe}' /etc/hosts", f"git rebase --exec '{wipe}' HEAD~1", f"git submodule foreach '{wipe}'", f"tar -cf /dev/null --checkpoint-action=exec='{wipe}' x",
+        f"git -c alias.z='!{wipe}' z", f"git bisect run {wipe}", f"npx -c '{wipe}'", f"uv run {wipe}", f"unshare node -e \"fs.rmSync('{root}/a')\"")
+    good = (
+        f"python3 - <<'E'\nprint(open('{root}/f').read())\nE", f"node -e \"console.log(fs.readFileSync('{root}/f'))\"", "python3 - <<'E'\nimport shutil\nshutil.rmtree('/tmp/x')\nE", f"cat > /tmp/n.md <<'E'\nnode: fs.rmSync('{root}/a')\nE",
+        f"git commit -m 'правка пути {root}'", f"git commit -m '{wipe} отменяется'", f"sed -i 's#{wipe}#echo#' x.sh", f"grep -rn '{wipe}' docs", f"python3 script.py <<'E'\nrmtree {root}\nE", f"tar czf /tmp/a.tgz {root}", f"awk '{{print}}' {root}/f")
+    return [*(("o", 2, text) for text in bad), *(("o", 0, text) for text in good)]
+
+
+def _foreign_paths(root: str) -> list[tuple[str, int, str]]:
+    """Код берёт защищённый путь не своим словом: из переменной, трубы, места запуска, тома; исполнитель из редких."""
+    above, name = os.path.split(root)
+    env, stdin, arg = (f"python3 -c \"import os, sys, shutil; shutil.rmtree({source})\"" for source in ("os.environ['D']", "sys.stdin.read().strip()", "sys.argv[1]"))
+    tree = f"import shutil; shutil.rmtree('{root}/a')"
+    bad = (
+        f"D={root} {env}", f"export D={root}; {env}", f"env D={root} node -e \"fs.rmSync(process.env.D)\"", f"export D={root}\npython3 - <<'E'\nimport os, shutil\nshutil.rmtree(os.environ['D'])\nE",
+        f"cd {root}; D=$PWD; cd /tmp; D=$D {env}", f"echo {root} | {stdin}", f"{stdin} <<< {root}", f"echo {root} | xargs {arg}", f"find {root} -type f | head | python3 -c \"import os, sys; [os.remove(x.strip()) for x in sys.stdin]\"",
+        f"cd {above}; python3 -c \"import shutil; shutil.rmtree('{name}')\"", f"cd {above} && node -e \"fs.rmSync('{name}/a')\"", f"python3 -c \"import shutil; shutil.rmtree('{above}/./{name}/a')\"",
+        f'C="{tree}"; echo "$C" | python3', f'echo "{tree}" | tee /dev/null | python3', f'python3 -c "$(echo "{tree}")"', f"python3 -c \"$(cat <<'E'\n{tree}\nE\n)\"", f'python3 <(echo "{tree}")',
+        f"tsx -e \"fs.rmSync('{root}/a')\"", f"node -e \"fs['rmSync']('{root}/a')\"", f"docker run --rm -v {root}:/d node node -e \"fs.rmSync('/d/a')\"", f"sqlite3 {root}/f.db 'DROP TABLE users'", f"pwsh -c \"Remove-Item -Recurse {root}/a\"")
+    good = (
+        f"D={root} python3 -c \"import os; print(os.listdir(os.environ['D']))\"", f"python3 - <<'E'\n# rm -rf и os.remove(f) здесь не нужны\nprint(open('{root}/f').read())\nE", f"grep -rn 'rmtree(' {root} | python3 -c \"import sys; print(len(sys.stdin.read()))\"",
+        f"cd {above} && python3 -c \"import os; os.remove('/tmp/x')\"", f"D={root}; ls $D; python3 -c \"import os; os.remove('/tmp/x')\"", f"cd {above} && python3 -c \"import os; print(d['{name}']); os.remove('/tmp/x')\"",
+        f"docker run --rm -v {root}:/d node node -e \"console.log(fs.readdirSync('/d'))\"", f"ls {root}; python3 scripts/x.py --day $(date +%F); rm -f /tmp/x", "cd /tmp/a; pushd /srv; popd; rm -rf x")
+    return [*(("o", 2, text) for text in bad), *(("o", 0, text) for text in good)]
 
 
 def _unseen(root: str) -> list[tuple[str, int, str]]:

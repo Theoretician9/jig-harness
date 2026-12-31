@@ -4647,6 +4647,17 @@
   проверяется: python3 scripts/hooks/test_guard_bash.py --случай живой
   пишет: то же, что scripts/hooks/guard_bash.py, чьё тело держит
   заведён: '2026-12-29'
+- файл: scripts/lib/guard_foreign.py
+  элемент: quality.guards
+  вид: гейт
+  тема: планка кода
+  имя: 'Сторож команд: код чужого языка и снос образов выборкой'
+  роль: 'Отменяет python, node, perl и прочий код в команде, который называет защищённый путь и умеет стирать, и docker rmi по выборке docker images. Часть scripts/hooks/guard_bash.py, исполняется в его пространстве имён.'
+  когда: перед КАЖДЫМ запуском команды в оболочке, вместе с точкой входа
+  без_него: 'fs.rmSync или shutil.rmtree по каталогу базы прошли бы мимо правил, которые знают только rm.'
+  проверяется: python3 scripts/hooks/test_guard_bash.py --случай защита
+  пишет: то же, что scripts/hooks/guard_bash.py, чьё тело держит
+  заведён: '2026-12-31'
 - файл: scripts/lib/guard_places.py
   элемент: quality.guards
   вид: гейт

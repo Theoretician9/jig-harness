@@ -183,7 +183,7 @@ def log_fail_open(reason: str, detail: str) -> None:
 if __name__ == "__main__":
     # Прямой запуск, мимо входа: код 1 от падения оболочка читает как «хук упал, команду пускаем».
     sys.excepthook = lambda *беда: (sys.__excepthook__(*беда), sys.stderr.flush(), os._exit(2))
-PARTS = ("syntax", "places", "docker", "ledger", "data", "volumes", "consent", "release", "live_project", "protected", "protected_paths", "session", "runs", "secrets", "sight")
+PARTS = ("syntax", "places", "docker", "ledger", "data", "volumes", "consent", "release", "live_project", "protected", "protected_paths", "foreign", "session", "runs", "secrets", "sight")
 for _part in PARTS:
     _path = os.path.normpath(os.path.join(_LIB, f"guard_{_part}.py"))
     with open(_path, "rb") as _source:
@@ -344,7 +344,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
         # «timeout 600 bash -c '<цикл>'» иначе отменялась бы на нагрузке.
         в_кавычках = payload if payload in cmd else re.sub(r'(["\\$`])', r"\\\1", payload)
         снаружи = bool(ПРЕДЕЛ.search(cmd.split(в_кавычках)[0])) if в_кавычках in cmd else False
-        with nested_values(cmd):
+        with nested_values(cmd, место):
             code = check(payload, вложенная=True, предел_снаружи=снаружи,
                          место_взято=место_взято or под_местом, место=где, рассказ=рассказ or эта_рассказ)
         if code:
@@ -429,6 +429,9 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "кнопки «Да» на образ нет, а текст владельца необратимое не открывает.\n"
             "Снести образ нарочно владелец может руками на сервере."
         )
+
+    if images_by_selection(cmd):
+        return deny(_IMAGES_REFUSAL)
 
     снесённый = снос_образа_был_живым(cmd)
     if снесённый:
@@ -551,6 +554,9 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             f"  echo \"${{{секрет}:+выставлена}}\"     # есть или нет\n"
             "Передавать значение — файлом или переменной окружения, не через вывод."
         )
+
+    if чужой_код := foreign_code_refusal(cmd, место):
+        return deny(чужой_код)
 
     if database_wipe(cmd, видимое):
         return deny(
