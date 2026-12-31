@@ -498,6 +498,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  git-pack:
+    file: git-pack.jsonl
+    writers: [scripts/git-pack.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   gates-quarantine-watch:
     file: gates-quarantine-watch.jsonl
     writers: [scripts/gates-quarantine.py]

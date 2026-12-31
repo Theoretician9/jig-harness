@@ -1288,6 +1288,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "виджет статуса: без сирот" python3 scripts/test_widget_orphans.py
     проверка "статус картинкой по задачам" python3 scripts/test_status_picture.py
     проверка "ведение карты" python3 scripts/test_devmap_keeper.py
+    проверка "упаковка git" python3 scripts/test_git_pack.py
     проверка "принудительный выход отвечает на диалог" bash scripts/test_warden_forced_exit_confirm.sh
     проверка "сервер поднялся"  python3 scripts/test_boot_check.py
     проверка "страж после перезагрузки" python3 scripts/test_sentinel_after_restart.py

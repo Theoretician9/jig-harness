@@ -25415,6 +25415,29 @@
     - 's@STATUS_WIDGET_PREFIX="${WIDGET_CAPTION_PREFIX:-}" STATUS_WIDGET_PANEL_URL="${PANEL_URL:-}" @STATUS_WIDGET_PREFIX="${WIDGET_CAPTION_PREFIX:-}" @'
     мутация_случай:
     - 'М-6.5: PANEL_URL не доходит до виджета — кнопки нет'
+  # Упаковка git: ни один объект не пропадает, проход уступает пачке и поезду.
+  scripts/test_git_pack.py:
+    механизм: scripts/git-pack.py
+    доказательство: python3 scripts/test_git_pack.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if missing := wanted - packed:$@    if missing := set():@'
+    - 's@^    listed = run.git("verify-pack", "-v", str(index), staging=staging)$@    listed = chr(10).join(wanted)@'
+    - 's@^        for number, batch in enumerate(@        run.git("prune-packed", "-q")\n        for number, batch in enumerate(@'
+    - 's@^        if hours > WAIT_MAX_HOURS:$@        if False:@'
+    - 's@^        if reason := self.busy():$@        if reason := "":@'
+    - 's@^        if load > self.load_max:$@        if False:@'
+    - 's@^    if args.apply and before < threshold:$@    if False:@'
+    - 's@^    if not git_dir.is_dir():$@    if False:@'
+    мутация_случай:
+    - 'недобранная упаковка: код 1'
+    - 'испорченная новая упаковка: код 1'
+    - 'испорченная прежняя упаковка: объект читается'
+    - 'откладывается дольше суток: код 1 и причина'
+    - 'идёт пачка: код и причина'
+    - 'высокая нагрузка: код и причина'
+    - 'мало неупакованного: хранилище прежнее'
+    - 'дерево помощника: код и причина'
   # Ведение карты: умолчания по схеме, факт
   # when из истории статусов, процесс devmap-keeper.py и второй closed_reason у archive-map.
   # Двери на файл нет (HARNESS_CARDS_LIB — каталог), проба находит механизмы рядом с собой.

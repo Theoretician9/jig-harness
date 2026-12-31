@@ -438,6 +438,7 @@
   - ".tmp-"
   - "HarnessProba-20261121-130000-"
   - "devmap-keeper-probe-"
+  - "git-pack-probe-"
   - "evolution-net-poll-"
   - "evolution-net-hook-"
   - "limit-switch-e2e-"
