@@ -259,7 +259,7 @@ def sections(live: dict, flow: dict, plan: dict, broken: dict) -> list:
 
 def controls() -> list:
     """Разделы управления: их данные и кнопки открывает вход в панель, а не пропуск зрителя."""
-    found = {"board": state._board_path().exists(), "letters": True, "memory": True, "processes": True, "manager": True, "harness": True, "settings": True}
+    found = {"board": state._board_path().exists(), "letters": True, "memory": True, "processes": True, "tokens": (settings.журнал_дир() / "tokens-totals.json").exists(), "manager": True, "harness": True, "settings": True}
     return [name for name, has in found.items() if has]
 
 

@@ -2108,6 +2108,51 @@
     - 's/^        second_server_load.start_if_watched()$/        pass/'
     мутация_случай:
     - 'живая карта на каждом обороте смотрит, нужен ли замер'
+  # История нагрузки: копится без зрителя, переживает перезапуск, простой — разрыв, чужой файл цел.
+  scripts/test_load_history.py:
+    механизм: scripts/lib/load_history.py
+    доказательство: python3 scripts/test_load_history.py
+    подмена: из-копии
+    мутация:
+    - 's/^            return handle, head\["последний"\], head\["ядер"\]$/            return handle, None, head["ядер"]/'
+    - 's/ < sample\["в"\] - before\["в"\] <= GAP_S:/ < sample["в"] - before["в"]:/'
+    - 's/ and before\["ядра"\]\[0\]\[1\] <= sample\["ядра"\]\[0\]\[1\]$//'
+    - 's/ and info.st_nlink == 1 and / and /'
+    - 's/ and head\["строение"\] == LAYOUT and / and /'
+    - 's/^            if old_start != start:$/            if True:/'
+    - 's/^    return min(100.0, max(0.0, part \* 100))$/    return part * 100/'
+    - 's/ if own else None      # .*$//'
+    - 's/ if now - step \* places < row\[0\] <= now)/)/'
+    мутация_случай:
+    - 'перезапуск: прежние точки на месте, счёт продолжен через паузу'
+    - 'первый замер после простоя точкой не стал'
+    - 'номера загрузки нет, а счётчики пошли с начала — тоже разрыв'
+    - 'подложенное второе имя чужого кольца: оно цело'
+    - 'файл другого строения того же размера: читателю — нет истории'
+    - 'точка минуты — среднее своих замеров, а не последний'
+    - 'чужие числа — в пределах от нуля до ста'
+    - 'файл: дошёл до конца'
+    - 'неделю не писали — прошлое кольца за нынешнее не выдано'
+  scripts/test_load_history.py#live-map:
+    механизм: scripts/live-map.py
+    доказательство: python3 scripts/test_load_history.py
+    подмена: из-копии
+    мутация:
+    - 's/^        history.turn()$/        watching and history.turn()/;s/^    mode, last, history = /    watching = False\n    mode, last, history = /'
+    мутация_случай:
+    - 'экран закрыт, зрителя нет — история копится'
+  harness/panel/test_task_manager.py#history:
+    механизм: harness/panel/load_view.py
+    доказательство: python3 harness/panel/test_task_manager.py
+    подмена: из-копии
+    мутация:
+    - 's/(load_history.SECOND_FILE if second else load_history.FILE)/load_history.FILE/'
+    - 's/^                    if moment > self.seen and not /                    if not /'
+    - 's/.get(ident, (0.0, 0.0)) for/.get(ident, (1.0, 0.0)) for/'
+    мутация_случай:
+    - 'история второго сервера своя: чужие точки за неё не выданы'
+    - 'дочитано новое, старое посчитано один раз'
+    - 'помощники одной строкой; ушёл процесс — ноль'
   harness/panel/test_task_manager.py#server:
     механизм: harness/panel/server.py
     доказательство: python3 harness/panel/test_task_manager.py
@@ -2116,6 +2161,57 @@
     - 's/^OWN_RATES = .*$/OWN_RATES = {}/'
     мутация_случай:
     - 'два экрана с одного адреса за минуту: отказов нет'
+  # Экран «Токены»: числа — как прямым счётом, маска, одиночные вызовы и прогноз лимита без выдумки.
+  harness/panel/test_token_spend.py:
+    механизм: harness/panel/token_spend.py
+    доказательство: python3 harness/panel/test_token_spend.py
+    подмена: из-копии
+    мутация:
+    - 's/^    return cell\[0\] + cell\[1\] + cell\[2\]$/    return cell[0] + cell[1] + cell[2] + cell[3]/'
+    - 's/ if since <= at < until and str(at) in minutes\]/ if str(at) in minutes]/'
+    - 's/{key: self.scrub(row\[key\]) if row\[key\] else None for/{key: row[key] for/'
+    - 's/^        if seconds < spent\["ответов"\]:$/        if False:/'
+    - 's/ or used - was < PACE_RISE:/:/'
+    - 's/^    known = min(.*$/    known = True/'
+    - 's/, AttributeError, ArithmeticError) as error:$/, AttributeError) as error:/'
+    мутация_случай:
+    - 'слои графика вместе дают итог'
+    - 'итог — как прямым счётом'
+    - 'ни ключа, ни почты, ни адреса, ни пути'
+    - 'одиночный вызов — время неизвестно, а не ноль'
+    - 'прибавился один процент — округление, а не ход'
+    - 'прошлого отрезка в журнале нет — сравнивать не с чем'
+    - 'случай «нет» оборвался'
+  scripts/test_token_totals.py:
+    механизм: scripts/lib/token_totals.py
+    доказательство: python3 scripts/test_token_totals.py
+    подмена: из-копии
+    мутация:
+    - 's/^        state\["marks"\]\[name\] = got.mark$/        pass/'
+    - 's/^        if known and known\["position"\] and got.restarted:$/        if False:/'
+    - 's/^    known = state\["merged_last"\] if got.restarted else 0$/    known = 0/'
+    - 's/ if 0 < gap <= PAUSE_S else 0\]/ if 0 < gap else 0]/'
+    мутация_случай:
+    - 'повтор без нового ничего не прибавил'
+    - 'месяц начат заново — посчитан вместе с архивом'
+    - 'журнал очереди переписан — прежнее второй раз не сосчитано'
+    - 'между ответами минута — столько и работал'
+  scripts/./test_token_totals.py:
+    механизм: harness/demons/tokens-collector.sh
+    доказательство: python3 scripts/./test_token_totals.py
+    подмена: из-копии
+    мутация:
+    - 's/^ОТВЕТ_ПИШЕТСЯ_С = 60$/ОТВЕТ_ПИШЕТСЯ_С = 0/'
+    - 's/^        TOKENS_[A-Z]*=.* bash "\$0"$/        true/'
+    - 's/^exit "\$totals_rc"$/exit 0/'
+    - 's/^flock -w .*$/true/'
+    - 's/^        fh.write("\\n" if оборвано else "")$/        pass/'
+    мутация_случай:
+    - 'ответ, который ещё пишется, ждёт'
+    - 'в нём и ответ за пять минут до полуночи'
+    - 'свод не записался — проход назван неудачным'
+    - 'пока идёт другой проход, этот не пишет'
+    - 'обрывок строки нового события не съел'
   harness/panel/test_confirmation.py:
     механизм: harness/panel/confirmation.py
     доказательство: python3 harness/panel/test_confirmation.py

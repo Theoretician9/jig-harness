@@ -25,6 +25,7 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 import config  # noqa: E402
+import load_history  # noqa: E402
 from branch_flow_tab import write_atomic  # noqa: E402
 
 FILE, VIEWER, LOCK = "second-server-load.json", "second-server-load.viewer", "second-server-load.lock"
@@ -149,6 +150,15 @@ def earlier(path: Path) -> list:
             return []
 
 
+def keep_history(shot: dict) -> None:
+    """Тот же замер — в кольцо истории второго сервера. Зрителя не было — там разрыв. Сбой истории экран не гасит."""
+    try:
+        sample = load_history.sample(shot["файлы"].__getitem__, set(shot["диски"]), set(shot["сети"]), shot["в"])
+        load_history.Ring(panel_dir() / load_history.SECOND_FILE).add(sample)
+    except (OSError, ValueError, LookupError, ArithmeticError) as error:
+        print(f"история второго сервера не записана: {type(error).__name__}", file=sys.stderr)
+
+
 def collect(client, door) -> None:
     path = panel_dir() / FILE
     shots = collections.deque(earlier(path), maxlen=KEEP)
@@ -157,6 +167,7 @@ def collect(client, door) -> None:
         shot, trouble = measure(client, door)
         if shot:
             shots.append(shot)
+            keep_history(shot)
             for old in list(shots)[:-2]:
                 old.pop("процессы", None)          # списку процессов нужны два замера, остальные — графикам
         write_atomic(path, json.dumps({"v": 1, "беда": trouble, "замеры": list(shots)}, ensure_ascii=False), 0o640)

@@ -8,6 +8,8 @@
   замер    — один на всех смотрящих, без смотрящих его нет;
   частота  — открытый экран не выедает общий предел запросов панели;
   сервер   — второй сервер: нет его — не назван; есть — цифры из привезённого файла, старые за свежие не выданы;
+  история  — экран закрыт, а история есть; уход с вкладки и перезапуск службы её не обнуляют; разрыв виден;
+  тяжёлые  — самые тяжёлые процессы за отрезок и график каждого — из журнала замеров;
   цена     — настоящий /proc этой машины: меньше двух процентов одного ядра;
   поля     — каждое поле, которое читает вид (harness/config/panel-task-manager-fields.txt), в ответах есть.
 
@@ -363,6 +365,100 @@ def second_server(stand: Stand) -> None:
     stand.configure()
 
 
+def ring(stand: Stand, moments: list, name: str = "load-history.bin") -> None:
+    """Кольцо, каким его пишет живая карта: ядра заняты на 40 %, память — 60 %."""
+    import load_history
+    path = stand.panel / name
+    path.unlink(missing_ok=True)
+    kept = load_history.Ring(path)
+    for moment_s in moments:
+        ticks = moment_s % 1e6
+        kept.add({"в": moment_s, "загрузка": "a", "ядра": [[ticks * 40, ticks * 100]] * 3, "память": 60.0, "диск": [0, 0, 0], "сеть": [0, 0]})
+
+
+@case("история")
+def history(stand: Stand) -> None:
+    import load_view
+    fake = Machine(stand.root / "история")
+    fresh(fake.proc, fake.sys)
+    now = time.time()
+    path = "/task-manager?part=history&period="
+    for name, headers in (("без входа", {}), ("с поддельным входом", {"Cookie": "panel=x.y"})):
+        code, _, body = stand.ask(path + "hour", {**JSON, **headers})
+        judge(code == 401 and "точки" not in body, f"история {name}: {code}")
+    judge(ask(stand, path + "hour")["точки"] == [], "история ещё не копилась — пусто, а не беда")
+    ring(stand, [now - ago for ago in range(3500, -1, -10)])
+    judge(not task_manager.MACHINE.shots, "экран закрыт: служба не меряет")
+    body = ask(stand, path + "minute")
+    judge(6 <= len(body["точки"]) <= 17 and body["точки"][-1]["процессор"] == 40.0, f"открыли — минута уже заполнена: точек {len(body['точки'])}")
+    before = len(ask(stand, path + "hour")["точки"])
+    judge(before >= 345, f"и час заполнен: {before}")
+    ask(stand, MACHINE)
+    later(task_manager.MACHINE, 60)                 # ушли на другую вкладку: свои точки службы забыты
+    judge(ask(stand, MACHINE)["точки"] == [] and len(ask(stand, path + "hour")["точки"]) >= before - 1, "переключили и вернулись — история не с нуля")
+    fresh(fake.proc, fake.sys)
+    load_view.reset()
+    judge(len(ask(stand, path + "hour")["точки"]) >= before - 1, "служба перезапущена — история на месте")
+    ring(stand, [*(now - ago for ago in range(3000, 2000, -10)), *(now - ago for ago in range(1000, -1, -10))])
+    body = ask(stand, path + "hour")
+    steps = [b["в"] - a["в"] for a, b in zip(body["точки"], body["точки"][1:])]
+    judge(max(steps) > body["разрыв_с"] > sorted(steps)[-2] and all(p["процессор"] for p in body["точки"]), f"машина стояла: разрыв {max(steps)} с, нулей нет")
+    for period in ("day", "week"):
+        body = ask(stand, path + period)
+        judge(len(body["точки"]) > 1 and body["длина_с"] == {"day": 86400, "week": 604800}[period], f"{period}: точек {len(body['точки'])}")
+    for period in ("", "year", "../../etc"):
+        code, body = stand.data(path + period)
+        judge(code == 404 and bool(body.get("нет данных")), f"отрезок {period!r}: {code}")
+    code, _ = stand.data("/task-manager?server=second&part=history&period=hour")
+    judge(code == 404, f"второго сервера нет — нет и его истории: {code}")
+    write(stand.root / "harness.conf", stand.conf() + 'REMOTE_RUNNER="runner"\n')
+    judge(ask(stand, "/task-manager?server=second&part=history&period=hour")["точки"] == [], "история второго сервера своя: чужие точки за неё не выданы")
+    ring(stand, [now - ago for ago in range(300, -1, -5)], "load-history-second.bin")
+    judge(len(ask(stand, "/task-manager?server=second&part=history&period=hour")["точки"]) >= 30, "второй сервер — то же кольцо, свой файл")
+    judge(stand.data("/task-manager?server=second&part=heavy&period=hour")[0] == 404, "журнала процессов у второго сервера нет")
+    stand.configure()
+    (stand.panel / "load-history.bin").write_bytes(b"x" * 50)
+    judge(ask(stand, path + "hour")["точки"] == [], "битый файл экран не роняет")
+
+
+@case("тяжёлые")
+def heavy(stand: Stand) -> None:
+    import load_view
+    load_view.reset()
+    now = time.time()
+
+    def line(ago: int, groups: list) -> str:
+        stamp = datetime.fromtimestamp(now - ago).astimezone().isoformat(timespec="seconds")
+        return json.dumps({"ts": stamp, "event": "process.sample", "data": {"окно_с": 60.0, "ядер": 2, "машина_cpu_с": 60.0, "остаток": {}, "группы": groups}}, ensure_ascii=False) + "\n"
+    group = lambda ident, cpu, mb=100, **kw: {"id": ident, "cpu_с": cpu, "rss_мб": mb, "процессов": 1, **kw}  # noqa: E731
+    journal = write(stand.logs / "process-load.jsonl", "".join(
+        line(ago, [group("backup", 6), group("helpers", 12, агент="a"), group("helpers", 12, агент="b"), group(f"крон:{ADDRESS}", 1)] if ago > 600 else [group("backup", 60)])
+        for ago in range(3000, 60, -60) if not 1500 < ago < 2100))
+    path = "/task-manager?part=heavy&period="
+    code, _, text = stand.ask(path + "hour", JSON)
+    judge(code == 401 and "строки" not in text, f"без входа: {code}")
+    body = ask(stand, path + "hour")
+    first, second = body["строки"][:2]
+    judge(first["процессор"] > second["процессор"] > body["строки"][2]["процессор"] and len(body["строки"]) == 3, f"самый тяжёлый сверху: {[(r['имя'], r['процессор']) for r in body['строки']]}")
+    helpers = next(row for row in body["строки"] if row["память"] == 200 * 2**20)
+    line_values = [p["процессор"] for p in helpers["точки"]]
+    judge(max(line_values) == 20.0 and line_values[-1] == 0, f"помощники одной строкой; ушёл процесс — ноль: {line_values[:2]} … {line_values[-2:]}")
+    steps = [b["в"] - a["в"] for a, b in zip(first["точки"], first["точки"][1:])]
+    judge(max(steps) > body["разрыв_с"] > 60, f"журнал стоял — разрыв, а не ноль: {max(steps)} с")
+    judge(ADDRESS not in str(body) and first["имя"] != "backup", f"имена словами и без адресов: {[r['имя'] for r in body['строки']]}")
+    with open(journal, "a", encoding="utf-8") as handle:
+        handle.write(line(1, [group("sentinel", 110)]) + '{"обрыв')
+    load_view._journals["hour"].asked = 0
+    again = ask(stand, path + "hour")
+    judge(len(again["строки"]) == 4 and again["строки"][1]["точки"][0] == body["строки"][1]["точки"][0], "дочитано новое, старое посчитано один раз")
+    judge(len(ask(stand, path + "week")["строки"]) == 4 and stand.data(path + "minute")[0] == 404, "неделя есть, минуты у журнала нет")
+    with open(journal, "a", encoding="utf-8") as handle:
+        handle.write("\n" + line(0, [{"id": "sentinel", "cpu_с": 1}]))
+    load_view._journals["hour"].asked = 0
+    code, body = stand.data(path + "hour")
+    judge(code == 503 and bool(body.get("нет данных")), f"строка журнала другой формы — причина словами, служба цела: {code}")
+
+
 @case("цена")
 def cost(stand: Stand) -> None:
     fresh()
@@ -400,6 +496,13 @@ def fields_read(stand: Stand) -> None:
             write(Path(os.environ["VIEW_DATA_SHOTS"]) / f"{name}.json", body)
         fake.tick(0)
     stand.configure()
+    ring(stand, [time.time() - ago for ago in range(300, -1, -10)])
+    seen["history"] = field_paths(history_body := ask(stand, "/task-manager?part=history&period=hour"))
+    heavy(stand)
+    seen["heavy"] = field_paths(heavy_body := ask(stand, "/task-manager?part=heavy&period=hour"))
+    if os.environ.get("VIEW_DATA_SHOTS"):
+        write(Path(os.environ["VIEW_DATA_SHOTS"]) / "history.json", history_body)
+        write(Path(os.environ["VIEW_DATA_SHOTS"]) / "heavy.json", heavy_body)
     wanted = [line.split(maxsplit=1) for line in FIELDS.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     judge({name for name, _ in wanted} == set(seen), f"вид читает поля обоих ответов: {len(wanted)}")
     lost = [f"{name} {path}" for name, path in wanted if path not in seen.get(name, ())]

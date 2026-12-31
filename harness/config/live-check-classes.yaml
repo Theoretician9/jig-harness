@@ -164,8 +164,16 @@
     класс: D
   "scripts/test_second_server_load.py":
     класс: D
+  "scripts/test_load_history.py":
+    класс: D
   "harness/panel/test_task_manager.py":
     класс: D
+  "harness/panel/test_token_spend.py":
+    класс: D
+  "scripts/test_token_totals.py":
+    класс: D
+  "scripts/lib/token_totals.py":
+    класс: C2
   "harness/panel/test_panel_security.py":
     класс: D
   "harness/panel/test_server.py":

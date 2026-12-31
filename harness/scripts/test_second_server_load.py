@@ -125,12 +125,19 @@ def collector_cases(tmp: Path) -> None:
     first = entry("нагрузка")
     replies(first.stdout)
     viewer.touch()
+    module.VIEWER_S = 4                 # на занятой машине за полсекунды выходит один замер, а судятся три
     check("зритель ушёл — сборщик вышел сам", 0, module.main())
+    module.VIEWER_S = 0.6
     shots = read()
     check("спрошена только «нагрузка», без доводов", {("нагрузка",)}, set(asked))
     check("замеры в файле, беды нет", (True, None), (len(shots["замеры"]) >= 3, shots["беда"]))
     check("процессы — только у двух последних замеров", True,
           all(("процессы" in shot) == (i >= len(shots["замеры"]) - 2) for i, shot in enumerate(shots["замеры"])))
+    import load_history
+    points = load_history.read(panel / load_history.SECOND_FILE, "hour", time.time())
+    check("тот же замер — в кольце истории второго сервера", True, len(points) >= 1 and points[-1]["память"] > 0)
+    odd = {**shots["замеры"][-1], "файлы": {**shots["замеры"][-1]["файлы"], "meminfo": "MemTotal: 0\nMemAvailable: 0\n"}}
+    check("негодный замер историю не портит и сборщик не роняет", None, module.keep_history(odd))
     check("файл читает группа панели, не все", "0o640", oct((panel / module.FILE).stat().st_mode & 0o777))
 
     def lost(name: str, word: str) -> None:
@@ -195,14 +202,14 @@ def collector_cases(tmp: Path) -> None:
 
 
 def hook_cases(tmp: Path) -> None:
-    """Оборот живой карты: сама карта подставлена, судится только зов сборщика."""
+    """Оборот живой карты: сама карта подставлена, судится только зов сборщика. Каталог панели — свой: карта пишет туда историю."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("live_map", HERE / "live-map.py")
     card = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(card)
     turns = []
     card.publish_accounts = lambda: None
-    card.own_state_dir = lambda: tmp
+    card.own_state_dir = card.panel_dir = lambda: tmp
     card.Collector = lambda: SimpleNamespace(flow=None, snap=lambda _period: None)
     card.second_server_load.start_if_watched = lambda: turns.append(1)
     os.environ["LIVE_MAP_DEADLINE_S"] = "1"
@@ -211,6 +218,7 @@ def hook_cases(tmp: Path) -> None:
     finally:
         del os.environ["LIVE_MAP_DEADLINE_S"]
     check("живая карта на каждом обороте смотрит, нужен ли замер", True, len(turns) >= 1)
+    check("история пробы легла в её каталог, а не в живой", True, (tmp / card.load_history.FILE).is_file())
 
 
 def main() -> int:

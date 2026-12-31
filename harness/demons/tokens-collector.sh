@@ -3,7 +3,7 @@
 # tokens-collector.sh — учёт расхода токенов по транскриптам Claude Code.
 #
 # Что держит: видимость расхода (Б-5 ревью 09.08.2026): владелец платит за
-# токены, а до этого демона расход не мерил никто. Раз в час демон обходит
+# токены, а до этого демона расход не мерил никто. Раз в пять минут демон обходит
 # JSONL-транскрипты сессий /home/$AGENT_USER/.claude/projects/*/*.jsonl
 # ИНКРЕМЕНТАЛЬНО — курсор лежит JSON-ом в $LOG_DIR/tokens.cursor (запись
 # атомарная: tmp + os.replace): {"files": {путь: {"pos": байты, "seen":
@@ -48,7 +48,7 @@
 # пропущено: 2»; итог верен; повторный прогон не дублирует (курсор);
 # исчезнувший файл вычищается из курсора.
 #
-# Запуск: cron, раз в час, от имени $AGENT_USER (01-SPEC §9).
+# Запуск: cron, раз в пять минут, от имени $AGENT_USER (01-SPEC §9).
 set -euo pipefail
 
 # shellcheck disable=SC1091
@@ -395,14 +395,31 @@ fi
 # Коммиты за сутки — знаменатель отдачи: расход сам по себе не говорит,
 # много это или мало. Считает git, а не демон: чужую работу мерить нечем,
 # репозитория может не быть вовсе — тогда «—» вместо выдуманного числа.
+# Сутки закрывает отдельный проход: отчёт за вчера уходит владельцу утренней сводкой, и без последних минут перед
+# полуночью он разошёлся бы с экраном панели. Две минуты запаса — на ответ, начатый до полуночи и ещё не дописанный.
+if [ -z "${TOKENS_TODAY:-}" ]; then
+    TOKENS_TODAY="$(date -d '-2 minutes' +%F)"
+    export TOKENS_TODAY
+    closing="$(date -d "$TOKENS_TODAY -1 day" +%F)"
+    if [ -f "$LOG_DIR/tokens-daily.report" ] && [[ "$(head -n 1 "$LOG_DIR/tokens-daily.report")" == *"$closing"* ]]; then
+        say "закрываю сутки $closing"
+        TOKENS_TODAY="$closing" bash "$0"
+    fi
+fi
+
+# Курсор и журнал одни на всех: два прохода разом прочли бы одно и то же место, и расход записался бы дважды. Замок — после
+# закрытия суток: оно идёт отдельным проходом и берёт его само.
+exec 9>"$LOG_DIR/.tokens-collector.lock"
+flock -w "${TOKENS_LOCK_WAIT_S:-240}" 9 || { say "другой проход ещё идёт — этот не нужен"; exit 0; }
+
 COMMITS_TODAY="—"
 if [ -n "${PROJECT_DIR:-}" ] && git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-    COMMITS_TODAY=$(git -C "$PROJECT_DIR" log --since="00:00" --oneline 2>/dev/null | wc -l | tr -d ' ')
+    COMMITS_TODAY=$(git -C "$PROJECT_DIR" log --since="$TOKENS_TODAY 00:00" --until="$TOKENS_TODAY 23:59:59" --oneline 2>/dev/null | wc -l | tr -d ' ')
 fi
 
 # ── проход: курсор → новые строки → события → суточный итог ─────────────────
 python3 - "$TRANSCRIPTS_DIR" "$LOG_DIR" "$COMMITS_TODAY" <<'PY'
-import sys, os, json, glob, math, datetime, tempfile, collections
+import sys, os, re, json, glob, math, datetime, tempfile, collections
 
 troot, log_dir = sys.argv[1], sys.argv[2]
 коммитов_txt = sys.argv[3] if len(sys.argv) > 3 else "—"
@@ -514,6 +531,35 @@ def usage_fields(usage):
             "cache_w": int(usage.get("cache_creation_input_tokens") or 0),
             "cache_r": int(usage.get("cache_read_input_tokens") or 0)}
 
+ОТВЕТ_ПИШЕТСЯ_С = 60
+
+
+def недописанный_ответ(данные, seen):
+    """Сколько байт читать: ответ, строки которого ещё дописываются, ждёт следующего прохода.
+
+    Вывод растёт по строкам одного ответа. Проход, попавший между ними, записал бы частичный
+    вывод, а остальные строки счёл бы дублями — и чем чаще проходы, тем больше потеря."""
+    строки = данные.split(b"\n")
+    for raw in reversed(строки):
+        if b'"usage"' not in raw:
+            continue
+        try:
+            obj = json.loads(raw)
+            свежий = datetime.datetime.now(datetime.timezone.utc).timestamp() - ОТВЕТ_ПИШЕТСЯ_С
+            когда = datetime.datetime.fromisoformat(obj["timestamp"].replace("Z", "+00:00")).timestamp()
+            ключ = obj["message"]["id"]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return len(данные)
+        if когда < свежий or not ключ or f"{ключ}|{obj.get('requestId') or ''}" in seen:
+            return len(данные)
+        начало = 0
+        for строка in строки:
+            if ключ.encode() in строка:
+                return начало
+            начало += len(строка) + 1
+    return len(данные)
+
+
 events, broken, dups = [], 0, 0
 event_of_key = {}  # ключ дедупа → событие этого прохода (П-3)
 finished_pairs = []  # пары дочитанных до конца файлов — уходят в общее окно
@@ -540,7 +586,7 @@ for path in sorted(glob.glob(os.path.join(troot, "*", "*.jsonl"))
             chunk = fh.read(size - done)
         # Только целые строки: хвост без \n сейчас дописывается — оставить до
         # следующего прогона, курсор на него не двигать.
-        cut = chunk.rfind(b"\n")
+        cut = недописанный_ответ(chunk[:chunk.rfind(b"\n") + 1], seen) - 1
         if cut >= 0:
             file_seen = list(rec.get("seen") or [])
             for raw in chunk[:cut].split(b"\n"):
@@ -613,7 +659,14 @@ cursor["recent"] = (cursor["recent"] + finished_pairs)[-RECENT_MAX:]
 # Порядок: сначала события, потом курсор — падение между ними даёт дубль,
 # а не потерю; дубль виден в журнале, потеря — нет.
 if events:
+    # Прошлый проход оборвался посреди строки: без перевода новое событие приклеилось бы к обрывку и пропало.
+    оборвано = False
+    if os.path.exists(events_path) and os.path.getsize(events_path):
+        with open(events_path, "rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            оборвано = fh.read(1) != b"\n"
     with open(events_path, "a", encoding="utf-8") as fh:
+        fh.write("\n" if оборвано else "")
         for e in events:
             fh.write(json.dumps(e, ensure_ascii=False) + "\n")
 write_atomic(cursor_path, json.dumps(cursor, ensure_ascii=False) + "\n")
@@ -660,9 +713,15 @@ by_model = collections.OrderedDict()
 вызовов_всего = 0  # сумма вызовов инструментов по шагам, где поле есть
 контексты = []     # размер контекста каждого шага — для распределения
 события_суток = []  # события дня целиком — для разреза «По шагам»
+НАЧАЛО_СОБЫТИЯ = re.compile(r'\{"ts": "(\d{4}-\d\d-\d\d)T')
+рядом = {(_сегодня() + datetime.timedelta(days=сдвиг)).isoformat() for сдвиг in (-1, 0, 1)}    # сутки запаса — на пояс
 if os.path.exists(events_path):
     with open(events_path, encoding="utf-8") as fh:
         for raw in fh:
+            # День виден без разбора: месяц журнала — сто с лишним тысяч строк, а проход идёт каждые минуты.
+            день = НАЧАЛО_СОБЫТИЯ.match(raw)
+            if день and день[1] not in рядом:
+                continue
             try:
                 e = json.loads(raw)
             except json.JSONDecodeError:
@@ -1051,5 +1110,11 @@ if dups:
 print("суточный итог пересчитан: tokens-daily.summary, tokens-daily.report")
 PY
 
+# Свод для экрана панели — после журнала и сводки: его сбой их не отменяет, но проход называет неудачным.
+totals_rc=0
+python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/token_totals.py" \
+    "$LOG_DIR" "$TRANSCRIPTS_DIR" "${PROJECT_DIR:-.}" || totals_rc=$?
+
 touch "$HEARTBEAT_DIR/tokens-collector"
 say "метка heartbeat обновлена"
+exit "$totals_rc"

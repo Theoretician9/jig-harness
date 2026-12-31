@@ -42,6 +42,7 @@ import living_helpers  # noqa: E402
 from branch_flow_tab import FlowTab, write_atomic  # noqa: E402
 import account_status  # noqa: E402
 import account_usage  # noqa: E402
+import load_history  # noqa: E402
 import second_server_load  # noqa: E402
 
 # Через CSafeLoader: mechanisms.yaml около 900 КБ, чистый Python разбирает его
@@ -1288,6 +1289,30 @@ def publish_accounts():
                     data={"ошибка": f"{type(err).__name__}: {err}"[:300]})
 
 
+def panel_dir():
+    return Path(config.конфиг()["PANEL_STATE_DIR"])
+
+
+class History:
+    """История нагрузки для диспетчера задач: идёт всегда, смотрят на карту или нет."""
+
+    def __init__(self):
+        self.ring, self.due = None, 0.0
+
+    def turn(self):
+        """Из оборота карты. Сбой записи карту не роняет: следующая попытка — в свой срок."""
+        if time.monotonic() < self.due:
+            return
+        self.due = time.monotonic() + load_history.EVERY_S
+        try:
+            self.ring = self.ring or load_history.Ring(panel_dir() / load_history.FILE, past=lambda now: load_history.past_cpu(events.log_dir(), now))
+            self.ring.add(load_history.take())
+        except Exception as err:  # noqa: BLE001 — история не роняет живую карту
+            self.ring = None
+            events.emit("scripts/live-map.py", "live-map.history", "error", journal=OWN_JOURNAL,
+                        data={"ошибка": f"{type(err).__name__}: {err}"[:300]})
+
+
 def daemon():
     lock = open(own_state_dir() / "live-map.lock", "a")
     try:
@@ -1297,10 +1322,11 @@ def daemon():
     publish_accounts()
     end = life_end(time.time())
     collector = Collector()
-    viewer = Path(config.конфиг()["PANEL_STATE_DIR"]) / "live-map.viewer"
+    viewer = panel_dir() / "live-map.viewer"
     idle, fast, hold = setting("LIVE_MAP_IDLE_S", 60), setting("LIVE_MAP_PERIOD_S", 5), setting("LIVE_MAP_VIEWER_S", 120)
-    mode, last = idle, 0
+    mode, last, history = idle, 0, History()
     while time.time() < end:
+        history.turn()
         watching = time.time() - viewer_mtime(viewer) <= hold
         due = time.time() - last >= mode
         # Будильник: зритель пришёл при медленном режиме — снимок сразу, не через минуту.

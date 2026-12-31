@@ -526,7 +526,7 @@ def fields_read(stand: Stand) -> None:
     judge(not lost, f"каждое поле, которое читает вид, служба отдаёт: {lost[:12]}")
 
 
-SNAPSHOTS = {"панель": ("board.json", "live-map*.json", "server-letters.json"), "логи": ("process-dispatcher-view.json", "process-runs.jsonl", "tokens-daily.json")}
+SNAPSHOTS = {"панель": ("board.json", "live-map*.json", "server-letters.json"), "логи": ("process-dispatcher-view.json", "process-runs.jsonl", "tokens-daily.json", "tokens-totals.json", "account-usage.log")}
 
 
 def show(port: int, root: Path) -> int:

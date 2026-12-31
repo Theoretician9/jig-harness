@@ -677,7 +677,10 @@ done
 проверка "новый вид панели" python3 harness/panel/test_new_view.py
 проверка "данные и кнопки нового вида" python3 harness/panel/test_view_data.py
 проверка "замер второго сервера" python3 scripts/test_second_server_load.py
+проверка "история нагрузки" python3 scripts/test_load_history.py
 проверка "диспетчер задач панели" python3 harness/panel/test_task_manager.py
+проверка "экран токенов" python3 harness/panel/test_token_spend.py
+проверка "свод расхода токенов" python3 scripts/test_token_totals.py
 проверка "запасная копия ключа" python3 harness/panel/test_release_key_copy.py
 проверка "подтверждение панели" python3 harness/panel/test_confirmation.py
 проверка "витрина панели"  python3 harness/panel/test_state.py

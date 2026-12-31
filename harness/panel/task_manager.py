@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import settings  # первым: ставит путь к scripts/lib
+import load_view
 import overview
 import state
 
@@ -398,13 +399,21 @@ def reset() -> None:
 reset()
 
 
+def _history(part: str, period: str, second: bool) -> tuple:
+    found = load_view.answer(part, period, second)
+    return (404, {"нет данных": load_view.UNKNOWN}) if found is None else (200, {"снято": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **found})
+
+
 def answer(rest: list, params: dict) -> tuple:
-    """/task-manager — нагрузка, ?part=processes — список процессов, ?server=second — то же о втором сервере."""
+    """/task-manager — нагрузка, ?part=processes — список процессов, ?server=second — то же о втором сервере,
+    ?part=history и ?part=heavy с &period= — история."""
     second, listed = params.get("server") == "second", params.get("part") == "processes"
     if second and not _has_second():
         return 404, {"нет данных": "Второго сервера у этой копии нет"}
     build = {(False, False): _machine, (False, True): _processes, (True, False): _second_machine, (True, True): _second_processes}[second, listed]
     try:
+        if params.get("part") in ("history", "heavy"):
+            return _history(params["part"], params.get("period", ""), second)
         return 200, {"снято": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **build()}
     except NoSecond as reason:
         return 503, {"нет данных": str(reason)}

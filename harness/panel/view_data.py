@@ -13,6 +13,7 @@ import overview
 import process_state
 import state
 import task_manager
+import token_spend
 import vid
 
 VERSION = 1                 # версия формата: страница и служба обновляются порознь
@@ -235,7 +236,7 @@ def _processes(rest: list, params: dict) -> tuple:
 # ── вход модуля ──────────────────────────────────────────────────────────────
 
 ROOTS = {"karta": _board, "pamyat": _memory, "ustrojstvo": _harness, "processy": _processes, "perepiska": letters.answer,
-         "task-manager": task_manager.answer}
+         "task-manager": task_manager.answer, "tokens": token_spend.answer}
 
 
 def find(path: str):
