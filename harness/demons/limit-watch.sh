@@ -39,6 +39,26 @@ WATCH_LOG="$LOG_DIR/limit-watch.log"
 SAY_LOG="$WATCH_LOG"
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
+python3() {  # файл .py или «-» с текстом на входе — общему интерпретатору, остальное — настоящему
+    local kind=file source="" rc out err
+    if [ "${1:-}" = - ]; then kind=source; IFS= read -r -d '' source || true; fi
+    if [ -z "${PYTHON_HOST_PID:-}" ] || [ -n "${PYTHONPATH:-}" ] || { [ "$kind" = file ] && [[ "${1:-}" != *.py ]]; } \
+       || ! kill -0 "$PYTHON_HOST_PID" 2>/dev/null; then
+        if [ "$kind" = source ]; then command python3 "$@" <<<"$source"; else command python3 "$@"; fi
+        return
+    fi
+    # Свои копии дескрипторов: на время printf первый из них указывает на трубу запросов, и
+    # поспешивший интерпретатор ответил бы в неё, а не спросившему.
+    exec {out}>&1 {err}>&2
+    [ "$kind" = file ] || set -- "$@" "$source"
+    printf '%s\0' "$BASHPID" "$out" "$err" "$kind" "$#" "$@" >&"$PYTHON_ASK"
+    # Интерпретатор умер, не ответив, — код отказа, а не 1: единица у двери значит «текущий аккаунт
+    # свободен», у метки — «о лимите уже сказано», и сторож смолчал бы о лимите.
+    IFS= read -r rc <&"$PYTHON_SAY" || rc=125
+    exec {out}>&- {err}>&-
+    return "$rc"
+}
+
 # Молчащий выход пишет причину в файл КАЖДЫЙ обход (mtime — «сторож шёл»), а в журнал —
 # только при смене причины: «лога нет» не отличает «не шёл» от «шёл и не видел лимита»
 # от «читал чужой журнал», а строка каждую минуту — шум. say файл не стирает: падающий
@@ -122,6 +142,93 @@ mkdir -p "$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR" "$HEARTBEAT_DIR"
 exec 9>>"$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR/limit-watch.lock"
 flock -n 9 || { molchu "лок занят прошлым обходом"; exit 0; }
 
+# Вопросов судьям за обход десяток, а запуск интерпретатора дороже ответа. Интерпретатор один:
+# на вопрос он отвечает своей копией (fork), и судья исполняется как из командной строки — свои
+# доводы, вывод, код возврата. Вывод идёт прямо в дескрипторы спросившей оболочки.
+PYTHON_HOST=$(cat <<'PY'
+import importlib.machinery, os, select, sys, traceback, types
+# Стандартные модули судей — заранее и один раз: копия получает их загруженными.
+import contextlib, copy, dataclasses, datetime, fcntl, hashlib, json, pathlib, re, tempfile, time, zoneinfo
+
+
+def run(words, source):
+    sys.argv = words
+    main = sys.modules["__main__"] = types.ModuleType("__main__")
+    if source is None:
+        main.__file__ = words[0]
+        sys.path.insert(0, os.path.dirname(os.path.realpath(words[0])))
+        code = importlib.machinery.SourceFileLoader("__main__", words[0]).get_code("__main__")
+    else:
+        code = compile(source, "<stdin>", "exec")
+    exec(code, main.__dict__)
+
+
+def answer(shell, out, err, words, source):
+    """Ребёнок: дескрипторы спросившего, чистый stdin; код — как у отдельного запуска."""
+    code = 1
+    try:
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+        for fd, asked in ((1, out), (2, err)):
+            try:
+                target = os.open(f"/proc/{shell}/fd/{asked}", os.O_WRONLY | os.O_APPEND)
+            except OSError:      # закрытый дескриптор или сокет: писать некуда
+                target = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(target, fd)
+        run(words, source)
+        code = 0
+    except SystemExit as stop:
+        code = stop.code if isinstance(stop.code, int) else int(stop.code is not None)
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(code & 255)
+
+
+asks, parent, buffer = sys.stdin.fileno(), os.getppid(), b""
+
+
+def word():
+    """Следующее слово запроса; сторож умер или закончил — выход."""
+    global buffer
+    while b"\0" not in buffer:
+        # Свой конец трубы может держать и потомок сторожа, поэтому живость судится по родителю.
+        while not select.select([asks], [], [], 1)[0]:
+            if os.getppid() != parent:
+                sys.exit()
+        chunk = os.read(asks, 1 << 16)
+        if not chunk:
+            sys.exit()
+        buffer += chunk
+    found, _, buffer = buffer.partition(b"\0")
+    return os.fsdecode(found)
+
+
+while (shell := word()) != "quit":
+    out, err, kind = word(), word(), word()
+    words = [word() for _ in range(int(word()))]
+    source = words.pop() if kind == "source" else None
+    child = os.fork()
+    if not child:
+        answer(shell, out, err, words, source)
+    print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) & 255, flush=True)
+PY
+)
+# Код — окружением, а не доводом: писатель тревог читает доводы предков как пути и на длинном падает.
+coproc PYTHON { PYTHON_HOST="$PYTHON_HOST" exec python3 -c 'import os; exec(os.environ.pop("PYTHON_HOST"))' 9>&-; }
+# Подоболочкам дескрипторы сопроцесса не достаются — им нужны свои номера.
+exec {PYTHON_ASK}>&"${PYTHON[1]}" {PYTHON_SAY}<&"${PYTHON[0]}"
+PYTHON_HOST_PID=$PYTHON_PID
+# Дождаться обязательно: иначе процессор интерпретатора не попадёт в учёт обхода.
+finish_python() {
+    ! kill -0 "$PYTHON_HOST_PID" 2>/dev/null || printf 'quit\0' >&"$PYTHON_ASK" || true
+    wait "$PYTHON_HOST_PID" 2>/dev/null || true
+}
+trap finish_python EXIT
+
 # Место профилей решается один раз за обход. Отказ (agent-state подменён или открыт группе панели)
 # — не «профилей нет»: PROFILES пуст, автоперехода и вести о числе аккаунтов нет, суд о лимите идёт.
 # Метка — причина, о которой карточка уже заведена; не принял писатель тревог — повтор обходом позже.
@@ -181,9 +288,88 @@ if [ -z "$TRANSCRIPT" ]; then
     : >"$HEARTBEAT_DIR/limit-watch"; exit 0
 fi
 
+# Свежие транскрипты помощников: их отказ — тот же факт лимита (суд — ниже).
+LIMIT_FRESH_MIN="${LIMIT_FRESH_MIN:-5}"
+mapfile -d '' -t FRESH_HELPERS < <(find "${TRANSCRIPT%.jsonl}/subagents" -maxdepth 1 -name '*.jsonl' -type f \
+    -mmin "-$LIMIT_FRESH_MIN" -print0 2>/dev/null)
+
+# Печатает те из транскриптов, где судье лимита есть что судить. Судья читает хвост в четыре
+# мегабайта каждую минуту, а отказов в нём почти никогда нет: помнится место, до которого он
+# признал журнал чистым, и ему показывают только дописанное. Нашёл хоть что-то — место не
+# сдвигается, и судит он сам, весь хвост. Не прочлась память, сменился судья или файл — заново.
+limit_suspects() {  # $1 = файл памяти, $2 = судья лимита, $3 = транскрипт смены, дальше — помощники
+    python3 - "$@" <<'PY'
+import hashlib, importlib.machinery, importlib.util, json, os, sys
+memory_path, judge_path, shift, *helpers = sys.argv[1:]
+try:
+    sys.path.insert(0, os.path.join(os.path.dirname(judge_path), "lib"))
+    import append_reader
+    loader = importlib.machinery.SourceFileLoader("limit_in_log", judge_path)
+    judge = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(judge)
+    edition = hashlib.sha256(open(judge_path, "rb").read()).hexdigest() + f" {judge.ХВОСТ_БАЙТ}"
+except Exception:
+    print(shift, *helpers, sep="\n")      # стенд без библиотек или негодный судья: пусть судит сам
+    sys.exit()
+try:
+    memory = json.load(open(memory_path, encoding="utf-8"))
+    known = memory["marks"] if memory["edition"] == edition else {}
+except (OSError, ValueError, KeyError, TypeError):
+    known = {}
+
+
+def clean(path, fresh):
+    """Судья не нашёл в дописанном ни отказа, ни — у смены — заметки о лимите."""
+    # Больше своего хвоста судья не смотрит: отказ, ушедший из хвоста, журнал не пачкает.
+    added = b"\n".join([*fresh.lines, fresh.tail])[-judge.ХВОСТ_БАЙТ:]
+    size = len(added)
+    with os.fdopen(os.memfd_create("limit"), "wb") as part:
+        part.write(added)
+        part.flush()
+        seen = f"/proc/self/fd/{part.fileno()}"
+        return judge.минут_с_отказа(seen, size) is None and (
+            path != shift or not judge._сигналы_журнала(seen, float("inf"), size)[0])
+
+
+marks = {}
+for path in (shift, *helpers):
+    try:
+        fresh = append_reader.appended(path, known.get(path))
+        if clean(path, fresh):
+            marks[path] = fresh.mark
+            continue
+    except Exception:
+        pass                               # негодный транскрипт: отказ называет сам судья
+    if path in known:
+        marks[path] = known[path]
+    print(path)
+try:
+    draft = f"{memory_path}.{os.getpid()}"
+    json.dump({"edition": edition, "marks": marks}, open(draft, "w", encoding="utf-8"))
+    os.replace(draft, memory_path)
+except OSError:
+    pass
+PY
+}
+SUSPECTS=("$TRANSCRIPT" ${FRESH_HELPERS[@]+"${FRESH_HELPERS[@]}"})
+# Упавший отбор — не «все чисты»: судятся все.
+if FOUND=$(limit_suspects "$LOG_DIR/limit-watch.чисто.json" "$PROJECT_DIR/scripts/limit-in-log.py" "${SUSPECTS[@]}" 2>/dev/null); then
+    mapfile -t SUSPECTS <<<"$FOUND"
+fi
+suspect() { local path; for path in ${SUSPECTS[@]+"${SUSPECTS[@]}"}; do [ "$path" != "$1" ] || return 0; done; return 1; }
+
+# Имя метки знает ОДИН судья (scripts/limit_mark.py) — здесь его нет вовсе:
+# имя, собранное в трёх местах, разъезжается молча (ревью 27.09, F-lim-05).
+MARK="python3 $PROJECT_DIR/scripts/limit_mark.py"
+
 # Факт берётся общим судьёй — тем же, что зовёт session-warden (limit_active):
 # «<1>\t<сброс>\t<подъём>\t<был отказ 429>» либо пусто, когда лимит не держится.
-LIMIT_JUDGE=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" --действует "$TRANSCRIPT" --метка --с-отказом 2>/dev/null) || LIMIT_JUDGE=""
+# Чистый журнал без метки лимитом быть не может; метка — тоже признак, и с ней судят всегда.
+LIMIT_JUDGE="" MARK_STANDS=0
+if $MARK --стоит-ли; then MARK_STANDS=1; fi
+if [ "$MARK_STANDS" -eq 1 ] || suspect "$TRANSCRIPT"; then
+    LIMIT_JUDGE=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" --действует "$TRANSCRIPT" --метка --с-отказом 2>/dev/null) || LIMIT_JUDGE=""
+fi
 : >"$HEARTBEAT_DIR/limit-watch"
 
 # Пауза владельца гасит и этот прибор: он шлёт владельцу «работа встала» и
@@ -193,13 +379,10 @@ if python3 "$PROJECT_DIR/scripts/pause.py" --идёт-ли 2>/dev/null; then
     exit 0
 fi
 
-# Имя метки знает ОДИН судья (scripts/limit_mark.py) — здесь его нет вовсе:
-# имя, собранное в трёх местах, разъезжается молча (ревью 27.09, F-lim-05).
-MARK="python3 $PROJECT_DIR/scripts/limit_mark.py"
 # Вход сменили ПОСЛЕ метки лимита — метка говорила про старый аккаунт. Её снимает
 # только ответ смены, а смену к ответу будит толчок, закрытый самой меткой
 # (09.11.2026): круг разрывается здесь, молча — владелец сам сменил вход.
-if $MARK --снять-после-входа --транскрипт "$TRANSCRIPT"; then
+if [ "$MARK_STANDS" -eq 1 ] && $MARK --снять-после-входа --транскрипт "$TRANSCRIPT"; then
     say "вход сменили после метки лимита — метку снял"
     exit 0
 fi
@@ -223,15 +406,16 @@ if [ "$JUDGE_RC" -ne 0 ]; then
     say "судья работы не ответил (код $JUDGE_RC): $(head -c 300 "$LOG_DIR/limit-watch.judge.err") — сужу по главной сессии"
     WORK_AGE_MIN=$(python3 "$PROJECT_DIR/scripts/stall-in-log.py" "$TRANSCRIPT" 2>/dev/null || true)
 else
-    WORK_AGE_MIN=$(printf '%s\n' "$JUDGE_OUT" | awk -F'\t' '$1 == "работа_мин" { print $2; exit }')
+    # Без exit: awk, закрывший трубу раньше printf, ронял обход по set -e и pipefail.
+    WORK_AGE_MIN=$(printf '%s\n' "$JUDGE_OUT" | awk -F'\t' '$1 == "работа_мин" { print $2 }')
 fi
 [ -n "$WORK_AGE_MIN" ] || WORK_AGE_MIN=10080
 
 # Лимит держится, пока впереди названный срок (судья); без срока — прежнее
 # правило: отказ моложе LIMIT_FRESH_MIN. Работу помощника после старого отказа
 # без срока судья главной не видит, и «держится» по нему гасило бы возобновление.
-LIMIT_FRESH_MIN="${LIMIT_FRESH_MIN:-5}"
-LIMIT_MIN=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" "$TRANSCRIPT" 2>/dev/null || true)
+LIMIT_MIN=""
+if suspect "$TRANSCRIPT"; then LIMIT_MIN=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" "$TRANSCRIPT" 2>/dev/null || true); fi
 SVEZHIJ_OTKAZ=0
 [ -n "$LIMIT_MIN" ] && [ "$LIMIT_MIN" -le "$LIMIT_FRESH_MIN" ] && SVEZHIJ_OTKAZ=1
 OTKAZ_BYL=$SVEZHIJ_OTKAZ
@@ -239,10 +423,10 @@ OTKAZ_BYL=$SVEZHIJ_OTKAZ
 # помощника — тот же факт лимита. Судятся только транскрипты, тронутые за окно свежести,
 # и все одним запуском судьи: помощников за смену десятки.
 HELPER_LIMIT_MIN=""
-mapfile -d '' -t FRESH_HELPERS < <(find "${TRANSCRIPT%.jsonl}/subagents" -maxdepth 1 -name '*.jsonl' -type f \
-    -mmin "-$LIMIT_FRESH_MIN" -print0 2>/dev/null)
-if [ "${#FRESH_HELPERS[@]}" -gt 0 ]; then
-    HELPER_LIMIT_MIN=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" --свежайший "${FRESH_HELPERS[@]}" 2>/dev/null) || HELPER_LIMIT_MIN=""
+SUSPECT_HELPERS=()
+for path in ${FRESH_HELPERS[@]+"${FRESH_HELPERS[@]}"}; do if suspect "$path"; then SUSPECT_HELPERS+=("$path"); fi; done
+if [ "${#SUSPECT_HELPERS[@]}" -gt 0 ]; then
+    HELPER_LIMIT_MIN=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" --свежайший "${SUSPECT_HELPERS[@]}" 2>/dev/null) || HELPER_LIMIT_MIN=""
 fi
 if [ -n "$HELPER_LIMIT_MIN" ] && [ "$HELPER_LIMIT_MIN" -le "$LIMIT_FRESH_MIN" ]; then
     SVEZHIJ_OTKAZ=1; OTKAZ_BYL=1

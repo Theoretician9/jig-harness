@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import yaml_fast  # noqa: E402
 
 
 def normalize_key(key: str) -> str:
@@ -20,7 +22,7 @@ def normalize_key(key: str) -> str:
 
 
 def _load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return yaml_fast.load_file(path) or {}
 
 
 def covered_probes(mutations: Path, invariants: Path) -> set[str] | None:
@@ -30,20 +32,23 @@ def covered_probes(mutations: Path, invariants: Path) -> set[str] | None:
     """
     if not mutations.exists() and not invariants.exists():
         return None
-    named: set[str] = set()
-    if mutations.exists():
-        named |= {normalize_key(probe)
-                  for probe, record in (_load(mutations).get("пробы") or {}).items()
-                  if (record or {}).get("мутация")}
-    if invariants.exists():
-        for invariant in _load(invariants).get("инварианты") or []:
-            if invariant.get("мутация"):
-                # Только слова, похожие на путь пробы, и ЦЕЛЫМ словом: подстрока
-                # зачла бы `test_a.py` по команде, зовущей `test_a.py.bak`.
-                named |= {normalize_key(word)
-                          for word in str(invariant.get("доказательство") or "").split()
-                          if word.endswith((".py", ".sh"))}
-    return named
+    # Пустой файл и отсутствие файла покрывают одинаково — ничего.
+    inputs = [path.read_bytes() if path.exists() else b"" for path in (mutations, invariants)]
+    return set(yaml_fast.remembered("covered-probes", inputs, lambda: _covered(*inputs), code=(__file__,)))
+
+
+def _covered(mutations: bytes, invariants: bytes) -> list[str]:
+    named = {normalize_key(probe)
+             for probe, record in ((yaml_fast.load(mutations) or {}).get("пробы") or {}).items()
+             if (record or {}).get("мутация")}
+    for invariant in (yaml_fast.load(invariants) or {}).get("инварианты") or []:
+        if invariant.get("мутация"):
+            # Только слова, похожие на путь пробы, и ЦЕЛЫМ словом: подстрока
+            # зачла бы `test_a.py` по команде, зовущей `test_a.py.bak`.
+            named |= {normalize_key(word)
+                      for word in str(invariant.get("доказательство") or "").split()
+                      if word.endswith((".py", ".sh"))}
+    return sorted(named)
 
 
 def unpaired_records(mutations: Path, invariants: Path) -> list[str]:

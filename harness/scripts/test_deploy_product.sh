@@ -256,14 +256,13 @@ itog "да" "$(has "$VYVOD" "stack-template.py")" "1б отказ называе
 # Запуск из `env -i`: локаль C, как у юнита и cron. Под ней bash `%q` кодирует
 # кириллицу в $'…', а sg исполняет строку через dash, который этого не знает:
 # «--план» доезжал искажённым и шёл мимо плана в ворота (ревью 14.10.2026).
-# Перезапуск под sg судится настоящим sg там, где пользователь в группе docker. Где группы нет
-# (коробка второго сервера), случай создаёт её сам: sg, как настоящий, отдаёт строку /bin/sh.
+# Перезапуск под sg судится своими sg и getent на ЛЮБОЙ машине: настоящий sg — это setuid newgrp,
+# и сторож безопасности сервера видит в нём вход с правами root. Подставной, как настоящий, отдаёт
+# строку /bin/sh — разбор кириллического ключа судится тем же dash.
 BAREBIN=$(mktemp -d -p "$STAND")
-if [[ ",$(getent group docker | cut -d: -f4)," != *",$(id -un),"* ]]; then
-    printf '#!/usr/bin/env bash\nprintf "docker:x:999:%%s\\n" "$(id -un)"\n' > "$BAREBIN/getent"
-    printf '#!/usr/bin/env bash\nexec /bin/sh -c "$3"\n' > "$BAREBIN/sg"
-    chmod +x "$BAREBIN/getent" "$BAREBIN/sg"
-fi
+printf '#!/usr/bin/env bash\nprintf "docker:x:999:%%s\\n" "$(id -un)"\n' > "$BAREBIN/getent"
+printf '#!/usr/bin/env bash\nexec /bin/sh -c "$3"\n' > "$BAREBIN/sg"
+chmod +x "$BAREBIN/getent" "$BAREBIN/sg"
 run_bare() {  # $@ — ключи deploy.sh; docker «мёртв», окружение пустое
     VYVOD=$(env -i PATH="$BAREBIN:$FAKEBIN:/usr/bin:/bin" HOME="$STAND" DOCKER_DEAD=1 \
             HARNESS_DOOR_STAND_HOME="$STAND" \
@@ -332,6 +331,7 @@ itog "да" "$(has "$VYVOD" "план выката")" "напечатан пла
 itog "нет" "$(has "$VYVOD" "согласие владельца")" "ворота не звались"
 
 echo "── 3. docker недоступен при заданных образах — отказ словами, до ворот ──"
+itog "$BAREBIN/sg" "$(PATH="$BAREBIN:$FAKEBIN:/usr/bin:/bin" command -v sg)" "sg пробы — подставной, не системный"
 run_bare --силой
 itog "1" "$RC" "код выхода ненулевой"
 itog "да" "$(has "$VYVOD" "docker недоступен")" "причина названа: docker недоступен"

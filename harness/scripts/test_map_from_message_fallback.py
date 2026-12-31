@@ -141,6 +141,28 @@ MODEL_SAYS_ONE = (
 ONE_TASK = {"задачи": ["задача из ответа модели"], "имена": ["model-named-task"],
             "слои": ["harness"], "указания": [], "вопросы": ["вопрос"], "ответы": []}
 
+# Наша весть о выпуске, пересланная владельцем с вопросом: карточка «Выпуск вышел.» — не работа.
+# (id, текст, карточка?, реплика, вызовов модели)
+NOTICE = """Выпуск v0.34.1 вышел.
+
+Что нового:
+Добавлено: Появилось подключение для виджета на телефоне: через него доступны проценты расхода, даты обновления и даты оплаты по каждому аккаунту.
+Что изменилось для вас: Данные о расходе, датах обновления и датах оплаты по каждому аккаунту становятся доступны для виджета на телефоне; сам виджет в этот выпуск не входит, он делается отдельно, и до его появления на экране телефона ничего не изменится.
+
+Закончено задач: 1.
+
+Ждут твоей проверки: 1 — А тебе надо подготовить коннектор (для виджета на телефон: актуальное состояние каждого аккаунта, проценты рас."""
+FORWARDED = (
+    ("1798648445.359683422", NOTICE + "\n\n\nОбъясни мне почему тут это написано\n", NO, NOTICE, 0),
+    ("1798648446.000000001", NOTICE + "\n\nНадо убрать отсюда мои слова\n", CARD, NOTICE, 1),
+    ("1798648447.000000001", "Надо убрать отсюда мои слова\n\n" + NOTICE, CARD, NOTICE, 1),
+    # Просьба без слов из списка «слова_работы»: рядом с вестью она не теряется, её судит модель.
+    ("1798648449.000000001", NOTICE + "\n\nВерни старый вид\n", CARD, NOTICE, 1),
+    ("1798648450.000000001", NOTICE, NO, NOTICE, 0),
+    # Чужая весть той же формы: мы её не слали — судится как прежде.
+    ("1798648448.000000001", NOTICE + "\n\nОбъясни мне почему тут это написано\n", CARD, AGENT_PLAIN, 1),
+)
+
 checked = failed = 0
 
 
@@ -166,7 +188,7 @@ def triaged_line(path: Path, message_id: str):
 
 
 def judge(message_id: str, text: str, want_card: bool, agent: str, stand: Path,
-          model_answer: dict | None) -> None:
+          model_answer: dict | None, asked: int = 1) -> None:
     done = stand / "inbox" / "обработано"
     done.mkdir(parents=True)
     (done / f"{message_id}.txt").write_text(text, encoding="utf-8")
@@ -201,7 +223,7 @@ def judge(message_id: str, text: str, want_card: bool, agent: str, stand: Path,
         capture_output=True, text=True, env=env, cwd=stand, timeout=180)
     tail = (run.stdout + run.stderr).strip().splitlines()[-2:]
     name = (f"{'модель «задач 1»' if model_answer else 'модель отказала'}: "
-            f"{text.strip()[:60]!r} → {'карточка' if want_card else 'нет'}")
+            f"{'пересланная весть ' + message_id if NOTICE in text else repr(text.strip()[:60])} → {'карточка' if want_card else 'нет'}")
     try:
         added = card_ids(map_file.read_text(encoding="utf-8")) - {"hr.existing"}
     except yaml.YAMLError as exc:
@@ -210,10 +232,14 @@ def judge(message_id: str, text: str, want_card: bool, agent: str, stand: Path,
     line = triaged_line(stand / "память" / ".tasks-triaged", message_id)
     calls = len(mark.read_text().splitlines()) if mark.exists() else 0
     case(f"{name}: код 0", run.returncode == 0, f"код {run.returncode}, {tail}")
-    case(f"{name}: модель спрошена", calls == 1, f"вызовов {calls}")
+    case(f"{name}: модель спрошена {asked} раз", calls == asked, f"вызовов {calls}")
     if want_card:
         case(f"{name}: карточка заведена", len(added) == 1, f"новые {sorted(added)}, {tail}")
         case(f"{name}: строки спутника нет", line is None, f"{line!r}")
+        if text.count(agent):
+            case(f"{name}: в карточке слова владельца, а не наша весть",
+                 text.replace(NOTICE, "").strip() in map_file.read_text(encoding="utf-8")
+                 and "вышел" not in map_file.read_text(encoding="utf-8"), "взята цитата")
     else:
         case(f"{name}: карточки нет", not added, f"новые {sorted(added)}, {tail}")
         case(f"{name}: исход «не-задача» в спутнике",
@@ -226,16 +252,22 @@ def main() -> int:
         case(f"механизм по двери MAP_FROM_MESSAGE_PY ({UNDER_TEST})", False, "файла нет")
         print(f"SELFTEST: КРАСНЫЙ ({checked} проверок, неудач {failed})")
         return 1
-    cases = ([(*c, None) for c in REAL + EXTRA]
-             + [(*c, ONE_TASK) for c in MODEL_SAYS_ONE])
+    cases = ([(*c, None, 1) for c in REAL + EXTRA] + [(*c, ONE_TASK, 1) for c in MODEL_SAYS_ONE]
+             + [(*c[:4], None, c[4]) for c in FORWARDED])
+    if "--случай" in sys.argv:
+        only = sys.argv[sys.argv.index("--случай") + 1]
+        cases = [c for c in cases if c[0].startswith(only)]
+        if not cases:
+            print(f"нет сообщения «{only}» — разбор пуст, это провал")
+            return 1
     red = 0
     with tempfile.TemporaryDirectory(prefix="map-fallback-") as raw:
-        for number, (message_id, text, want, agent, model_answer) in enumerate(cases, 1):
+        for number, (message_id, text, want, agent, model_answer, asked) in enumerate(cases, 1):
             was = failed
             stand = Path(raw) / f"случай-{number}"
             stand.mkdir()
             try:
-                judge(message_id, text, want, agent, stand, model_answer)
+                judge(message_id, text, want, agent, stand, model_answer, asked)
             except Exception as exc:  # noqa: BLE001 — падение случая = провал
                 case(f"{text[:40]!r}: исключение", False, f"{type(exc).__name__}: {exc}")
             red += failed > was

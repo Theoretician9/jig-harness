@@ -158,6 +158,10 @@
     класс: D
   "harness/panel/test_login.py":
     класс: D
+  "harness/panel/test_new_view.py":
+    класс: D
+  "harness/panel/test_view_data.py":
+    класс: D
   "harness/panel/test_panel_security.py":
     класс: D
   "harness/panel/test_server.py":
@@ -1131,9 +1135,43 @@
   "scripts/lib/door_stages.sh":
     класс: C3
     причина: "выкат на производство"
+  "scripts/lib/door_stages_subject.sh":
+    класс: C3
+    причина: "выкат на производство"
+  "scripts/lib/door_stages_journal.sh":
+    класс: C3
+    причина: "выкат на производство"
+  "scripts/lib/door_stages_build.sh":
+    класс: C3
+    причина: "выкат на производство"
+  "scripts/lib/door_stages_rollback.sh":
+    класс: C3
+    причина: "выкат на производство"
+  "scripts/lib/door_stages_preflight.sh":
+    класс: C3
+    причина: "выкат на производство"
+  "scripts/lib/door_stages_run.sh":
+    класс: C3
+    причина: "выкат на производство"
   "scripts/lib/server_checks.py":
     класс: C2
   "scripts/lib/door_checks.sh":
+    класс: C2
+  "scripts/lib/door_checks_limits.sh":
+    класс: C2
+  "scripts/lib/door_checks_stand.sh":
+    класс: C2
+  "scripts/lib/door_checks_watch.sh":
+    класс: C2
+  "scripts/lib/door_checks_flaky.sh":
+    класс: C2
+  "scripts/lib/door_checks_memo.sh":
+    класс: C2
+  "scripts/lib/door_checks_parts.sh":
+    класс: C2
+  "scripts/lib/door_checks_api.sh":
+    класс: C2
+  "scripts/lib/door_checks_run.sh":
     класс: C2
   "scripts/test_server_checks_lib.py":
     класс: D

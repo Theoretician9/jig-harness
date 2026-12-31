@@ -28,6 +28,8 @@ _TEXT_PROGRAMS = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "rg", "g
 _RUNS_ITS_ARGUMENT = frozenset({"tmux", "screen", "trap", "watch", "su", "sg", "runuser", "parallel", "coproc"})
 _CODE_RUNNER = re.compile(r"python[\d.]*|perl|ruby|node|php|g?awk")
 _CODE_RUNS_SHELL = re.compile(r"system|subprocess|[ps]open|exec|spawn|`|\bsh\b")
+_LINE_FILTERS = frozenset({"grep", "egrep", "head", "tail", "sort", "uniq", "cat"})
+_LINE_FILTER_VALUED = frozenset({"-e", "-m", "-A", "-B", "-C", "-n", "-k", "-t", "--lines", "--key"})
 _PIPE_FILTERS = frozenset({"grep", "egrep", "awk", "head", "tail", "sort", "uniq", "cut", "tr", "cat"})
 _UNKNOWN = re.compile(r"[$`{*?\[]")
 _SUBSTITUTION = re.compile(r"\$\{__sub(\d+)\}")
@@ -178,8 +180,9 @@ def _printed(pipeline: list[list[str]], scene: _Scene) -> list[str] | None:
         words = [os.path.join(tempfile.gettempdir(), "mktemp")]
     elif program == "pwd" and scene.place:
         words = [scene.place]
-    elif program in ("realpath", "readlink", "dirname"):
-        words = [os.path.dirname(word) if program == "dirname" else word for word in _не_флаги(head[1:])]
+    elif program in ("realpath", "dirname") or program == "readlink" and any(re.match(r"-(?!-)\w*[fem]|--canon", word) for word in head[1:]):
+        words = [_path_printed(program, word, scene.place) for word in _не_флаги(head[1:])]
+        words = None if None in words else words
     for argv in pipeline[1:]:
         name, args = os.path.basename(argv[0]) if argv else "", argv[1:]
         if name not in _PIPE_FILTERS or name == "awk" and not re.fullmatch(r"\s*\{\s*print \$\d+;?\s*\}\s*", args[-1] if args else ""):
@@ -191,6 +194,24 @@ def _printed(pipeline: list[list[str]], scene: _Scene) -> list[str] | None:
             if not flags & {"-v", "--invert-match"} and patterns and all(_own_pattern(p, scene) for p in patterns):
                 words = [_OWN]
     return words
+
+
+def _path_printed(program: str, word: str, place: str | None) -> str | None:
+    """Что напечатают dirname, realpath и readlink -f; None — начало пути не видно."""
+    if word[:1] in ("$", "`") or program != "dirname" and place is None and not word.startswith("/"):
+        return None
+    if program == "dirname":
+        return os.path.dirname(word.rstrip("/")) or ("/" if word.startswith("/") else ".")
+    return _реальный_путь(word, place or "/")
+
+
+def _keeps_lines(argv: list[str]) -> bool:
+    """Отдаёт ли фильтр строки входа как есть: слов не режет и своего файла не читает."""
+    name = os.path.basename(argv[0]) if argv else ""
+    options, words = _split_options(argv[1:], _LINE_FILTER_VALUED, mixed=True)
+    flags = {flag for flag, _ in options}
+    own_pattern = name in ("grep", "egrep") and "-e" not in flags
+    return name in _LINE_FILTERS and "-o" not in flags and len([word for word in words if word != "-"]) <= own_pattern
 
 
 def _expanded(word: str, scene: _Scene) -> list[str]:
@@ -211,10 +232,20 @@ def _expanded(word: str, scene: _Scene) -> list[str]:
     return [_SUBSTITUTION.sub(one, word)]
 
 
+def _only_pipeline(number: int, scene: _Scene) -> list[list[str]] | None:
+    """Труба, из которой состоит подстановка; None — команд в ней несколько или ни одной."""
+    return _pipeline_of(*scene.substitutions[number], repr(OUTER_VALUES), frozenset(os.environ.items()))
+
+
+@functools.lru_cache(maxsize=64)
+def _pipeline_of(text: str, place: str | None, _values: str, _environment: frozenset) -> list[list[str]] | None:
+    links = list(_pipelines(text, place))
+    return links[-1][-1] if links and all(_после_трубы(link["переход"]) for link, *_ in links[1:]) else None
+
+
 def _substituted(number: int, scene: _Scene) -> list[str] | None:
-    links = list(_pipelines(*scene.substitutions[number]))
-    one_pipeline = links and all(_после_трубы(link["переход"]) for link, *_ in links[1:])
-    return _printed(links[-1][-1], scene) if one_pipeline else None
+    pipeline = _only_pipeline(number, scene)
+    return _printed(pipeline, scene) if pipeline else None
 
 
 def _pipelines(text: str, place: str | None):
@@ -251,6 +282,208 @@ def _cut_substitutions(cmd: str, first: int) -> tuple[str, list[str]]:
         texts.append(code[start:end])
         last = end + 1
     return "".join(parts) + code[last:], texts
+
+
+# ── Звенья со словами вместо подстановок ────────────────────────────────────
+
+_FOUND = "${__found}"           # имя, которое напечатает find или ls: место известно, само оно — нет
+_BARE_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_SHELL_SETS = frozenset({"PWD", "OLDPWD", "REPLY", "DIRSTACK", "BASH_SOURCE", "FUNCNAME", "CLAUDE_PROJECT_DIR", "HOSTNAME", "HOSTTYPE", "OSTYPE",
+                         "MACHTYPE", "RANDOM", "SRANDOM", "SECONDS", "EPOCHSECONDS", "EPOCHREALTIME", "UID", "EUID", "GROUPS", "PPID", "BASHPID",
+                         "BASH", "BASHOPTS", "BASH_VERSION", "BASH_COMMAND", "BASH_REMATCH", "SHELLOPTS", "SHLVL", "LINENO", "OPTARG", "OPTIND", "IFS"})
+_UNFOLDED: dict[tuple, list] = {}
+_PLAIN_WORD = re.compile(r"[\w./@%+=:,-]+")
+
+
+def _unfolded(cmd: str, place: str | None = "") -> list[tuple]:
+    """Звенья со словами вместо подстановок, входа xargs и `read`: (звено, argv, env, каталог, подстановки).
+
+    Что из текста не раскрылось, остаётся в слове с «$»: судья решает, чем недоказуемая цель грозит.
+    Команду разбирают несколько правил подряд, поэтому разбор один на команду, место и окружение."""
+    place = (МЕСТО_СЕССИИ or os.getcwd()) if place == "" else place
+    key = cmd, place, os.getcwd(), repr(OUTER_VALUES), frozenset(os.environ.items())
+    if key not in _UNFOLDED:
+        while len(_UNFOLDED) > 8:
+            del _UNFOLDED[next(iter(_UNFOLDED))]
+        _UNFOLDED[key] = list(_unfold(cmd, place, []))
+    return _UNFOLDED[key]
+
+
+def _both_readings(cmd: str, place: str | None = "") -> typing.Iterator[tuple]:
+    """Звенья с раскрытыми словами, а за ними — по тексту команды (подстановки None): там нераскрытое слово
+    — имя внутри текущего каталога. Раскрытое в пустоту или неверно судится и этим прочтением."""
+    yield from _unfolded(cmd, place)
+    if _UNSEEN.search(cmd):
+        yield from _as_written(cmd, place)
+
+
+def _as_written(cmd: str, place: str | None) -> typing.Iterator[tuple]:
+    """Звенья по тексту, в том числе внутри "$(…)", `…` и тела heredoc, которое раскроет оболочка."""
+    for link, argv, env, here, *_ in _звенья_на_местах(cmd, place):
+        yield link, argv, env, here, None
+    if not re.search(r"`|\$\(", cmd):
+        return
+    code, spans = _без_комментариев(heredoc_вырезан(cmd)), []
+    кавычки_погашены(code, spans)
+    for start, end in spans:
+        yield from _as_written(code[start:end], _место_после(code[:start], place))
+    for opening, body in _heredoc_разобран(cmd)[1]:
+        if re.search(r"`|\$\(", body) and not _МАРКЕР_В_КАВЫЧКАХ.search(opening):
+            yield from _as_written('"' + body.replace('"', "") + '"', place)
+
+
+def _unfold(cmd: str, place: str | None, substitutions: list):
+    first = len(substitutions)
+    text, inner = _cut_substitutions(cmd, first)
+    substitutions += [(sub, place) for sub in inner]
+    scene = _empty_scene(substitutions, place)
+    text = _with_plain_words(text, range(first, len(substitutions)), scene)
+    values = nested_values(text) if "$" in text or "xargs" in text else contextlib.nullcontext()
+    # ${X:?} обрывает команду, только пока имени никто не дал значения; read и source его дают, а проверки пути в нём нет.
+    text = _EXPANSION.sub(lambda m: f"${{{m['braced']}}}" if (m["op"] or "").endswith("?") and m["braced"] in values.values else m[0], text)
+    links = list(_pipelines(text, place))
+    # Порядок не судится, как и у присваиваний: снятое имя — пустая строка в одном из прочтений.
+    scene.reads.update((name, "") for _, argv, *_ in links if argv[:1] == ["unset"] for name in argv[1:])
+    if "$" in text:             # имени не дают значения ни команда, ни окружение: оболочка подставит пустую строку
+        scene.reads.update((name, "") for found in _BARE_VARIABLE.findall(text) if (name := found[0] or found[1])
+                           not in values.values and name not in os.environ and name not in _SHELL_SETS and not name.startswith("__"))
+    for link, argv, env, here, pipeline in links:
+        scene = scene._replace(place=here)
+        source = _fed_by(link, pipeline, scene) if argv and os.path.basename(argv[0]) in ("xargs", "read") else ""
+        if argv[:1] == ["read"] or argv[:1] in (["mapfile"], ["readarray"]) or argv[:2] == ["printf", "-v"]:
+            scene.reads.update((name, source or "${__stdin}") for name in argv[1:] if name.isidentifier())
+        by_xargs = bool(argv) and os.path.basename(argv[0]) == "xargs"
+        argv = _run_by_xargs(argv, source) if by_xargs else argv
+        with values:                # подстановка и труба видят переменные этой команды
+            # Пустое слово без кавычек оболочка выбрасывает: `unset X; rm -f $X`.
+            # У docker пустым имя не считать: в sh -c '…$PGDATA' значение ему даст контейнер.
+            in_docker = bool(argv) and os.path.basename(argv[0]) in ("docker", "docker-compose")
+            seen_by = scene._replace(reads={name: value for name, value in scene.reads.items() if value}) if in_docker else scene
+            words = [seen for word in argv for seen in _seen_words(word, seen_by) if seen or not word]
+            nested = list(_unfold(script, here, substitutions)) if by_xargs and (script := _shell_script(argv)) else []
+        yield link, words, env, here, substitutions
+        yield from nested
+    if inner:
+        with values:       # список, а не yield: значения подменены, пока судится вложенное
+            nested = [found for sub, where in substitutions[first:first + len(inner)] for found in _unfold(sub, where, substitutions)]
+        yield from nested
+    # Тело heredoc с маркером без кавычек оболочка раскрывает как строку в двойных.
+    for opening, body in _heredoc_разобран(cmd)[1]:
+        if re.search(r"(?<!\\)(?:`|\$\()", body) and not _МАРКЕР_В_КАВЫЧКАХ.search(opening):
+            yield from _unfold('"' + body.replace('"', "") + '"', place, substitutions)
+
+
+def _with_plain_words(text: str, numbers, scene: _Scene) -> str:
+    """Подстановка, которая даёт одно слово, встаёт в текст: дальше её видят cd, присваивания и вложенные команды."""
+    values, places = (nested_values(text), _places(text, scene.place)) if numbers else (None, {})
+    for number in numbers:
+        scene.substitutions[number] = scene.substitutions[number][0], places.get(number, scene.place)
+        with values:
+            words = None if _changes_lines(number, scene) else _substituted(number, scene._replace(place=scene.substitutions[number][1]))
+        if words and len(words) == 1 and _PLAIN_WORD.fullmatch(words[0]):
+            text = text.replace(f"${{__sub{number}}}", words[0])
+            values, places = nested_values(text), _places(text, scene.place)
+    return text
+
+
+def _places(text: str, place: str | None) -> dict[int, str | None]:
+    """Каталог, в котором исполнится каждая подстановка; без cd все они идут там, где началась команда."""
+    return {int(number): here for link, _, _, here, *_ in (_звенья_на_местах(text, place) if _МЕНЯЕТ_КАТАЛОГ.search(text) else ())
+            for word in [*link["argv"], *link["env"].values(), *link["пишет"]] for number in _SUBSTITUTION.findall(word)}
+
+
+def _changes_lines(number: int, scene: _Scene) -> bool:
+    """Режет ли труба подстановки слова: пути из неё не видно, даже если вход назван словом."""
+    return not all(map(_keeps_lines, (_only_pipeline(number, scene) or [])[1:]))
+
+
+def _plain_text(cmd: str) -> str:
+    """Команда, где подстановки раскрыты в слова; нераскрытая — «$». Без подстановок — как есть."""
+    text, inner = _cut_substitutions(cmd, 0)
+    if not inner:
+        return cmd
+    place = МЕСТО_СЕССИИ or os.getcwd()
+    text = _with_plain_words(text, range(len(inner)), _empty_scene([(sub, place) for sub in inner], place))
+    return _SUBSTITUTION.sub("$", text)
+
+
+def _empty_scene(substitutions: list, place: str | None) -> _Scene:
+    """Команда без боевых имён: раскрыть слова, никого не защищая."""
+    return _Scene(set(), set(), [], set(), {}, substitutions, {}, place, False, _Live(*(set() for _ in _Live._fields)), set())
+
+
+def _fed_by(link: dict, pipeline: list[list[str]], scene: _Scene) -> str:
+    """Слово вместо того, что звено прочтёт со входа: труба до него судится как подстановка."""
+    if link["строка_на_вход"] is None and len(pipeline) < 2:
+        return "${__stdin}"
+    source = [["echo", link["строка_на_вход"]]] if link["строка_на_вход"] is not None else pipeline[:-1]
+    scene.substitutions.append((" | ".join(map(shlex.join, source)), scene.place))
+    return f"${{__sub{len(scene.substitutions) - 1}}}"
+
+
+def _run_by_xargs(argv: list[str], source: str) -> list[str]:
+    """Команда, которую запустит xargs: вместо метки или в конце — слово со входа."""
+    options, inner = _split_options(argv[1:], _XARGS_СО_ЗНАЧЕНИЕМ)
+    flags = dict(options)
+    source = "${__stdin}" if {"-a", "--arg-file"} & set(flags) else source
+    mark = flags.get("-I") or flags.get("--replace") or ("{}" if {"-i", "--replace"} & set(flags) else "")
+    argv = [word.replace(mark, source) for word in inner] if mark else [*inner, source] if inner else ["echo"]
+    if os.path.basename(argv[0]) in _ОБЁРТКИ:       # xargs sudo rm
+        return next((link["argv"] for link in _звенья(shlex.join(argv))), argv)
+    return argv
+
+
+def _shell_script(argv: list[str]) -> str:
+    """Текст, который исполнит `sh -c`; не оболочка — пусто."""
+    if os.path.basename(argv[0]) not in _ОБОЛОЧКИ_СО_ВХОДОМ:
+        return ""
+    return next((script for flag, script in zip(argv, argv[1:]) if re.fullmatch(r"-\w*c", flag)), "")
+
+
+def _seen_words(word: str, scene: _Scene) -> list[str]:
+    """Слова вместо слова с подстановкой; контейнеры docker здесь не судятся, их подстановка остаётся как есть."""
+    if "$" not in word:
+        return [word]
+    variable = re.match(r"\$(?:\{(\w+)\}|(\w+))", word)
+    if variable and (variable[1] or variable[2]) in scene.reads:
+        word = scene.reads[variable[1] or variable[2]] + word[variable.end():]
+    word = _BARE_VARIABLE.sub(lambda name: "" if scene.reads.get(name[1] or name[2]) == "" else name[0], word)
+    if any(_changes_lines(int(number), scene) for number in _SUBSTITUTION.findall(word)):
+        return [word]
+    leading = _SUBSTITUTION.match(word)
+    if not leading:
+        words = _expanded(word, scene)
+        return [word] if _OWN in words else words
+    number = int(leading[1])
+    words = _printed_goals(_only_pipeline(number, scene), scene._replace(place=scene.substitutions[number][1]))
+    return [word] if words is None or _OWN in words else [found + word[leading.end():] for found in words]
+
+
+def _printed_goals(pipeline: list[list[str]] | None, scene: _Scene) -> list[str] | None:
+    """Пути, которые напечатает труба: у find и ls — место, где они ищут, с «$» вместо имени; None — не видно."""
+    head = pipeline[0] if pipeline else []
+    program = os.path.basename(head[0]) if head else ""
+    if head[:2] == ["git", "ls-files"] and _printed([["echo"], *pipeline[1:]], scene) is not None:
+        return [f"./{_FOUND}"]
+    if program not in ("find", "ls"):
+        return _printed(pipeline, scene) if pipeline else None
+    if _printed([["echo"], *pipeline[1:]], scene) is None:
+        return None
+    if program == "ls":
+        words = _не_флаги(head[1:])
+        whole = any(re.match(r"-(?!-)\w*d|--directory", word) for word in head[1:])
+        # Каталог без -d печатает имена из себя без пути: сотрутся одноимённые там, где стоит rm.
+        return words if words and (whole or all(_MASK_AT_SIGHT.search(word) for word in words)) else [*words, f"./{_FOUND}"]
+    formats = [after for word, after in zip(head, head[1:]) if word == "-printf"]
+    if not all("%p" in text for text in formats):
+        return None
+    roots = [root for word in _голова_find(head) or ["."] for root in _seen_words(word, scene)]
+    guarded, here = _защищённые_корни(), scene.place or "/"
+    if {"-L", "-follow"} & set(head):
+        roots += [linked for root in roots if not _UNSEEN.search(root) for linked in _folders_behind_links(_реальный_путь(root, here))]
+    elif _имена_мимо(head, guarded):
+        roots = [root for root in roots if _UNSEEN.search(root) or any(_внутри(_реальный_путь(root, here), one) for one in guarded)]
+    return [f"{root.rstrip('/')}/{_FOUND}" for root in roots]
 
 
 # ── Суд команды docker ──────────────────────────────────────────────────────

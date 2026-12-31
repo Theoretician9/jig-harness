@@ -800,8 +800,8 @@ def case_a16(stand: Path) -> None:
         return
     run = report(stand, "--опись")
     dus = du_calls(stand)
-    PROBE.check("A16", "du зван, каждый раз с -s и без операнда «/»",
-                run.rc == 0 and dus and all("-s" in a and "/" not in a for a in dus), (run, dus))
+    PROBE.check("A16", "du зван, каждый раз по известному месту и без операнда «/»",
+                run.rc == 0 and dus and all("-d1" in a and "/" not in a for a in dus), (run, dus))
     chain = [a for n, a, *_ in calls(stand) if n == "nice"]
     PROBE.check("A16", "du идёт под nice -n 19 и ionice -c 3",
                 bool(chain) and all(re.search(r"-n 19 ionice -c 3 .*\bdu\b", a) for a in chain)
@@ -956,6 +956,59 @@ def case_a20(stand: Path) -> None:
                 any(e["путь"] == "/tmp/harness-run-*" for e in survey), survey)
 
 
+DU_LATE = r"""#!/bin/bash
+case "${@: -1}" in
+  /tmp) printf '30000000\t/tmp/tmp.aaaaaaaaaa\n20000000\t/tmp/tmp.bbbbbbbbbb\n'; exec sleep 30 ;;
+  *) printf '1000\t%s\n' "${@: -1}" ;;
+esac
+"""
+
+
+def case_a21(stand: Path) -> None:
+    """du не успел обойти /tmp: измеренное до срока — нижняя граница, а не «прочее (не знаю чьё)»."""
+    if not need_module("A21"):
+        return
+    write_exec(stand / "bin/du", DU_LATE)
+    run = report(stand, "--опись", "--предел-с", "3")
+    # Живые /tmp/harness-run-* вычитаются своей строкой, по мегабайту на каталог.
+    PROBE.check("A21", "/tmp в описи — сумма обойдённого, около 48828 МБ",
+                40000 < int(classes_by_name(run).get("/tmp", ["", "0"])[1]) <= 48828, run)
+    PROBE.check("A21", "сказано, что /tmp измерен не целиком", "измерено не целиком за 3 с: /tmp" in run.out, run)
+    big = report(stand, "--крупнейшее", "--предел-с", "3")
+    PROBE.check("A21", "«--крупнейшее» — одна строка, /tmp назван с размером и с оговоркой",
+                big.rc == 0 and len(big.out.splitlines()) == 1 and re.search(r"/tmp 4\d,\d ГБ", big.out)
+                and "измерено не целиком за 3 с: /tmp" in big.out, big)
+
+
+def case_a22(stand: Path) -> None:
+    """Уборка по давлению давления не сняла: сказано словами, названо крупнейшее, смене заведена
+    карточка. Давление ушло — о нём ни слова, карточка гасится."""
+    if not need_module("A22"):
+        return
+    seen = stand / "alerts.log"
+    seen.write_text("")
+    write_exec(stand / "project/scripts/alert-task.py", "#!/usr/bin/env python3\nimport sys\n"
+               f"open({str(seen)!r}, 'a', encoding='utf-8').write(' '.join(sys.argv[1:]) + '\\n')\n")
+    (stand / "pct").write_text("82")
+    run = cleanup(stand, "--по-давлению")
+    line = next((s for s in run.out.splitlines() if "давление не снято" in s), "")
+    PROBE.check("A22", "82 % до и после: «давление не снято», освобождено 0 МБ, крупнейшее названо",
+                "освобождено 0 МБ" in line and "крупнее всего:" in line and "ГБ" in line, run)
+    PROBE.check("A22", "смене заведена карточка disk-cleanup:pressure, владельцу ниже порога тревоги не пишем",
+                "--key disk-cleanup:pressure" in seen.read_text() and not messages(stand),
+                (seen.read_text(), messages(stand)))
+    seen.write_text("")
+    (stand / "pct").write_text("79")
+    cleanup(stand, "--по-давлению")
+    PROBE.check("A22", "79 %: на пункт ниже порога карточка не гасится — иначе колебание у порога заводит новую каждый час",
+                "disk-cleanup:pressure" not in seen.read_text(), seen.read_text())
+    seen.write_text("")
+    (stand / "pct").write_text("50")
+    run = cleanup(stand, "--по-давлению")
+    PROBE.check("A22", "50 %: о давлении молчит, карточка гасится", "давление не снято" not in run.out
+                and "--resolve disk-cleanup:pressure" in seen.read_text(), (run, seen.read_text()))
+
+
 CASES = (
     ("A18", "три едока и судьба каждого", case_a18),
     ("A1", "таблица §7.7 — одна весть на пересечение", case_a1),
@@ -977,6 +1030,8 @@ CASES = (
     ("A17", "«убирается само» — только убираемое", case_a17),
     ("A19", "кэш сборки: сколько вернёт выключенный ключ", case_a19),
     ("A20", "прогоны ворот, сессии claude, образ runner", case_a20),
+    ("A21", "du не успел: нижняя граница, а не «прочее»", case_a21),
+    ("A22", "давление не снято: слова, крупнейшее, карточка смене", case_a22),
 )
 
 

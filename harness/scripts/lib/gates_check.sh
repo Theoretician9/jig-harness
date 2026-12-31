@@ -12,8 +12,8 @@
 # считается путь ворота-итог.jsonl).
 #
 # Две меры скорости (спека в .tasks/):
-#   • пул: при GATES_JOBS>1 проверки копятся до барьера и идут фоном, долгие по журналу
-#     секунд — первыми; печатает и считает ТОЛЬКО родитель, в порядке объявления (_gates_flush). Умолчание обёртки — 1:
+#   • пул: при GATES_JOBS>1 проверки копятся до барьера и идут фоном: сперва короткие, затем
+#     остальные от долгих к быстрым (секунды — из задания runner или журнала); печатает и считает ТОЛЬКО родитель, в порядке объявления (_gates_flush). Умолчание обёртки — 1:
 #     самотест ворот и пробы-стенды читают счётчики сразу после вызова.
 #     Пул включает gates_join_or_lead (его зовёт только gates.sh).
 #   • кэш: зелёный итог проверки запоминается по хешу её входов (поле `входы:`
@@ -32,6 +32,9 @@
 # Настройки ЭТОГО прогона, и проверкам их не отдают: окружение старше файла настроек, и стенд пробы
 # писал бы секунды мимо своего журнала и ждал бы чужой предел вместо своего.
 export -n GATES_TIMING_DIR GATES_RUN_TIMEOUT_SEC
+# HARNESS_GATES_SECONDS («имя=секунды|…») — секунды прошлых ходов, их шлёт с заданием remote-run.py: у коробки
+# runner свой журнал секунд пуст. У каждого задания они свои, и в ключ кэша (выгрузка среды) им нельзя.
+export -n HARNESS_GATES_SECONDS
 
 GATES_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -78,6 +81,7 @@ declare -A GATES_PIDS=()        # номер проверки → pid фонов
 GATES_QUEUE=()                  # номера блоков пула, ждущих запуска у барьера
 declare -A GATES_EST=()         # имя проверки → секунды прошлых прогонов (порядок пула)
 GATES_DURATIONS_LOADED=""
+GATES_SHORT_SEC=30              # короче — «короткая»: идёт раньше долгих, её красная видна сразу
 GATES_INIT_DONE=""
 GATES_OUT_DIR=""                # база блоков вывода; живёт, пока есть непропечатанные
 GATES_N=0                       # сколько проверок объявлено в текущей базе
@@ -378,10 +382,13 @@ _gates_run_command() {  # группа, предел, команда...
     _gates_bounded "$limit" "$@" 2>&1 8>&-
 }
 
-_gates_journal() {  # имя, исход, секунды(мкс), код, из кэша | solo
+_gates_journal() {  # имя, исход, секунды(мкс), код, из кэша | solo, ключ кэша (пусто — не кэшируется)
     local cached=""
     [ "$5" = hit ] && cached=',"cached":true'
     [ "$5" = solo ] && cached=',"solo":true'
+    # По ключу видно, какой ход взял бы вердикт другого, в том числе с другой машины. Поле — sha256: под
+    # другим именем писатель событий принял бы хеш за секрет и скрыл его (DIGEST_KEYS в events.py).
+    [ -n "${6:-}" ] && cached+=",\"sha256\":\"$6\""
     HARNESS_LOG_DIR="${GATES_TIMING_DIR:-$LOG_DIR}" harness_event gates-timing scripts/gates.sh gate.check "$2" \
         name="$1" run="$GATES_RUN" \
         --json "$(printf '{"secs":%d.%03d,"rc":%d%s}' $(($3 / 1000000)) $(($3 / 1000 % 1000)) "$4" "$cached")"
@@ -414,7 +421,7 @@ _gates_job() {  # каталог блока, имя, группа, команд�
     printf '%s' "$note" > "$dir/note"
     printf '%s' "$kind" > "$dir/kind"
     printf '%s' "$name" > "$dir/name"
-    _gates_journal "$name" "$outcome" "$us" "$rc" "$kind"
+    _gates_journal "$name" "$outcome" "$us" "$rc" "$kind" "$key"
     printf '%s' "$rc" > "$dir/rc.tmp" && mv "$dir/rc.tmp" "$dir/rc"
 }
 
@@ -726,11 +733,21 @@ _gates_launch() {  # имя, группа, команда...
     GATES_QUEUE+=("$GATES_N")
 }
 
-# Секунды прошлых прогонов по имени проверки — один раз за прогон, из журнала секунд.
+# Секунды прошлых прогонов по имени проверки — один раз за прогон: присланные с заданием, иначе
+# из журнала секунд.
 _gates_load_durations() {
     [ -n "$GATES_DURATIONS_LOADED" ] && return 0
     GATES_DURATIONS_LOADED=1
-    local py name secs
+    local py name secs row
+    local -a sent
+    if [ -n "${HARNESS_GATES_SECONDS:-}" ]; then
+        IFS='|' read -r -a sent <<< "$HARNESS_GATES_SECONDS"
+        for row in "${sent[@]}"; do
+            name=${row%=*}; secs=${row##*=}
+            [ -n "$name" ] && [[ $secs =~ ^[0-9]+(\.[0-9]+)?$ ]] && GATES_EST[$name]=$secs
+        done
+        return 0
+    fi
     py=$(_gates_helper)
     [ -n "$py" ] || return 0
     while IFS=$'\t' read -r name secs; do
@@ -738,16 +755,18 @@ _gates_load_durations() {
     done < <(python3 -I "$py" durations --journal "${GATES_TIMING_DIR:-$LOG_DIR}/gates-timing.jsonl")
 }
 
-# Очередь — в пул по убыванию прошлых секунд; без истории — первой (может быть долгой, а из
-# кэша кончится сразу). Равные — по объявлению.
+# Очередь — в пул: короткие по возрастанию прошлых секунд, затем остальные по убыванию; без истории —
+# перед долгими (может быть долгой, а из кэша кончится сразу). Равные — по объявлению.
 _gates_drain() {
     [ "${#GATES_QUEUE[@]}" -gt 0 ] || return 0
     _gates_load_durations
-    local n dir order
+    local n dir order secs
     local -a cmd
     order=$(for n in "${GATES_QUEUE[@]}"; do
-        printf '%s\t%s\n' "${GATES_EST[$(< "$GATES_OUT_DIR/$n/name")]:-1e12}" "$n"
-    done | sort -t$'\t' -k1,1gr -k2,2n | cut -f2)
+        secs=${GATES_EST[$(< "$GATES_OUT_DIR/$n/name")]:-1000000000}
+        if [ "${secs%.*}" -lt "$GATES_SHORT_SEC" ]; then printf '0\t%s\t%s\n' "$secs" "$n"
+        else printf '1\t-%s\t%s\n' "$secs" "$n"; fi
+    done | sort -t$'\t' -k1,1n -k2,2g -k3,3n | cut -f3)
     GATES_QUEUE=()
     for n in $order; do
         dir="$GATES_OUT_DIR/$n"

@@ -21,7 +21,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [
-    "scripts/write-step.py", "scripts/check-pipeline.py", "scripts/hooks/skill_log.sh",
+    "scripts/write-step.py", "scripts/lib/check_pipeline_papers.py", "scripts/hooks/skill_log.sh",
     "scripts/test_build_board.py", "scripts/test_write_step.py",
     "harness/panel/state.py", "harness/panel/test_task_board.py", "harness/BUILD-SKILLS.py",
     "harness/config/pipeline.yaml", "harness/config/board.yaml", "harness/config/models.yaml",
@@ -64,7 +64,7 @@ def parse_state(root):
 
 
 def parse_artifact(root):
-    for node in ast.walk(tree_of(root, "scripts/check-pipeline.py")):
+    for node in ast.walk(tree_of(root, "scripts/lib/check_pipeline_papers.py")):
         if isinstance(node, ast.FunctionDef) and node.name == "_где_артефакт":
             return {c.value for cmp_ in ast.walk(node) if isinstance(cmp_, ast.Compare)
                     and isinstance(cmp_.left, ast.Name) and cmp_.left.id == "шаг"
@@ -143,7 +143,7 @@ BEFORE_DELIVERY = ("спека", "ревью_спеки", "контракт", "�
 # носитель → (файлы, разбор, исключения шаг → причина)
 STEP_CARRIERS = {
     "кнопка панели (state.py)": (["harness/panel/state.py"], parse_state, {}),
-    "артефакт шага (check-pipeline.py)": (["scripts/check-pipeline.py"], parse_artifact,
+    "артефакт шага (check-pipeline.py)": (["scripts/lib/check_pipeline_papers.py"], parse_artifact,
                                           {"тесты": "судится гейтом тестов по коммитам, файла нет"}),
     "имена шагов в пульте (pipeline.yaml)": (["harness/config/pipeline.yaml"], parse_pipeline_comment, {}),
     "доставка в установки (system-jobs.yaml живые_правки)": (

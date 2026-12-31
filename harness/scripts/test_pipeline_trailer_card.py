@@ -63,8 +63,9 @@ os.environ.update({
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
 })
+# Диапазон ворот называет коммиты проекта: в стенде их нет, и гейт отказал бы каждому случаю.
 for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_PIPELINE_DEV_MAP",
-             "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE"):
+             "HARNESS_GATE_RANGE", "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE"):
     os.environ.pop(door, None)
 
 cases = Cases()

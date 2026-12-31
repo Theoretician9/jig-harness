@@ -30,6 +30,7 @@ QUEUE = Path(os.environ.get("MERGE_QUEUE_PY") or HERE / "merge-queue.py")
 stand = Path(tempfile.mkdtemp(prefix="harness-run-mq-refresh-"))
 project = stand / "project"
 (project / "harness/config").mkdir(parents=True)
+(stand / "log").mkdir()  # в пакетном слоте пачка берёт здесь замок очереди к серверу
 (project / "harness/config/release-train.yaml").write_text("{}\n", encoding="utf-8")
 conf = stand / "harness.conf"
 (stand / "install.conf").write_text(f'PROJECT_DIR="{project}"\nLOG_DIR="{stand}/log"\n', encoding="utf-8")

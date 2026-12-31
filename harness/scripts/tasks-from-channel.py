@@ -186,6 +186,22 @@ def слова_владельца(текст: str, наши_строки: set | 
     return re.sub(r"\n\s*\n(\s*\n)+", "\n\n", "\n".join(свои)).strip()
 
 
+def without_forwarded(text: str, ours: list[str]) -> str:
+    """Текст без наших сообщений, пересланных целиком. Судья цитат смотрит подряд идущие строки, а весть с
+    абзацами рвётся на строки по одной и проходит за слова владельца. Наше сообщение из одной строки
+    не вырезаем: повторить строку он мог и сам, ставя задачу."""
+    lines = text.splitlines()
+    for message in ours:
+        quote = [ровно(line) for line in message.splitlines() if line.strip()]
+        filled = [n for n, line in enumerate(lines) if line.strip()]
+        flat = [ровно(lines[n]) for n in filled]
+        for start in range(len(flat) - len(quote) + 1 if len(quote) > 1 else 0):
+            if flat[start:start + len(quote)] == quote:
+                del lines[filled[start]:filled[start + len(quote) - 1] + 1]
+                break
+    return "\n".join(lines) if len(lines) < len(text.splitlines()) else text
+
+
 # Отрицание — соседнее слово ПЕРЕД словом маркера, через пробел: «не нужно»,
 # «ни надо». Маркер — корень и сидит внутри слова («чини» в «почини»), поэтому
 # соседа ищем перед началом СЛОВА, а не перед корнем. Знак между ними («не,

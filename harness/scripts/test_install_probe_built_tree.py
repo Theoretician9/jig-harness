@@ -26,11 +26,13 @@
   5) смонтирован не источник, и после выхода пробы этого каталога нет — сборка
      убрана за собой (диск машины ~81 %);
   6) публичная сборка не прошла — отказ назван строкой в проба-установки.log:
-     без файла сверка журналов реестра («устройство») красна сама по себе.
+     без файла сверка журналов реестра («устройство») красна сама по себе;
+  7) пакет — уже публичная сборка (такой он у копии): ставится он сам, без второй сборки, и цел.
 
 Дверь мутаций: INSTALL_PROBE_SCRIPT — проба установки вместо своей.
 Прогон: python3 scripts/test_install_probe_built_tree.py   Код: 0 — все случаи прошли.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -152,6 +154,23 @@ def main() -> int:
         check(bool(mounted) and Path(mounted).resolve() != pkg.resolve() and not Path(mounted).exists(),
               "смонтирован не источник, и сборка убрана после выхода пробы")
 
+        # Пакет копии: метка сборки есть, а UNIFIED/ лежит в sluzhebnoe/ — второй сборке переносить нечего.
+        built = root / "пакет-копии"
+        (built / "sluzhebnoe" / "UNIFIED").mkdir(parents=True)
+        (built / "harness" / "self").mkdir(parents=True)
+        for rel, text in {"USTANOVIT.sh": "", ".публичная-сборка": "", "harness/self/core.json": "{}\n"}.items():
+            (built / rel).write_text(text, encoding="utf-8")
+        digest = hashlib.sha256(b"{}\n").hexdigest()
+        (built / "harness/self/MANIFEST.sha256").write_text(f"{digest}  core.json\n", encoding="utf-8")
+        verdict_file.unlink(missing_ok=True)
+        copied = run_probe(root, built)
+        verdict = verdict_file.read_text(encoding="utf-8").splitlines() if verdict_file.exists() else []
+        mounted = next((l.split("=", 1)[1] for l in verdict if l.startswith("смонтировано=")), "")
+        check("метка=есть" in verdict and bool(mounted) and Path(mounted).resolve() != built.resolve()
+              and not Path(mounted).exists() and (built / "USTANOVIT.sh").is_file(),
+              f"пакет копии ставится без второй сборки и остаётся цел (код {copied.returncode}, "
+              f"{(copied.stdout.strip().splitlines() or ['вывода нет'])[0][:160]})")
+
         # Пакет без исходников сборки: build-public.py отказывает, до docker run не доходит.
         bare = root / "пакет-без-сборки"
         bare.mkdir()
@@ -170,9 +189,9 @@ def main() -> int:
         shutil.rmtree(root, ignore_errors=True)
 
     if fails:
-        print(f"ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: КРАСНАЯ ({fails} из 6)")
+        print(f"ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: КРАСНАЯ ({fails} из 7)")
         return 1
-    print("ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: зелёная (6 из 6)")
+    print("ПРОБА СБОРКИ ДЛЯ УСТАНОВКИ: зелёная (7 из 7)")
     return 0
 
 

@@ -32,8 +32,8 @@ mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$PACKAGE_TREE" "$STAND/zhu
 for f in tg_send.sh check-secret-in-logs.py limit_mark.py check-channel-messages.py language-level.py; do
     cp "$HERE/$f" "$HARNESS_TREE/scripts/"
 done
-# yaml_fast.py импортирует маска. Отсутствие файла не глушится: стенд без него судит запасную маску.
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" "$HERE/lib/yaml_fast.py" \
+# yaml_fast.py и neighbor.py импортирует маска. Отсутствие файла не глушится: стенд без него судит запасную маску.
+cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" "$HERE/lib/yaml_fast.py" "$HERE/lib/neighbor.py" \
    "$HARNESS_TREE/scripts/lib/" || { echo "ПРОБА КРАСНАЯ: стенд не собран"; exit 1; }
 
 # Чужие хуки и глобальный конфиг git стенду не нужны.
@@ -86,11 +86,13 @@ cat > "$STAND/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 cat > /dev/null
 printf 'vyzvan\n' >> "$STAND_CURL_LOG"
+for arg in "$@"; do case "$arg" in text=*) printf '%s\n' "${arg#text=}" > "$STAND_TEXT_LOG" ;; esac; done
 printf '{"ok":true,"result":{"message_id":1}}'
 CURL
 chmod +x "$STAND/bin/curl"
 
 CURL_LOG="$STAND/zhurnal/curl.log"
+TEXT_LOG="$STAND/zhurnal/curl-text.log"
 FAIL_LOG="$STAND/zhurnal/tg_failures.log"
 OUT_LOG="$STAND/zhurnal/tg_out.jsonl"
 OUTPUT="$STAND/vyvod.txt"
@@ -99,7 +101,7 @@ stand_env() {  # $1 = harness.conf стенда, дальше команда
     local conf="$1"; shift
     env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
         -u HARNESS_STARTER -u STARTER_DIR \
-        PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" \
+        PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" STAND_TEXT_LOG="$TEXT_LOG" \
         HARNESS_HOME="$STAND" LOG_DIR="$STAND/zhurnal" PROJECT_DIR="$HARNESS_TREE" \
         HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$conf" \
         HEARTBEAT_DIR="$STAND/zhurnal/heartbeat" CLAUDE_PROJECTS_DIR="$STAND/net" \
@@ -111,16 +113,21 @@ lines_in() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 # Отправка: печатает код возврата; вывод — в $OUTPUT, новая строка отказа — в $STAND/otkaz.txt.
 send() {  # $1 = harness.conf, $2 = текст
     local rc=0 before
-    : > "$CURL_LOG"
+    : > "$CURL_LOG"; : > "$TEXT_LOG"
+    lines_in "$OUT_LOG" > "$STAND/out-before"
     before=$(lines_in "$FAIL_LOG")
     stand_env "$1" bash "$HARNESS_TREE/scripts/tg_send.sh" "$2" > "$OUTPUT" 2>&1 || rc=$?
     { tail -n +"$((before + 1))" "$FAIL_LOG" 2>/dev/null; cat "$OUTPUT"; } > "$STAND/otkaz.txt"
     printf '%s\n' "$rc"
 }
-delivered_text() {  # $1 = текст; «да», если подставной curl позван и строка легла в tg_out
-    [ "$(lines_in "$CURL_LOG")" = 1 ] \
-        && [ -f "$OUT_LOG" ] && tail -1 "$OUT_LOG" | jq -e --arg t "$1" '.text == $t' >/dev/null 2>&1 \
-        && echo да || echo нет
+# Под нагрузкой маска не укладывается в свой предел, и запасная прячет хеш: в журнале он или есть,
+# или скрыт, а владельцу весть уходит слово в слово.
+masked_hash() { sed -E 's/коммит [^ ]+/коммит <СКРЫТО>/' <<< "$1"; }
+delivered_text() {  # $1 = текст; «да», если curl позван один раз с этим текстом и в tg_out легла одна новая строка о нём
+    [ "$(lines_in "$CURL_LOG")" = 1 ] && [ "$(cat "$TEXT_LOG")" = "$1" ] \
+        && [ "$(lines_in "$OUT_LOG")" = "$(($(cat "$STAND/out-before") + 1))" ] \
+        && tail -1 "$OUT_LOG" | jq -e --arg t "$1" --arg m "$(masked_hash "$1")" '.text == $t or .text == $m' >/dev/null 2>&1 \
+        && echo да || echo "нет: curl позван $(lines_in "$CURL_LOG") раз, журнал: $(tail -1 "$OUT_LOG" 2>/dev/null || echo «файла нет»)"
 }
 refusal_says() {  # $@ = слова; «да», если отказ содержит каждое
     local w
@@ -212,6 +219,16 @@ case_check "(9) условие: .git пакета-worktree — файл" "да" 
 T=$(status_text_for "$PACKAGE_HASH")
 case_check "(9) код 0" "0" "$(send "$STAND/harness-package-worktree.conf" "$T")"
 case_check "(9) сообщение доставлено" "да" "$(delivered_text "$T")"
+
+echo "── (10) БОЛЬНОЙ СЛУЧАЙ: маска не уложилась в предел — весть ушла, хеш скрыт только в журнале ──"
+sed -i 's/timeout 20 python3 -c/timeout 0.01 python3 -c/' "$HARNESS_TREE/scripts/tg_send.sh"
+case_check "(10) условие: предел маски в копии двери занижен" "1" \
+    "$(grep -c 'timeout 0.01 python3 -c' "$HARNESS_TREE/scripts/tg_send.sh")"
+T=$(text_for "$PRODUCT_HASH")
+case_check "(10) код 0" "0" "$(send "$STAND/harness-with-product.conf" "$T")"
+case_check "(10) владельцу ушёл полный текст" "$T" "$(cat "$TEXT_LOG")"
+case_check "(10) в журнале вместо хеша <СКРЫТО>" "$(masked_hash "$T")" "$(tail -1 "$OUT_LOG" | jq -r .text)"
+case_check "(10) сообщение доставлено" "да" "$(delivered_text "$T")"
 
 if [ "$CASES_FAILED" -eq 0 ]; then
     printf '\nПРОБА ЗЕЛЁНАЯ: случаев %d\n' "$CASES_PATHS"; exit 0

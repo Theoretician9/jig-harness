@@ -12,6 +12,7 @@
     speed_mode.py --журнал [--за Nч]            лента событий (только чтение, состояние не нужно)
     speed_mode.py --сторожу --последний-пинок N [--предложено "id …"] [--последнее-лишнее M]
                                                 одна строка для сторожа (только чтение)
+    speed_mode.py --заблокированы "id …"        какие из названных карточек ждут (blocked), через пробел
     speed_mode.py --выбран <панель|бот|чат|руки> mode.selected (смена режима харнеса), выбор_ts, полный проход
     общий флаг   --на <ISO 8601 с поясом>       подменные часы (пробы)
 
@@ -27,6 +28,8 @@ from __future__ import annotations
 
 import datetime as dt
 import fcntl
+import functools
+import hashlib
 import importlib.util
 import json
 import math
@@ -115,8 +118,14 @@ def tasks_word(count: int) -> str:
     return f"{count} {plural(count, 'задача', 'задачи', 'задач')}"
 
 
+# Порогов за проход спрашивается больше десятка, а разбор harness.conf дороже его чтения.
+parsed_conf = functools.lru_cache(maxsize=1)(config.из_текста)
+
+
 def conf_value(key: str, default: str = "") -> str:
-    return os.environ.get(key) or config.из_файла(config.путь_harness_conf()).get(key) or default
+    path = Path(config.путь_harness_conf())
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    return os.environ.get(key) or parsed_conf(text).get(key) or default
 
 
 def conf_float(key: str, default: float) -> float:
@@ -130,8 +139,9 @@ def panel_dir() -> Path:
     return Path(os.environ.get("HARNESS_PANEL_STATE") or config.panel_state_dir())
 
 
-def read_tail_rows(path: Path, needles: tuple, max_bytes: int = 8 << 20) -> list:
-    """Строки журнала с одной из подстрок; хвост файла — старше горизонта судье не нужно."""
+def read_tail_rows(path: Path, needles: tuple, max_bytes: int = 8 << 20, select=None) -> list:
+    """Строки журнала с одной из подстрок; хвост файла — старше горизонта судье не нужно.
+    select отбирает строки до разбора JSON: он дороже чтения на порядок."""
     try:
         with open(path, "rb") as stream:
             size = stream.seek(0, os.SEEK_END)
@@ -142,10 +152,9 @@ def read_tail_rows(path: Path, needles: tuple, max_bytes: int = 8 << 20) -> list
     lines = text.splitlines()
     if size > max_bytes:
         lines = lines[1:]
+    lines = [line for line in lines if any(needle in line for needle in needles)]
     rows = []
-    for line in lines:
-        if not any(needle in line for needle in needles):
-            continue
+    for line in select(lines) if select else lines:
         try:
             row = json.loads(line)
         except ValueError:
@@ -275,10 +284,38 @@ def task_of(row: dict, by_call: dict, card_ids: set, depth: int = 0) -> str:
     return f"без-метки:{body['вызов']}"
 
 
+ROW_DAY = re.compile(r'"ts":\s*"(\d{4}-\d\d-\d\d)T')
+ROW_CALLS = re.compile(r'"(?:вызов|родитель)":\s*"([^"]+)"')
+
+
+def lines_of_open_launches(since: float):
+    """Отбор строк журнала вызовов: свежее since — все, старше — только запуски, на которые свежие
+    ссылаются (продолженный помощник, цепочка родителей). День сверяется текстом, сутки запаса — на пояс."""
+    first_day = dt.date.fromtimestamp(since - 86400).isoformat()
+
+    def select(lines: list) -> list:
+        kept, old = set(), {}
+        for number, line in enumerate(lines):
+            day = ROW_DAY.search(line)
+            if not day or day[1] >= first_day:
+                kept.add(number)
+            elif '"agent.launch"' in line:
+                for call in ROW_CALLS.findall(line):
+                    old.setdefault(call, []).append(number)
+        fresh = kept
+        while fresh:
+            named = {call for number in fresh for call in ROW_CALLS.findall(lines[number])}
+            fresh = {number for call in named for number in old.get(call, ())} - kept
+            kept |= fresh
+        return [lines[number] for number in sorted(kept)]
+    return select
+
+
 def count_launches(now: float, data: dict, card_ids: set) -> dict:
     stall = load_script("stall_in_log", "stall-in-log.py")
     rows = read_tail_rows(Path(events.log_dir()) / "вызовы-агентов.jsonl",
-                          ("agent.launch", "agent.finish", "agent.resume"))
+                          ("agent.launch", "agent.finish", "agent.resume"),
+                          select=lines_of_open_launches(now - data["открытый_запуск_макс_мин"] * 60))
     finished, by_call, launches = set(), {}, []
     for row in rows:
         call = (row.get("data") or {}).get("вызов")
@@ -298,7 +335,7 @@ def count_launches(now: float, data: dict, card_ids: set) -> dict:
             launches.append(row)
     horizon = data["открытый_запуск_макс_мин"] * 60
     transcripts, hung_s, cache = stall.project_transcripts(), stall.hung_minutes() * 60, {}
-    tasks, phantoms = {}, 0
+    tasks, phantoms, waited_for = {}, 0, set()
     for row in launches:
         call = row["data"]["вызов"]
         if call in finished or now - row["_at"] > horizon:
@@ -308,7 +345,10 @@ def count_launches(now: float, data: dict, card_ids: set) -> dict:
             phantoms += 1
         elif state == "alive":
             tasks.setdefault(task_of(row, by_call, card_ids), []).append(call)
-    return {"tasks": tasks, "phantoms": phantoms}
+            waited_for.add(row["data"].get("родитель"))
+    # Управляющий, чей исполнитель идёт, только ждёт его: место занимает исполнитель.
+    helpers = sum(call not in waited_for for calls in tasks.values() for call in calls)
+    return {"tasks": tasks, "phantoms": phantoms, "helpers": helpers}
 
 
 # Подкаталоги очереди слияния, где ветка ждёт поезда: заявка, взятая в пачку, удержанная при красном master.
@@ -318,8 +358,7 @@ REBASE_ALERT_SOURCE = "тревога:merge-queue:rebase:"
 REBASED_PREFIX, LEGACY_BRANCH_PREFIX = "rb-", "worktree-agent-"
 PART_TRAILER = re.compile(r"^Часть:\s*([^\s#]+)", re.M)
 SPEC_FOLDER = re.compile(r"\.tasks/([^/]+)/")
-# Причина ожидания в строке сторожа и в --показать: строка одна, длинный текст блокера её топит.
-WAITING_WHY_MAX, WAITING_SHOWN = 60, 5
+WAITING_SHOWN = 5     # ждущих ответа в строке сторожа: длинный список её топит
 
 
 def waiting_branches() -> list:
@@ -411,43 +450,51 @@ def git_lines(project: str, *args: str, given: str | None = None) -> str:
 
 
 # Что тронул коммит, не меняется никогда: история спрашивается один раз, дальше — только новые коммиты.
+# Ответ целиком зависит только от вершин веток: пока они те же, git историю не обходит.
 COMMITS_MEMORY = Path(parallel_tasks.CARDS_MEMORY).with_name("commits.json")
 
 
-def commit_facts(project: str, commits: list) -> dict:
+def commit_facts(project: str, commits: list, known: dict) -> dict:
     """sha → [ключ, id карточек…] коммита кода; пустой список — тронул одни данные или карточки не назвал.
-    Ключ — время автора и заголовок: перенос очереди меняет sha, не их."""
-    path = Path(events.log_dir()) / COMMITS_MEMORY
-    memory = read_state(path) or {}
-    known = memory.get("commits") or {} if memory.get("data_paths") == list(DATA_PATHS) else {}
+    Ключ — время автора и заголовок: перенос очереди меняет sha, не их. known — уже известное."""
     new = [sha for sha in commits if sha not in known]
+    known = {sha: known.get(sha, []) for sha in commits}
     if not new:
         return known
-    known = {sha: known.get(sha, []) for sha in commits}
     text = git_lines(project, "log", "--no-walk=unsorted", "--ignore-missing", "--stdin", "--format=%x1e%H%x1f%at %s%x1f%B",
                      "--", ".", *(f":(exclude){p}" for p in DATA_PATHS), given="\n".join(new))
     for row in text.split("\x1e")[1:]:
         sha, key, body = row.split("\x1f", 2)
         if ids := dev_map_ids(body):
             known[sha] = [key, *ids]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_state(path, {"data_paths": DATA_PATHS, "commits": known})
     return known
 
 
 def code_commits(project: str) -> tuple[dict, dict]:
     """(слитое, неслитое в ветках): id карточки → ключи её коммитов кода."""
-    merged = git_lines(project, "rev-list", "master").split()
-    unmerged = git_lines(project, "rev-list", "--branches", "--not", "master").split()
-    facts = commit_facts(project, merged + unmerged)
+    refs = git_lines(project, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+    tips = hashlib.sha256(f"{project}\n{refs}".encode()).hexdigest()
+    path = Path(events.log_dir()) / COMMITS_MEMORY
+    memory = read_state(path) or {}
+    if memory.get("data_paths") != list(DATA_PATHS):
+        memory = {}
+    if memory.get("tips") != tips:
+        merged = git_lines(project, "rev-list", "master").split()
+        unmerged = git_lines(project, "rev-list", "--branches", "--not", "master").split()
+        facts = commit_facts(project, merged + unmerged, memory.get("commits") or {})
+        memory = {"data_paths": DATA_PATHS, "tips": tips, "merged": keys_by_card(facts, merged),
+                  "unmerged": keys_by_card(facts, unmerged), "commits": facts}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_state(path, memory, indent=None)
+    return tuple({task: set(keys) for task, keys in memory[part].items()} for part in ("merged", "unmerged"))
 
-    def by_card(commits: list) -> dict:
-        found = {}
-        for key, *ids in filter(None, map(facts.get, commits)):
-            for task_id in ids:
-                found.setdefault(task_id, set()).add(key)
-        return found
-    return by_card(merged), by_card(unmerged)
+
+def keys_by_card(facts: dict, commits: list) -> dict:
+    found = {}
+    for key, *ids in filter(None, map(facts.get, commits)):
+        for task_id in ids:
+            found.setdefault(task_id, []).append(key)
+    return found
 
 
 def merged_idle_cards(cards: list, busy: set) -> set:
@@ -477,29 +524,6 @@ def umbrella_cards(cards: list) -> set:
     return found
 
 
-def waiting_answer(mine: list, queue) -> list:
-    """«id — причина» открытых карточек линии, что ждут ответа: блокер без свободного пункта."""
-    rows = []
-    for card in mine:
-        why = queue.card_blocker(card)
-        if why and card.get("status") in ("plan", "wip") and not queue.свободные_пункты(card):
-            rows.append(f"{card.get('id')} — {str(why)[:WAITING_WHY_MAX]}")
-    return sorted(rows)
-
-
-def later_phase_cards(queue, status: dict) -> set:
-    """id фаз план_работ после первой открытой: план идёт фазами, а не весом.
-    План читает прибор очереди (одно место чтения work-plan.yaml)."""
-    plan = queue.план_работ(os.environ.get("SPEED_WORK_PLAN"))
-    later, open_seen = set(), False
-    for phase in plan:
-        ids = phase.get("задачи") or []
-        if open_seen:
-            later.update(ids)
-        open_seen = open_seen or any(status.get(i) in ("plan", "wip") for i in ids)
-    return later
-
-
 def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     tree, queue = read_map(), load_queue()
     cards = cards_of(tree)
@@ -524,21 +548,23 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     claimed = (claimed_cards(now) | recent_commit_cards(now)) & {i for i, st in status.items() if st in ("plan", "wip")}
     blocked = {card.get("id") for _, card in cards if queue.card_blocker(card)}
     umbrellas = umbrella_cards(cards)
-    later = later_phase_cards(queue, {card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
+    later = queue.later_phase_cards({card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
     own = {i: st for i, st in status.items() if i not in umbrellas}
     started = sorted(i for i, st in own.items() if st == "wip" and i not in queued | claimed | blocked | later)
     idle_waiting = waiting - launched
     snap = {"in_work": work, "started": started, "launched": launches["tasks"], "phantoms": launches["phantoms"],
+            "helpers": launches["helpers"], "blocked": sorted(blocked & set(status)),
             "no_label": sum(1 for i in work if i.startswith("без-метки:")),
             "waiting_count": sum(1 for i in idle_waiting if status.get(i) not in OPEN_STATUSES_OFF),
-            "queued": sorted(queued), "claimed": sorted(claimed), "waiting_answer": waiting_answer(mine, queue),
+            "queued": sorted(queued), "claimed": sorted(claimed), "waiting_answer": queue.waiting_answer(mine),
             "take": [], "broken": [], "deps": 0, "spec_limit": False}
     if not want_ready:
         return snap
     snap["started"] = sorted(set(started) - merged_idle_cards(cards, launched))
     ready = queue.ready_ids(tree)
     snap["broken"], snap["deps"] = queue.broken_dependencies(tree)
-    bound = busy_batches(cards, launched | claimed | {i for i, st in status.items() if st == "wip"})
+    led = launched | claimed | {i for i, st in status.items() if st == "wip"}
+    bound = busy_batches(cards, led) | queue.not_own_work([card for _, card in cards], led | queued)
     # Код харнеса у копии чинит строитель харнеса (alert-task.py for_builder): смене копии брать нечего.
     foreign = {card.get("id") for _, card in cards if card.get("исполнитель") == "строитель"}
     take = [i for i in ready if i not in umbrellas and i not in foreign
@@ -879,13 +905,15 @@ def bottleneck(raw: dict, queued: int, guard: dict) -> str:
 
 
 def fill_quota(eff: int, started_count: int, limit: int, take: list, raw: dict, data: dict,
-               queued: int) -> tuple[int, str]:
+               queued: int, helpers: int = 0) -> tuple[int, str]:
     """Сколько задач сторож может попросить взять сейчас (6.2) и почему.
     started_count — живые помощники вместе с wip карты: добор не выше остатка до предела начатых;
-    queued — карточки, что ждут в очереди слияния."""
+    queued — карточки, что ждут в очереди слияния; helpers — идущие помощники: несколько на одной
+    карточке занимают несколько мест."""
     if started_count >= limit:
         return 0, f"начатых {started_count} при пределе {limit} — доведи начатые, новых не бери"
     short = eff - started_count
+    short = min(short, eff - helpers)
     if short <= 0:
         return 0, "недобора нет"
     if not take:
@@ -1006,10 +1034,11 @@ def read_state(path: Path):
     return found if isinstance(found, dict) else None
 
 
-def write_state(path: Path, state: dict) -> None:
+def write_state(path: Path, state: dict, indent: int | None = 1) -> None:
+    """indent=None — для памяти в мегабайты: с отступами JSON пишет медленный кодировщик."""
     tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
     try:
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=indent), encoding="utf-8")
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -1070,13 +1099,15 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
     eff, work = verdict["eff"], snap["in_work"]
     started = len(set(work) | set(snap["started"]) | set(snap["claimed"]))
     limit = started_limit(verdict["tasks"], data)
-    quota, quota_why = fill_quota(eff, started, limit, snap["take"], meas["raw"], data, len(snap["queued"]))
+    quota, quota_why = fill_quota(eff, started, limit, snap["take"], meas["raw"], data, len(snap["queued"]),
+                                  snap["helpers"])
     told, said = tell_owner(prev or {}, now, data, mode, verdict)
     selected_changed = bool(prev) and (prev.get("выбранный") != mode)
     chose = who is not None or selected_changed
     state = {
         "ts": to_iso(now), "выбранный": mode, "выбранный_задач": verdict["tasks"],
         "эффективный": eff, "в_работе": work, "готовых": len(snap["take"]),
+        "помощников": snap["helpers"], "заблокированы": snap["blocked"],
         "ждут_владельца": snap["waiting_count"], "к_взятию": snap["take"], "ждут_слияния": snap["queued"],
         "фантомов": snap["phantoms"], "без_метки": snap["no_label"],
         "зависимостей": snap["deps"], "битые": snap["broken"],
@@ -1179,7 +1210,10 @@ def show(st: dict, data: dict, short: bool) -> list:
                      f"Сейчас могу {st['эффективный']}{why}.")
         queued = st.get("ждут_слияния") or []
         waits = f", ждут слияния {len(queued)}" if queued else ""
-        lines.append(f"В работе {len(work)}{waits}, {st['добор_почему']}.")
+        # «помощников N» тоже разбирает сторож: прибавился помощник — пинок отвечен.
+        helpers = st.get("помощников") or 0
+        parts = f", помощников {helpers}" if helpers > len(work) else ""
+        lines.append(f"В работе {len(work)}{parts}{waits}, {st['добор_почему']}.")
         return lines + pinned_lines(st)
     lines += [f"выбранный: {st['выбранный']} ({st['выбранный_задач']})",
               f"эффективный: {st['эффективный']}",
@@ -1230,7 +1264,7 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
         if last_over > 0 and now - last_over < gap * 60:
             return f"молчу\tо лишнем говорили {round((now - last_over) / 60)} мин назад"
         return f"лишнее\t{work - eff}"
-    if eff - work < 1:
+    if eff - max(work, st.get("помощников") or 0) < 1:
         return "ровно"
     cfg = data["сторож"]
     finish = st.get("доводить") or []
@@ -1253,6 +1287,10 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
     if (names and set(names) <= offered and last_kick > 0 and now - last_kick < repeat
             and (chosen is None or last_kick >= chosen)):
         return f"молчу\tте же задачи предлагали {round((now - last_kick) / 60)} мин назад"
+    # Выключенная мощность режим не режет, но и помощников на занятый процессор не зовём.
+    power = (st.get("не_действуют") or {}).get("мощность") or {}
+    if finish and (power.get("признак") or {}).get("есть"):
+        return f"молчу\tсвободных задач нет, а сервер занят: {power['причина']}"
     if finish:
         return f"доведи\t{len(finish)}\t{' '.join(finish)}"
     if st["добор"] < 1:
@@ -1356,7 +1394,7 @@ def main(argv: list) -> int:
                 print(f"--выбран: кто — одно из {', '.join(SELECTORS)}", file=sys.stderr)
                 return 1
             return run_pass(now, who)
-        if "--показать" in args or "--сторожу" in args:
+        if "--показать" in args or "--сторожу" in args or "--заблокированы" in args:
             data = load_data()
             st = fresh_state(now)
             if st is None:
@@ -1364,6 +1402,9 @@ def main(argv: list) -> int:
                 return 2
             if "--показать" in args:
                 print("\n".join(show(st, data, "--коротко" in args)))
+            elif "--заблокированы" in args:
+                asked = (pop_value(args, "--заблокированы") or "").split()
+                print(" ".join(i for i in asked if i in (st.get("заблокированы") or [])))
             else:
                 kick = pop_value(args, "--последний-пинок") or "0"
                 try:

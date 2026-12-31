@@ -23,7 +23,8 @@
 import sys
 from pathlib import Path
 
-import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import yaml_fast  # noqa: E402
 
 НАЧАЛО = "<!-- AUTO:{имя} -->"
 КОНЕЦ = "<!-- /AUTO -->"
@@ -102,10 +103,8 @@ def подставить(текст: str, имя: str, содержимое: str
 
 def собрать(база: Path) -> str:
     шаблон = (база / "шаблоны-задач" / "CLAUDE-EN.md.in").read_text(encoding="utf-8")
-    инварианты = yaml.safe_load(
-        (база / "config" / "invariants.yaml").read_text(encoding="utf-8")) or {}
-    реестр = yaml.safe_load(
-        (база / "config" / "mechanisms.yaml").read_text(encoding="utf-8")) or {}
+    инварианты = yaml_fast.load_file(база / "config" / "invariants.yaml") or {}
+    реестр = yaml_fast.load_file(база / "config" / "mechanisms.yaml") or {}
     текст = подставить(шаблон, "invariants", таблица_инвариантов(инварианты))
     return подставить(текст, "mechanisms", счёт_механизмов(реестр))
 

@@ -431,9 +431,9 @@ CASES = [
     (0, "rm без рекурсии по временному файлу — проходит", "rm -f /tmp/сборка.log"),
     (0, "текст про rm -rf — не команда", 'echo "rm -rf /data делать нельзя"'),
     # --- П-10: цели rm ищутся в операторе с самим rm, комментарий — не цель ---
-    (0, "П-10: data/ в комментарии — не цель rm", "cat список.txt | xargs rm -rf  # чистка data/x"),
+    (0, "П-10: data/ в комментарии — не цель rm", "echo /tmp/a | xargs rm -rf  # чистка data/x"),
     (2, "П-10: data слева от конвейера ловится и с комментарием", "find /opt/app/data -mtime +1 | xargs rm -rf  # уборка"),
-    (0, "П-10: data в соседней команде за ; — не цель rm", "ls /opt/app/data; cat список.txt | xargs rm -rf"),
+    (0, "П-10: data в соседней команде за ; — не цель rm", "ls /opt/app/data; echo /tmp/a | xargs rm -rf"),
     # --- И-2: ручной выкат мимо deploy.sh ---
     (2, "И-2: docker cp внутрь контейнера", "docker cp backend/app/main.py backend:/app/main.py"),
     (2, "И-2: docker cp внутрь в составной команде — отмена целиком", "git stash && docker cp app.py backend:/app/app.py"),
@@ -3824,7 +3824,8 @@ def проверить_удаление_помощника() -> tuple[int, int]:
             print(f"  {'ок   ' if верно else 'ПЛОХО'} помощник: {имя} — ждали {ждём}, вышло {код}"
                   + ("" if верно else f": {' '.join(текст.split())[:160]}"))
         оркестратор = [
-            (0, "rm подстановки $(…)", "rm $(cat list)"),
+            (2, "rm подстановки $(…): цели не видно", "rm $(cat list)"),
+            (0, "rm подстановки, видной словом", "rm $(echo /tmp/proba-c11a2-x)"),
             (0, "find продукта -delete", f"find {чужое} -delete"),
             (0, "rm -f в /tmp", "rm -f /tmp/proba-c11a2-x"),
             (2, "rm -rf каталога копий — прежняя дверь", f"rm -rf {копии}"),

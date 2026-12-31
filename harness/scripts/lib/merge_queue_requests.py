@@ -213,31 +213,44 @@ def pack_files(ctx: Context, branch: str, exempt: set[str]) -> set[str]:
     return files - union_paths(ctx, files)
 
 
+def rides_alone(request: dict) -> bool:
+    """Пачка из одной: «одна» — вердикт нужен ей самой; «первой» — красный сосед задержал бы срочную
+    разбором пачки на час."""
+    return bool(request.get("одна") or request.get("первой"))
+
+
 @timed("взятие")
-def claim_pack(ctx: Context) -> list[Entry]:
-    """До batch_size заявок по порядку имён; заявка «одна» идёт пачкой из одной. Заявки «первой»
-    (ускорители самой очереди) — вперёд, сортировка устойчива: среди своих порядок подачи.
+def claim_pack(ctx: Context, pack: list | tuple = ()) -> list[Entry]:
+    """До batch_size заявок по порядку имён; заявка из rides_alone идёт пачкой из одной. Заявки «первой»
+    (срочные) — вперёд, сортировка устойчива: среди своих порядок подачи.
     Заявка с файлом, общим с уже взятыми, ждёт следующую пачку: за 24 ч 60 % отказов 1/7/4 были
     у соседей по общему файлу. Собранные документы не в счёт — их очередь пересобирает сама;
     карту тоже — её правит почти каждая ветка, и пачки выродились бы в одну (конфликт по карте
     остаётся кодом 1). Реестры ctx.pack_registries — тоже: соседей по ним сводит extend_chain.
-    Первая берётся всегда, поэтому пропущенная начнёт следующую пачку."""
-    # Знак снимается до чтения заявок: срочная, что лежит, войдёт сюда, а вставшая позже знак положит снова.
-    (ctx.queue_dir / URGENT_SIGN).unlink(missing_ok=True)
+    Первая берётся всегда, поэтому пропущенная начнёт следующую пачку.
+    pack — пачка, что уже собрана и ждёт сервер: возвращаются подсевшие к ней, по тем же правилам.
+    Срочная не подсаживается — она ждущую пачку прерывает (await_train)."""
+    if any(rides_alone(entry.request) for entry in pack):
+        return []
+    if not pack:
+        # Знак снимается до чтения заявок: срочная, что лежит, войдёт сюда, а вставшая позже знак положит снова.
+        (ctx.queue_dir / URGENT_SIGN).unlink(missing_ok=True)
     taken: list[Entry] = []
     exempt = set(built_files(ctx.project, "master")) | {MAP, *ctx.pack_registries}
-    held: set[str] = set()
-    limit = batch_size(ctx)
-    names = list_names(ctx.queue_dir / "заявки")
+    held = {path for entry in pack for path in pack_files(ctx, entry.branch, exempt)}
+    # Своя заявка, возвращённая со сборки, второй раз в ту же пачку не садится.
+    own = {entry.name for entry in pack}
+    limit = batch_size(ctx) - sum(not entry.done for entry in pack)
+    names = [name for name in list_names(ctx.queue_dir / "заявки") if name not in own]
     names.sort(key=lambda n: not (read_request(ctx, "заявки", n) or {}).get("первой"))
     for name in names:
         if len(taken) == limit:
             break
         request = read_request(ctx, "заявки", name)
-        if request is None or (taken and request.get("одна")):
-            if request is not None:
-                break
+        if request is None:
             continue
+        if (taken or pack) and rides_alone(request):
+            break
         files = pack_files(ctx, request["ветка"], exempt)
         if files & held:
             continue
@@ -246,7 +259,7 @@ def claim_pack(ctx: Context) -> list[Entry]:
             continue
         taken.append(entry)
         held |= files
-        if request.get("одна"):
+        if rides_alone(request):
             break
     return taken
 

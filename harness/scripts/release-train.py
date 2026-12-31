@@ -264,21 +264,38 @@ def previous_release(ctx: Context) -> dict | None:
 
 
 @functools.cache
+def coded_around(project: Path, since: str, slice_sha: str) -> tuple[set[str], set[str]]:
+    """Карточки с кодом (до прошлого выпуска, между ним и этим срезом). Новость — только второе."""
+    return (release_draft.coded_cards(project, since),
+            release_draft.coded_cards(project, f"{since}..{slice_sha}"))
+
+
+def by_novelty(ctx: Context, since: str, slice_sha: str, ids: list[str]) -> tuple[list[str], list[str]]:
+    """(новые, дополненные) из законченных карточек: код новой впервые уехал этим выпуском, дополненная
+    работала и раньше. Закрытая без кода в диапазоне ни там, ни там: у пользователя ничего не изменилось."""
+    if not ids:
+        return [], []
+    before, now = coded_around(ctx.project, since, slice_sha)
+    return ([i for i in ids if i in now and i not in before], [i for i in ids if i in now and i in before])
+
+
+@functools.cache
 def closed_later(project: Path, since: str, slice_sha: str) -> tuple[str, ...]:
     """Карточки, закрытые в диапазоне коммитом карты без их метки: код уехал прошлыми выпусками, пока
     карточка была в работе, и ни один из них её не назвал."""
     closed = release_draft.closed_between(tasks_of(project, since), tasks_of(project, slice_sha))
     if not closed:
         return ()
-    coded = release_draft.coded_cards(project, slice_sha)
-    return tuple(task_id for task_id in closed if task_id in coded)
+    before, now = coded_around(project, since, slice_sha)
+    return tuple(task_id for task_id in closed if task_id in before | now)
 
 
 def finished_parts(ctx: Context, since: str, slice_sha: str, ids: list[str]) -> list[str]:
     """Готовые части начатых карточек словами для человека; со следом установки или жаргоном — не идут."""
     if not since:
         return []
-    parts = release_draft.done_parts(tasks_of(ctx.project, since), tasks_of(ctx.project, slice_sha), ids)
+    parts = release_draft.done_parts(tasks_of(ctx.project, since), tasks_of(ctx.project, slice_sha), ids,
+                                     coded_around(ctx.project, since, slice_sha)[1])
     traces = traces_of(ctx) if parts else None
     return [part for part in parts if not (release_notes.жаргон_в(part) or release_notes.поручение_в(part)
                                            or (traces and traces.search(part)))]
@@ -379,7 +396,8 @@ def shift_unlisted(ctx: Context, prev: dict, cut: dict) -> tuple[list[str], list
     if not late:
         return [], []
     tasks = tasks_of(ctx.project, cut["срез_проекта"])
-    return release_draft.news(release_draft.finished(late, tasks), tasks, traces_of(ctx))[:2]
+    fresh, _ = by_novelty(ctx, prev["срез_проекта"], cut["срез_проекта"], release_draft.finished(late, tasks))
+    return release_draft.news(fresh, tasks, traces_of(ctx))[:2]
 
 
 def published_notes(ctx: Context, prev: dict) -> str | None:
@@ -415,8 +433,8 @@ def top_entry(text: str) -> str:
 
 def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tuple[str, str]:
     """(новая верхняя запись, отказ). Запись смены — её текст под номером поезда и с пунктами
-    слитого после неё; иначе запись по составу выпуска. Законченного нет — модель не зовётся: по
-    заголовкам правок она объявила бы незаконченное."""
+    слитого после неё; иначе запись по составу выпуска. Законченного с кодом этого выпуска нет — модель
+    не зовётся: по заголовкам правок она объявила бы незаконченное."""
     number = next_version(ctx, prev)
     if shifted:
         new = release_draft.renumber_top(text, number)
@@ -426,48 +444,55 @@ def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tu
     ids, _ = composition(ctx, prev["срез_проекта"], cut["срез_проекта"])
     tasks = tasks_of(ctx.project, cut["срез_проекта"])
     parts = finished_parts(ctx, prev["срез_проекта"], cut["срез_проекта"], ids)
-    written, why = written_by_model(ctx, prev, cut, number, ids, tasks, parts) if ids or parts else (
-        "", "законченных задач нет")
+    fresh, grown = by_novelty(ctx, prev["срез_проекта"], cut["срез_проекта"], ids)
+    written, why = written_by_model(ctx, number, model_question(ctx, prev, cut, fresh, grown, tasks, parts)) \
+        if fresh or grown or parts else ("", "законченных задач с кодом этого выпуска нет")
     record(ctx, "train.notes", {"путь": "модель" if written else "черновик", "причина": why},
            "ok" if written else "refused")
     if written:
         return written, ""
-    fixed, added, service = release_draft.news(ids, tasks, traces_of(ctx))
+    fixed, added, service = release_draft.news(fresh, tasks, traces_of(ctx))
     return release_draft.entry(ctx.at.date().isoformat(), number, fixed, [*added, *release_draft.parts_for_reader(parts)],
-                               service), ""
+                               service + len(grown)), ""
 
 
-def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: dict, parts: list[str]) -> str:
-    """Что вошло в выпуск: заголовки коммитов пакета, summary карточек и готовых частей, новые файлы пакета."""
+def model_question(ctx: Context, prev: dict, cut: dict, fresh: list[str], grown: list[str], tasks: dict,
+                   parts: list[str]) -> str:
+    """Что вошло в выпуск: заголовки коммитов пакета, summary новых карточек и готовых частей, новые файлы
+    пакета. У дополненной карточки summary рассказывает о вышедшем раньше: модели идут лишь правки диапазона."""
     span = f"{prev['срез_пакета']}..{cut['срез_пакета']}"
     titles = "\n".join(subject for subject in git(ctx.package, "log", "--no-merges", "--format=%s", span).splitlines()
                        if not release_draft.SERVICE_SUBJECT.match(subject))
     summaries = "\n".join(f"- {text}" for text in [
-        *(tasks[i].get("summary") or tasks[i]["title"] for i in ids if i in tasks), *parts])
+        *(tasks[i].get("summary") or tasks[i]["title"] for i in fresh if i in tasks), *parts])
+    project_span = f"{prev['срез_проекта']}..{cut['срез_проекта']}"
+    changes = "\n".join(f"- {subject}" for i in grown
+                        for subject in release_draft.range_subjects(ctx.project, project_span, i))
     added = git(ctx.package, "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=A", span)
     return ("Напиши запись «Что нового» для пользователей выпуска. Язык — обычные слова человека, "
             "который пользуется системой: без цитат, без id карточек, без жаргона разработки. "
             "Каждый пункт — одна понятная фраза о том, что изменилось для пользователя. "
-            "Новость — только то, что есть в списке «Что закончено»: заголовки правок и новые файлы лишь "
-            "поясняют его, правку вне списка не называй — та работа ещё не закончена. "
+            "Новость — только то, что есть в списках «Что закончено» и «Правки в том, что работало и раньше»: "
+            "заголовки правок и новые файлы лишь поясняют их, правку вне списков не называй — та работа ещё не "
+            "закончена. О том, что работало и раньше, не пиши, что оно появилось или чего в нём ещё нет: скажи "
+            "только, что стало лучше для пользователя; пробы, бумаги и ревью пропусти. "
             "Не переноси в запись слова карточек в кавычках. "
             "Не поручай человеку ничего проверять или делать руками (проверить файл, добавить "
             "параметр, запустить команду): это делает система — пиши, что она делает сама. "
             "Поле «при_обновлении» — раздел «Что изменилось для вас»: что после обновления станет для человека "
             "иначе в привычной работе и чего оно от него потребует; называй это фактом, а не приказом. Ответь "
-            "по нему явно, просмотрев все пункты «Что закончено»: есть хоть одно такое — назови каждое; "
+            "по нему явно, просмотрев все пункты обоих списков: есть хоть одно такое — назови каждое; "
             "нет ни одного — верни пустой список [], и в записи будет «Ничего делать не нужно.». "
             "Не уверен — назови пункт, а не пустой список. Пропускать поле нельзя.\n\n"
-            f"Заголовки правок пакета:\n{titles}\n\nЧто закончено (карточки):\n{summaries}\n\n"
+            f"Заголовки правок пакета:\n{titles}\n\nЧто закончено (карточки):\n{summaries or 'нового нет'}\n\n"
+            f"Правки в том, что работало и раньше:\n{changes or 'нет'}\n\n"
             f"Новые файлы пакета:\n{added}\n")
 
 
-def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list[str],
-                     tasks: dict, parts: list[str]) -> tuple[str, str]:
+def written_by_model(ctx: Context, number: str, text: str) -> tuple[str, str]:
     """(запись, причина последнего отказа). Отвергнутый судом ответ модель переписывает, зная причину;
     не ответившую модель сменяет другая. Все попытки — в одном сроке."""
     deadline = time.monotonic() + NOTES_TOTAL_SEC
-    text = model_question(ctx, prev, cut, ids, tasks, parts)
     fix, kind, why, traces = "", [], "", traces_of(ctx)
     for _ in range(NOTES_ATTEMPTS):
         left = min(NOTES_ATTEMPT_SEC, int(deadline - time.monotonic()))

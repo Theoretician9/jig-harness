@@ -25,6 +25,7 @@
                  (демон — с пределом; руками — один раз при включении)
   --маска        JSON-строка журнала канала со stdin → она же без секретов; зовёт
                  дверь канала. Хранилище не прочитано — код 3 и пустой вывод
+  --с-уровнем    вместе с --маска: в поле level вписать уровень языка владельца
 
 Код выхода: 0 — чисто, 1 — секрет найден, 77 (жёлтый ворот) — находок нет, но
 транскрипты досмотрены не все: это не «чисто».
@@ -44,14 +45,11 @@ import sys
 import tempfile
 import time
 
-import yaml
-
 КОРЕНЬ = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 from config import log_dir, из_файла, путь_harness_conf, путь_install_conf  # noqa: E402
 # Форма секрета — у общего судьи форм: её же судит приём секрета из канала.
 import patterns as формы  # noqa: E402
-import yaml_fast  # noqa: E402
 ЛОГИ = pathlib.Path(log_dir())
 # Короткие и словарные значения не ищем: «app», «postgres», «1234» встречаются
 # в текстах логов сами по себе, и гейт на них краснел бы вечно (а краснеющий
@@ -80,7 +78,7 @@ import yaml_fast  # noqa: E402
 
 # Чужие зависимости и git секретов продукта не держат, а обход их дорог.
 НЕ_ОБХОДИТЬ = frozenset({".venv", "node_modules", ".git"})
-ОБРАЗЦЫ_COMPOSE = ("docker-compose*.y*ml", "compose*.y*ml")
+ОБРАЗЦЫ_COMPOSE = re.compile("|".join(map(fnmatch.translate, ("docker-compose*.y*ml", "compose*.y*ml"))))
 
 # ── Не-секреты под секретным именем ───────────────────────────────────────
 # Отсев намеренно узкий: сомнительное остаётся искомым. Ложная тревога видна
@@ -139,6 +137,14 @@ def не_секрет(значение: str) -> bool:
     return bool(вид) and _из_слов(вид[1])
 
 
+def is_folder(запись: os.DirEntry) -> bool:
+    """Каталог ли запись; ссылка по кругу — нет: на ней сам вопрос роняет обход."""
+    try:
+        return запись.is_dir()
+    except OSError:
+        return False
+
+
 def _файлы_продукта(корень: pathlib.Path) -> tuple[list[pathlib.Path], list[pathlib.Path]]:
     """(файлы .env*, файлы compose) под корнем — за один обход.
 
@@ -148,16 +154,28 @@ def _файлы_продукта(корень: pathlib.Path) -> tuple[list[pathl
     """
     env: list[pathlib.Path] = []
     compose: list[pathlib.Path] = []
-    for каталог, подкаталоги, имена in os.walk(корень):
-        это_claude = os.path.basename(каталог) == ".claude"
-        подкаталоги[:] = [п for п in подкаталоги if п not in НЕ_ОБХОДИТЬ
-                          and not (это_claude and п == "worktrees")]
-        for имя in имена:
-            файл = pathlib.Path(каталог, имя)
-            if имя.startswith(".env") and файл.is_file():
-                env.append(файл)
-            elif any(fnmatch.fnmatch(имя, образец) for образец in ОБРАЗЦЫ_COMPOSE):
-                compose.append(файл)
+    # scandir, а не os.walk: дверь канала ждёт этот обход на каждом сообщении, а os.walk
+    # спрашивает диск о каждом каталоге лишний раз. Порядок обхода тот же.
+    очередь = [str(корень)]
+    while очередь:
+        каталог = очередь.pop()
+        try:
+            with os.scandir(каталог) as открытый:
+                записи = list(открытый)
+        except OSError:
+            continue
+        чужие = {"worktrees"} if os.path.basename(каталог) == ".claude" else set()
+        подкаталоги = []
+        for запись in записи:
+            имя = запись.name
+            if is_folder(запись):
+                if not запись.is_symlink() and имя not in НЕ_ОБХОДИТЬ and имя not in чужие:
+                    подкаталоги.append(запись.path)
+            elif имя.startswith(".env") and pathlib.Path(запись.path).is_file():
+                env.append(pathlib.Path(запись.path))
+            elif ОБРАЗЦЫ_COMPOSE.match(имя):
+                compose.append(pathlib.Path(запись.path))
+        очередь.extend(reversed(подкаталоги))
     return env, sorted(compose)
 
 
@@ -179,6 +197,11 @@ def _env_file_compose(файлы_compose: list[pathlib.Path]) -> tuple[list[path
     """
     файлы: list[pathlib.Path] = []
     слепые: list[str] = []
+    if not файлы_compose:
+        return файлы, слепые
+    # Здесь, а не вверху: дверь канала зовёт маску на каждое сообщение, а compose есть не везде.
+    import yaml
+    import yaml_fast
     for compose in файлы_compose:
         try:
             данные = yaml_fast.load_compose(compose.read_text(encoding="utf-8"))
@@ -577,6 +600,24 @@ def замаскировать(строка: str, корень: pathlib.Path = �
     return json.dumps(запись, ensure_ascii=False, separators=(",", ":"))
 
 
+def print_masked(with_level: bool) -> int:
+    """Маска строки со stdin; 3 — хранилище не прочитано, вывод пуст."""
+    sys.stdout.reconfigure(errors="replace")
+    скрытая = замаскировать(sys.stdin.read())
+    if скрытая is None:
+        return 3
+    if with_level:
+        # Сломанный сосед стоит поля level, а не маски: без неё журнал прячет лишнее.
+        try:
+            from neighbor import модуль
+            уровень = модуль("language-level").прочитать_уровень()
+        except Exception:
+            уровень = ""
+        скрытая = json.dumps({**json.loads(скрытая), "level": уровень}, ensure_ascii=False, separators=(",", ":"))
+    print(скрытая)
+    return 0
+
+
 def _виды(значение: str) -> set[bytes]:
     """Значение во всех записях и как оно лежит в JSON.
 
@@ -949,11 +990,7 @@ if __name__ == "__main__":
         sys.exit(subprocess.run([sys.executable, str(probe)],
                                 env={**os.environ, "SECRET_IN_LOGS_UNDER_TEST": __file__}).returncode)
     if "--маска" in sys.argv:
-        скрытая = замаскировать(sys.stdin.read())
-        if скрытая is None:
-            sys.exit(3)
-        print(скрытая)
-        sys.exit(0)
+        sys.exit(print_masked("--с-уровнем" in sys.argv))
     if "--транскрипты" in sys.argv:
         sys.exit(проверить(False, предел=предел_прохода(sys.argv), только_транскрипты=True))
     sys.exit(проверить("--чинить" in sys.argv))

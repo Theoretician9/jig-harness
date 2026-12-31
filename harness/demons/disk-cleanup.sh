@@ -139,6 +139,8 @@ DISK_MAX_PCT="${DISK_MAX_PCT:-85}"
 # Порог ПОЧАСОВОЙ уборки по давлению (ключ --по-давлению). Ниже него почасовой
 # прогон уходит одной строкой: ночной уборки хватает.
 DISK_TRIGGER_PCT="${DISK_TRIGGER_PCT:-80}"
+# На сколько пунктов ниже порога карточка о неснятом давлении гасится.
+PRESSURE_REARM_PP=5
 # Удаление в /tmp включается только данными: умолчание в коде тоже 0.
 TMP_SWEEP_ENABLED="${TMP_SWEEP_ENABLED:-0}"
 # Уборка docker и /var/tmp включена и без ключа: копия, чей конфиг старше ключа, иначе не
@@ -208,10 +210,11 @@ used_kb() { df --output=used / | tail -1 | tr -d ' '; }
 pct()     { df --output=pcent / | tail -1 | tr -d ' %'; }
 
 # Перевзвод тревоги гасит задачу модели; нет писателя — уборка не падает.
-pogasit_disk() {
+alert_task() {
     [ -f "${PROJECT_DIR:-/nonexistent}/scripts/alert-task.py" ] || return 0
-    python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve disk-cleanup:full </dev/null >/dev/null 2>&1 || true
+    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1
 }
+pogasit_disk() { alert_task --resolve disk-cleanup:full || true; }
 
 # Метка почасового прогона СВОЯ и ставится ВСЕГДА, даже когда убирать нечего:
 # иначе deadman решит, что прогон умер, ровно в самые здоровые дни. Метку
@@ -228,6 +231,9 @@ if [ "$BY_PRESSURE" = 1 ]; then
         # Карточку завела и запасная/недоставленная весть — метки тогда нет;
         # диск в норме гасит её в любом случае (гашение идемпотентно).
         pogasit_disk
+        # Не на самом пороге: диск, колеблющийся около него, заводил бы новую карточку на каждом переходе.
+        [ "$NOW_PCT" -gt $((DISK_TRIGGER_PCT - PRESSURE_REARM_PP)) ] \
+            || alert_task --resolve disk-cleanup:pressure || true
         say "по давлению: занято ${NOW_PCT}% (порог ${DISK_TRIGGER_PCT}%) — убирать нечего"
         exit 0
     fi
@@ -709,6 +715,17 @@ fi
 AFTER_KB=$(used_kb)
 FREED_MB=$(( (BEFORE_KB - AFTER_KB) / 1024 ))
 say "=== уборка завершена: освобождено ${FREED_MB} МБ, занято $(pct)% ==="
+
+# Уборка по давлению, не снявшая давления, не «завершена»: место держит то, чего она не трогает.
+# До DISK_MAX_PCT владельцу не пишем — разбирает смена, по карточке; выше карточку заводит тревога.
+if [ "$BY_PRESSURE" = 1 ] && [ "$DRY_RUN" = 0 ] && [ "$(pct)" -ge "$DISK_TRIGGER_PCT" ]; then
+    BIGGEST=$(python3 "$REPORT" --крупнейшее 2>/dev/null) || BIGGEST="крупнейшее не названо: disk-report.py отказал"
+    STUCK="давление не снято: занято $(pct)% при пороге ${DISK_TRIGGER_PCT}%, освобождено ${FREED_MB} МБ; ${BIGGEST}"
+    say "по давлению: $STUCK"
+    [ "$(pct)" -ge "$DISK_MAX_PCT" ] \
+        || alert_task --key disk-cleanup:pressure --title "Уборка по давлению не освобождает диск" --text "$STUCK" \
+        || say "карточка о давлении не заведена сейчас (alert-task.py: код $?; 4 — отложена в очередь)"
+fi
 
 # Оповещение владельцу. Успех только при ok:true (норма 01-SPEC §7). Отказ
 # двери (правила сторожа канала или сбой транспорта) — недоставка, а не повод её

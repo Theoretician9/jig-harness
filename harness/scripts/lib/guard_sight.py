@@ -13,7 +13,8 @@ def необратимое_в(cmd: str, место: str | None = "", расск�
             return True
     return bool(GIT_PUSH.search(видимое) or DEPLOY_SH.search(видимое) or RMI_PREVIOUS.search(видимое)
                 or ДВЕРЬ_ПО_ИМЕНИ.search(видимое) or _зов_двери(cmd)
-                or защищённая_цель(cmd, _закрыто) or удаление_вне_места(cmd, место, рассказ)
+                or защищённая_цель(cmd, _закрыто, место) or удаление_вне_места(cmd, место, рассказ)
+                or not рассказ and unseen_goal_refusal(cmd, место)
                 or volume_wipe_refusal(cmd, True, место) or history_rewrite_refusal(cmd, True, место)[0] or подъём_продукта_мимо_двери(cmd)
                 or live_project_refusal(cmd, место) or protected_refusal(cmd, место)
                 or дверь_данных_по_имени(cmd, rm_protected_targets, видимое, _закрыто)
@@ -244,6 +245,39 @@ def _targets_at_sight(word: str, here: list[str], values: list[str]) -> list[str
     return [os.path.join(here[0], value + rest) for value in [*values, *([known] if known else [])]] + ([rest] if rest.startswith("/") else [])
 
 
+# Цель берётся не словом: rm $(…), xargs rm, переменная из подстановки, кроме mktemp. find -L уходит по ссылкам, куда — надо обойти.
+_ERASER_AT_SIGHT = re.compile(r"\b(?:rm|unlink|shred)\b")
+_TAKES_GOAL_AT_SIGHT = ((_ERASER_AT_SIGHT, re.compile(r"\$\(|`")), (re.compile(r"\bxargs\b"), _ERASER_AT_SIGHT))
+_TAKEN_AT_SIGHT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?(?:\$\(|`)(?!\s*mktemp\b)|\b(?:read|mapfile|readarray|printf)\s+(?:-\w+\s+)*([A-Za-z_]\w*)")
+_GIVEN_AT_SIGHT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=|\bfor\s+([A-Za-z_]\w*)")
+_CHAINED_AT_SIGHT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?\$\{?([A-Za-z_]\w*)")       # D=$OPTARG: не видно и D
+_LEADING_AT_SIGHT = re.compile(r"(?<![^\s\"'])\$\{?(\w+)")        # слово начинается с переменной: место цели не названо
+_ERASER_LINK = re.compile(r"\b(?:rm|unlink|shred)\b[^\n;|&]*")
+_FIND_AT_SIGHT = (re.compile(r"\bfind\b"), re.compile(r"\s-(?:L|follow)\b|\$\(|`"), re.compile(
+    r"\s-delete\b|\s-(?:exec|execdir|ok|okdir)\b|\bxargs\b"))
+
+
+_XARGS_SCRIPT_AT_SIGHT = (re.compile(r"\bxargs\b"), re.compile(r"\bsh\s+-\w*c\b"), _ERASER_AT_SIGHT)     # «;» внутри sh -c рвёт звено
+_PATH_START_AT_SIGHT = re.compile(r"(?<![^\s\"'])([/~][^\s\"'$`]*)\$")        # путь назван словом до переменной
+
+
+def _unseen_at_sight(text: str) -> bool:
+    """Удаление, чью цель по словам не назвать: разбирать подстановки и обходить каталоги уже некогда."""
+    if any(_words_in_order(link, words) for link in re.split(r"[\n;|&]", text) for words in _TAKES_GOAL_AT_SIGHT) or any(_words_in_order(link, _FIND_AT_SIGHT) for link in _PIPELINE_END.split(text)):
+        return True
+    starts = {start for link in re.split(r"[\n;|&]", text) if _ERASES_AT_ALL.search(link) for start in _PATH_START_AT_SIGHT.findall(link)}
+    roots = _защищённые_корни() if starts else []
+    if _words_in_order(text, _XARGS_SCRIPT_AT_SIGHT) or any(_may_reach(f"{start}$", "/", roots) for start in starts):
+        return True
+    named = {name for link in _ERASER_LINK.findall(text) for name in _LEADING_AT_SIGHT.findall(link)}
+    if not named:
+        return False
+    taken, given = ({name for pair in found.findall(text) for name in pair if name} for found in (_TAKEN_AT_SIGHT, _GIVEN_AT_SIGHT))
+    known = given | set(os.environ)
+    taken |= {name for name, source in _CHAINED_AT_SIGHT.findall(text) if source in taken or source not in known}
+    return bool(named & taken or named - known)
+
+
 def _path_at_sight(text: str) -> bool:
     """Звено стирает или пишет, а путь в нём ведёт в защищённый корень либо к гнезду tmux: от места запуска, от cd,
     через «..», маску или переменную. Корень, названный целиком, находит и поиск в тексте."""
@@ -283,17 +317,24 @@ _TARGETS_AT_SIGHT = tuple(re.compile(r"[\s({]*(?:sudo\s+)?docker" + form) for fo
     r"(?:\s+|-)compose\s+-p(\s+[\w.-]+)(?=\s)(?!.*\s(?:-p|--project-name))"))
 
 
+_FED_DOCKER = (re.compile(r"\bxargs\b"), re.compile(r"\bdocker\s*$"))        # и глагол, и цель придут со входа
+
+
 def _hidden_target_at_sight(text: str) -> bool:
     """Есть ли звено docker, которое сносит контейнер или входит в него, а из слов не видно, что все его цели — стенды."""
     for link in re.split(r"[\n;|&]", text.translate(_QUOTES_AT_SIGHT)):
         # Глагол и саму программу прячет и переменная: `$D rm -f x`, `docker $v x`.
-        if not (("docker" in link or _RUNS_VARIABLE.search(link)) and _INTO_CONTAINER_AT_SIGHT.search(link) or re.search(r"\bdocker\s+\$", link)):
+        if not (("docker" in link or _RUNS_VARIABLE.search(link)) and _INTO_CONTAINER_AT_SIGHT.search(link) or re.search(r"\bdocker\s+\$", link)
+                or _words_in_order(link, _FED_DOCKER)):
             continue
         found = next(filter(None, (form.match(link) for form in _TARGETS_AT_SIGHT)), None)
         names = [word for word in found[1].split() if not word.startswith("-")] if found else []
         if not names or not all(map(_names_a_stand, names)):
             return True
     return False
+
+
+_INSIDE_AT_SIGHT = (re.compile(r"\bdocker\b"), _UNSEEN_AT_SIGHT, _LIVE_AT_SIGHT)
 
 
 def _live_project_at_sight(cmd: str) -> bool:
@@ -310,6 +351,9 @@ def _live_project_at_sight(cmd: str) -> bool:
     if erases:
         live = _live_project()
         if live.unread and _hidden_target_at_sight(text):
+            return True
+        # Стирают внутри контейнера, а какого — выборка, переменная или номер.
+        if live.projects and any(_words_in_order(link, _INSIDE_AT_SIGHT) for link in _PIPELINE_END.split(text)):
             return True
         names = {name.lower() for name in live.projects | live.containers | live.volumes}
     places = f"{text}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}".lower()
@@ -340,5 +384,5 @@ def _необратимое_на_вид(cmd: str) -> bool:
                 or re.search(_STOP_VERB, cmd) and re.search(_CONTAINER_LIST, cmd)
                 or _СТИРАЕТ_НА_ВИД.search(cmd) and _ДАННЫЕ_НА_ВИД.search(текст)
                 or any(корень in текст for корень in _защищённые_корни())
-                or _link_at_sight(executed) or _path_at_sight(executed) or _ledger_write(cmd)
+                or _link_at_sight(executed) or _unseen_at_sight(executed) or _path_at_sight(executed) or _ledger_write(cmd)
                 or печать_секрета(heredoc_вырезан(cmd)) or pack_bans(cmd))

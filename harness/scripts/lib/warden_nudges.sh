@@ -241,13 +241,14 @@ print(speed_mode.load_data()["сторож"][sys.argv[2]])
 PY
 }
 
-# Пинок не отвечен, если задач в работе не прибавилось к следующему пинку и судья
+# Пинок не отвечен, если идущих помощников не прибавилось к следующему пинку и судья
 # с прошлого пинка не записал взятия по метке: взятая и сданная за окно задача
-# из «в работе» уже ушла в очередь слияния, и одного счёта мало. После
+# из «в работе» уже ушла в очередь слияния, и одного счёта мало. Пометка blocked у
+# предложенной карточки — тоже ответ: смена её разобрала, брать нечего. После
 # нескольких неотвеченных подряд смена не берёт задачи сама — тогда слово владельцу.
 speed_escalate() {  # в_работе, режим, эпоха прошлого пинка
     local work="$1" mode="$2" since="${3:-0}" state="$LOG_DIR/speed.unanswered" prev_work="$LOG_DIR/speed.kick.work"
-    local count=0 after gap owner="$LOG_DIR/speed.owner" age="" taken
+    local count=0 after gap owner="$LOG_DIR/speed.owner" age="" taken blocked
     taken=$(tail -n 3000 "$LOG_DIR/режим-скорости.jsonl" 2>/dev/null | grep -a '"task.taken"' | python3 -c '
 import datetime, json, sys
 since = float(sys.argv[1])
@@ -259,7 +260,8 @@ for line in sys.stdin:
         continue
 print(sum(1 for r in rows if (r.get("data") or {}).get("откуда") == "метка"
           and datetime.datetime.fromisoformat(r["ts"]).timestamp() > since))' "$since" 2>/dev/null) || true
-    [ -f "$prev_work" ] && [ "${taken:-0}" = 0 ] && [ "$work" -le "$(cat "$prev_work" 2>/dev/null || echo 999999)" ] \
+    blocked=$(python3 "$PROJECT_DIR/harness/demons/speed_mode.py" --заблокированы "$(cat "$LOG_DIR/speed.offered" 2>/dev/null)" 2>/dev/null) || true
+    [ -f "$prev_work" ] && [ "${taken:-0}" = 0 ] && [ -z "$blocked" ] && [ "$work" -le "$(cat "$prev_work" 2>/dev/null || echo 999999)" ] \
         && count=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
     echo "$count" > "$state"
     echo "$work" > "$prev_work"
@@ -284,7 +286,7 @@ print(sum(1 for r in rows if (r.get("data") or {}).get("откуда") == "ме�
 speed_kick_step() {
     local judge="$PROJECT_DIR/harness/demons/speed_mode.py" kick="$LOG_DIR/speed.kick" over="$LOG_DIR/speed.over"
     local offered="$LOG_DIR/speed.offered"
-    local last_kick=0 last_over=0 verdict rc=0 kind count take shown line1 work mode text
+    local last_kick=0 last_over=0 verdict rc=0 kind count take shown line1 work helpers mode text
     if [ "${TMUX_KICKED:-0}" = 1 ]; then say "скорость: молчу — в этом проходе уже был пинок"; return 0; fi
     if [ "${OWNER_WAITING:-0}" = 1 ]; then say "скорость: молчу — во входящих слово владельца"; return 0; fi
     # Пул тяжёлых прогонов при выпуске мест не даёт: «возьми ещё» плодило бы ждущих.
@@ -329,6 +331,9 @@ speed_kick_step() {
         return 0
     fi
     work=$(sed -n 's/^В работе \([0-9][0-9]*\).*/\1/p' <<<"$shown")
+    # Помощники частями одной карточки: судья называет их число, когда оно больше числа карточек.
+    helpers=$(sed -n 's/^В работе [0-9][0-9]*, помощников \([0-9][0-9]*\).*/\1/p' <<<"$shown")
+    work="${helpers:-$work}"
     mode=$(sed -n 's/^Режим «[^»]*»: \([0-9][0-9]*\) .*/\1/p' <<<"$shown")
     text="[сторож скорости] $line1 $(sed -n 2p <<<"$shown") Возьми ещё $count: ${take// /, } — на каждую оркестратора или одного помощника. В промпте метка «Часть: <id карточки>#1» (именно id из карты, не имя каталога), без неё задача не засчитается. Заблокирована — бери следующую по python3 scripts/work-queue.py dev-map.yaml --порядок."
     if agent_prompt "$text"; then

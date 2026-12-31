@@ -307,6 +307,10 @@ def case_g1_debt_pairs(tmp: Path) -> None:
     red_naming("G2·файл из долга пишет журнал, которого нет в реестре → красный --registry",
                t.gate("--registry"), "novyj.jsonl", f"scripts/legacy.sh:{n}")
 
+    t = Tree(tmp)
+    t.add("scripts/fixtures/children.py", "ev.emit(src='probe', event='stuck.x', outcome='ok', journal='stuck')\n")
+    green("G2·образец проб из fixtures/ пишет журнал стенда → зелёный --registry", t.gate("--registry"))
+
     reg = registry_with_other("gates")
     t = Tree(tmp, registry=reg)
     n = t.add("scripts/legacy.sh", LEGACY + OTHER_LINE)

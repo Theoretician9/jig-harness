@@ -494,7 +494,7 @@ def case_alone(st: Stand) -> None:
 # ── долгие первыми: порядок запуска по секундам прошлых прогонов ─────────────
 
 # Р5 разбора выкатов (замер 17.12): долгая, объявленная последней, стартовала последней и
-# держала хвост ворот одна. Пул запускает проверки по убыванию секунд прошлых прогонов
+# держала хвост ворот одна. Пул запускает сперва короткие (до 30 с), затем остальные по убыванию секунд прошлых прогонов
 # (gate.check, data.secs журнала секунд; строки из кэша и соло не в счёт), печать и счёт —
 # по-прежнему в порядке объявления. Без истории — порядок объявления.
 LONGEST_CHECKS = (
@@ -515,7 +515,7 @@ def timing_row(name: str, secs: float, **extra) -> str:
 def case_longest_first(st: Stand) -> None:
     """Поломки: пул идёт в порядке объявления (долгая ждёт конца к1 и к2); печать идёт в порядке
     запуска. Что соло и кэш не в счёт секунд, судит gates_cache.py --selftest."""
-    rows = (timing_row("к1", 1) + timing_row("к2", 2) + timing_row("к3", 3) + timing_row("долгая", 600)
+    rows = (timing_row("к1", 31) + timing_row("к2", 32) + timing_row("к3", 33) + timing_row("долгая", 600)
             + timing_row("к3", 0.0, cached=True) + timing_row("к1", 900, solo=True))
     (st.timing / "gates-timing.jsonl").write_text(rows, encoding="utf-8")
     out, _, _ = st.run(GATES_JOBS="2")
@@ -527,6 +527,52 @@ def case_longest_first(st: Stand) -> None:
          first_wave, f"интервалы {ivs}; {tail(out)}")
     case("долгие первыми: печать — в порядке объявления",
          check_lines(out) == ["к1", "к2", "к3", "долгая"], f"порядок печати {check_lines(out)}")
+
+
+# На втором сервере журнала секунд нет: он пуст у каждой коробки, и долгая, объявленная последней,
+# стартовала последней («публикация», 580 с, — на 29-й минуте поезда). Секунды приходят средой задания.
+SENT_CHECKS = (
+    'проверка "к1" bash chk/run.sh к1 0.5\n'
+    'проверка "к2" bash chk/run.sh к2 0.5\n'
+    'проверка "быстрая" bash chk/run.sh быстрая 0.5\n'
+    'проверка "долгая" bash chk/run.sh долгая 1\n'
+    'проверка "среда" bash -c \'[ -z "${HARNESS_GATES_SECONDS:-}" ]\'\n'
+    'проверка "зелёная" bash chk/green.sh\n'
+    'проверка "без входов" bash chk/noinputs.sh\n'
+)
+SENT_SECONDS = "к1=40|к2=50.5|быстрая=5|долгая=600.125|среда=31|зелёная=32|без входов=33"
+
+
+def journal_keys(st: Stand) -> list[dict]:
+    """Ключи кэша по имени проверки: словарь на каждый прогон журнала секунд."""
+    import json
+    runs: dict[str, dict] = {}
+    for line in (st.timing / "gates-timing.jsonl").read_text(encoding="utf-8").splitlines():
+        data = json.loads(line)["data"]
+        runs.setdefault(data["run"], {})[data["name"]] = data.get("sha256")
+    return list(runs.values())
+
+
+def case_sent_seconds(st: Stand) -> None:
+    """Поломки: секунды задания не читаются (порядок объявления); короткие не впереди; секунды видны
+    проверкам или входят в ключ кэша (у каждого задания они свои — попаданий не было бы никогда)."""
+    out, _, _ = st.run(GATES_JOBS="2", GATES_NO_CACHE="1", HARNESS_GATES_SECONDS=SENT_SECONDS)
+    ivs = {n: st.intervals(n)[0] for n in ("к1", "к2", "быстрая", "долгая") if st.intervals(n)}
+    whole = len(ivs) == 4
+    case("секунды задания: долгая, объявленная последней, стартует раньше к1 и к2",
+         whole and ivs["долгая"][0] < min(ivs["к1"][0], ivs["к2"][0]), f"интервалы {ivs}; {tail(out)}")
+    case("секунды задания: короткая впереди — к1 и к2 ждут её конца",
+         whole and ivs["быстрая"][1] <= min(ivs["к1"][0], ivs["к2"][0]), f"интервалы {ivs}")
+    case("секунды задания: проверкам их не видно", "ок · среда" in out, tail(out))
+    st.run(GATES_JOBS="2", GATES_NO_CACHE="1", HARNESS_GATES_SECONDS="к1=41")
+    keys = journal_keys(st)
+    cached = [line.split("\t") for line in (st.log / "gates-cache.tsv").read_text(encoding="utf-8").splitlines()]
+    wanted = {row[0] for row in cached if row[2] == "зелёная"}
+    case("ключ кэша — в записи gate.check, один при разных секундах задания",
+         len(keys) == 2 and len(wanted) == 1 and {k.get("зелёная") for k in keys} == wanted,
+         f"журнал {[k.get('зелёная') for k in keys]}, кэш {wanted}")
+    case("ключ кэша: некэшируемая проверка — без ключа",
+         len(keys) == 2 and all("без входов" in k and k["без входов"] is None for k in keys), f"{keys}")
 
 
 # ── (з) замок прогона ─────────────────────────────────────────────────────────
@@ -665,6 +711,7 @@ def main() -> int:
         (SERIAL_CHECKS, case_serial_group),
         (ALONE_CHECKS, case_alone),
         (LONGEST_CHECKS, case_longest_first),
+        (SENT_CHECKS, case_sent_seconds),
         (JOIN_CHECKS, case_join),
         (JOIN_CHECKS, case_join_runner_share),
         (JOIN_CHECKS, case_join_other_tree),

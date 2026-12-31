@@ -334,6 +334,53 @@ printf '{"type":"assistant","error":"rate_limit","apiErrorStatus":429,"timestamp
 limit_told "отказ 429 у помощника"
 rm -r "${TRANSCRIPT%.jsonl}"
 
+echo "── память о чистых журналах: её сбой лимит не прячет, отказ после неё виден ──"
+CLEAN_MARKS="limit-watch.чисто.json"
+remembered_answer clean-marks
+case_check "место чистого журнала запомнено (иначе случаи ниже пусты)" "да" \
+    "$(grep -q '"position"' "$LWM/$CLEAN_MARKS" 2>/dev/null && echo да || echo нет)"
+python3 - "$LWM/$CLEAN_MARKS" <<'SPOIL'
+import json, sys
+memory = json.load(open(sys.argv[1], encoding="utf-8"))
+memory["marks"] = 5
+json.dump(memory, open(sys.argv[1], "w", encoding="utf-8"))
+SPOIL
+zhurnal 1500 60
+limit_told "негодная память: отбор упал, журнал судится целиком"
+remembered_answer clean-append
+python3 - "$TRANSCRIPT" <<'GROW'
+import datetime, json, sys
+stamp = lambda age: (datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=age)).isoformat()
+with open(sys.argv[1], "a", encoding="utf-8") as stream:
+    stream.write("{битая строка\n" + json.dumps({"type": "assistant", "entrypoint": "cli", "error": "rate_limit",
+                 "isApiErrorMessage": True, "apiErrorStatus": 429, "timestamp": stamp(1)}) + "\n")
+GROW
+for _ in 1 2; do LW_LOG="$LWM" progon; done
+case_check "отказ, дописанный за битой строкой, виден и вторым обходом" "отказ есть, смена работает" "$(cat "$LWM/limit-watch.причина")"
+
+echo "── общий интерпретатор убит посреди вопроса двери: это не «текущий аккаунт свободен» ──"
+LWK="$STAND/zhurnal-host-killed"; mkdir -p "$LWK/account"
+printf '{"профили": [{"имя": "alpha"}, {"имя": "beta"}]}\n' > "$LWK/account/profiles.json"
+cat > "$STAND/proekt/scripts/account-switch.py" <<'DOOR'
+import os, signal, sys
+parent = os.getppid()
+if "--авто" in sys.argv and b"python3" in open(f"/proc/{parent}/cmdline", "rb").read().split(b"\0")[0]:
+    os.kill(parent, signal.SIGKILL)
+    os.kill(os.getpid(), signal.SIGKILL)
+sys.exit(2)
+DOOR
+zhurnal 1500 60
+HARNESS_ACCOUNT_DIR="$LWK/account" LW_LOG="$LWK" progon
+case_check "интерпретатор убит — о лимите владельцу сказано" "1" "$(grep -c . "$LWK/kanal.txt" 2>/dev/null || echo 0)"
+case_check "вердикта «текущий свободен» в памяти нет" "нет" "$([ -e "$LWK/лимит-подписки.авто" ] && echo да || echo нет)"
+rm -f "$STAND/proekt/scripts/account-switch.py"
+
+echo "── писатель тревог узнаёт сторожа над общим интерпретатором ──"
+# Командные строки предков он читает как пути: длинный код в доводе ронял его.
+HOST_ARGS=$(awk '/^coproc PYTHON /' "$WATCHER")
+case_check "код интерпретатора в его доводы не попадает" "да нет" \
+    "$([ -n "$HOST_ARGS" ] && echo да || echo нет) $(grep -q -- '-c "\$PYTHON_HOST"' <<< "$HOST_ARGS" && echo да || echo нет)"
+
 # Находка копии сети: «read … <"$VERDIKT_FILE" 2>/dev/null» — перенаправления идут слева
 # направо, ошибка открытия файла печаталась до глушения и сыпалась в журнал каждый обход.
 echo "── вердикта ещё нет: чтение его файла молчит ──"

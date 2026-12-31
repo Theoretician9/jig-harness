@@ -238,6 +238,11 @@
   - "guard-hook-merge-"               # scripts/test_layout_guard_hook_merge.py
   - "проба-окружения-"                # scripts/hooks/test_guard_bash.py
   - "проба-фона-"                     # scripts/hooks/test_guard_bash.py
+  # Пробы, чьи каталоги копились сотнями: оборванный прогон оставляет стенд.
+  - "rotation-queue-"
+  - "remote-run-stand-"
+  - "layout-door-probe-"
+  - "layout-door-probe-log-"
 # Стенды по префиксу харнеса: семья имён, а не один создатель (заказ владельца 07.11:
 # «если тмп само не убирается, значит надо улучшить механизм»). Срок — ключ
 # TMP_SWEEP_STALE_H в harness.conf (умолчание 24 ч), живость — те же держатели, что у
@@ -247,6 +252,14 @@
   - "proba-"
   - "live-check-probe-"
   - "claude-{uid}/evo-"
+  # Сборка выпуска и суд очереди: по копии дерева на запись, убирают себя сами, убитый ход оставляет.
+  # Живут до полутора часов плюс очередь — срок отходов при давлении (2 ч) им мал, сутки годятся.
+  - "publish-scratch-build-"
+  - "publish-train-package-"
+  - "publish-typical-"
+  - "mq-runner-"
+  - "mq-presubmit-"
+  - "mq-judge-"
 # Чужое и живое: уборщик этих имён не судит вовсе.
 "защищено":
   - "claude-"
@@ -282,6 +295,7 @@
   - "pd-isolated-"
   - "git-"                    # scripts/test_update_layout_commit.py:493, dir=STAND
   - "."                       # scripts/lib/git_store.py: временный файл рядом с целью, dir=
+  - ".ставится-"              # harness/panel/view_install.py: черновик версии вида рядом с местом, dir=
   - "release-"                # scripts/root-act.py: act, dir=/usr/local/lib/harness; убирает сам, после kill -9 остаётся
   - "docker-"                 # scripts/test_stack_template.py, dir= стенда
   - "ворота-умерли-"          # scripts/test_update.py, dir= стенда
@@ -331,8 +345,6 @@
   - "gates-timing-empty-"
   - "guard-restart-helpers-"
   - "layout-door-live-"
-  - "layout-door-probe-"
-  - "layout-door-probe-log-"
   - "layout-history-probe-"
   - "layout-journal-probe-"
   - "layout-lock-probe-"
@@ -359,7 +371,6 @@
   - "stend-log-"
   - "test-work-queue-batches-"
   - "probe-cov-"
-  - "rotation-queue-"
   - "same-second-content-"
   - "same-second-label-"
   - "sentinel-drain-probe-"
@@ -408,8 +419,6 @@
   - "o-noapi-"
   - "package-write-guard-"
   - "pipeline-trailer-probe-"
-  - "publish-scratch-build-"
-  - "publish-train-package-"
   - "select-checks-"
   - "srv-checks-"
   - "test-task-efficiency-"
@@ -435,10 +444,6 @@
   - "map-element-"
   - "map-intake-"
   - "modes-probe-"
-  - "mq-runner-"
-  - "mq-runner-index-"
-  - "mq-runner-out-"
-  - "mq-runner-passport-"
   - "mqr-"
   - "o-after-s-default-"
   - "o-after-s-gates-"
@@ -456,7 +461,6 @@
   - "pipeline-work-tree-probe-"
   - "publish-checklist-"
   - "publish-checklist-probe-"
-  - "remote-run-stand-"
   - "replay-selection-"
   - "rot-successor-p2-"
   - "rot-successor-p3-"
@@ -485,14 +489,11 @@
   - "gates-shared-"
   - "hi-abs-"
   - "master-gates-proba-"
-  - "publish-typical-"
   - "runner-two-layers-"
-  # Механизмы прогона типовой на runner — семья mq-runner-: каталог живёт весь прогон
+  # Механизм прогона типовой на runner: каталог живёт весь прогон
   # (потолок судьи TYPICAL_CEILING_SEC 5400 с плюс очередь), дольше срока отходов при
   # давлении (2 ч), и держателя-процесса в нём может не быть во время ожидания итога.
-  # Убирают сами: TemporaryDirectory клиента; коробка runner одноразовая.
-  - "mq-runner-typical-"   # scripts/remote-run.py:1048
-  - "mq-runner-master-"    # scripts/lib/merge_queue_runner.py
+  # Коробка runner одноразовая.
   - "typical-sandbox-"     # scripts/typical-sandbox.py:62
   # Файл сообщения обёртки коммита: убирает её trap EXIT, срок отходов не нужен.
   - "harness-commit-msg."
@@ -501,12 +502,8 @@
   # слово, срок отходов съел бы чужое.
   - "digest-picture-"        # scripts/digest-picture.py:233
   - "mq-map-merge-"          # scripts/lib/merge_queue_master.py
-  - "mq-presubmit-"          # scripts/lib/merge_queue_presubmit.py
   - "pre-commit-runner-"     # scripts/pre-commit-runner.py:111
   - "promise-carriers-"      # scripts/check-promise-carriers.py:240
-  - "publish-typical-run-"   # scripts/publish.sh:121
-  - "publish-typical-toy-"   # scripts/lib/publish_typical.sh
-  - "mq-judge-"              # scripts/lib/merge_queue_gates.py: живёт весь суд master на runner
   - "harness-outgoing-"      # scripts/lib/outgoing_secrets.py: живёт одну проверку уходящих слов
   - "harness-commit-err."    # scripts/git-commit-locked.sh:200
   - "door-checks-parallel."  # scripts/test_door_checks_parallel.sh:35
@@ -522,7 +519,7 @@
   # Создатели 20–26.12: механизмы убирают за собой сами; `.chistka-` ложится рядом с журналом, не
   # в /tmp.
   - ".chistka-"              # scripts/check-secret-in-logs.py, замена сжатого журнала
-  - "dchk-retry."            # scripts/lib/door_checks.sh, плагин повтора набора
+  - "dchk-retry."            # scripts/lib/door_checks_flaky.sh, плагин повтора набора
   - "train-reds-"            # scripts/release-train.py, перепрогон красных поезда и master-red
   - "o-after-s-alerts-"      # scripts/test_update_after_s_tail.py
   - "o-after-s-cut-"         # scripts/test_update_after_s_tail.py

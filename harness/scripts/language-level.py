@@ -34,7 +34,6 @@ import io
 import os
 import re
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 import config                                             # noqa: E402
@@ -224,6 +223,7 @@ def самотест():
     # замера. Стенд свой: конфиг во временном файле и своё окружение — проба,
     # тронувшая боевой harness.conf, меняла бы язык живой смены.
     ручки = 0
+    import tempfile
     with tempfile.TemporaryDirectory() as врем:
         конф = os.path.join(врем, "harness.conf")
         прежний_конф = os.environ.get("HARNESS_CONF")

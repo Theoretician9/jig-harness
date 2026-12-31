@@ -49,7 +49,8 @@ import process_library  # noqa: E402
 REGISTRY_REL = "harness/config/journals.yaml"
 DOOR_REL = "scripts/lib/events.py"
 CODE_TOPS = ("scripts", "harness")
-SKIP_DIRS = frozenset({"__pycache__", "node_modules", ".git"})
+# fixtures — образцы для проб: журналы в них принадлежат стенду.
+SKIP_DIRS = frozenset({"__pycache__", "node_modules", ".git", "fixtures"})
 ANY_JOURNAL = "*"
 
 SH_TEE_FLAGS_END = re.compile(r"[;|&<>)]")

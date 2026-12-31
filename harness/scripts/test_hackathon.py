@@ -349,7 +349,7 @@ os.environ.update({"HARNESS_GATE_RANGE": "нет-такого..нет-таког
 # Что суд читает из среды — разбором его текста: новая переменная снимется сама.
 JUDGE_ENV = {name for script in ("check-pipeline.py", "hackathon.py")
              for name in re.findall(r'"(HARNESS_[A-Z_]+)"',
-                                    (SOURCE / "scripts" / script).read_text(encoding="utf-8"))}
+                                    demon_parts.text_at(SOURCE / "scripts" / script))}
 for door in (JUDGE_ENV - set(SANDBOX_ENV)) | {"SERVICE_LOCKS_SUBDIR", "AUTOMATION_LEVEL", "HARNESS_DOOR_STAND_HOME"}:
     os.environ.pop(door, None)
 

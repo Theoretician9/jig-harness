@@ -44,6 +44,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "fixtures"))
+import events_children as children  # noqa: E402
+
 LIB = os.environ.get("HARNESS_EVENTS_LIB") or str(ROOT / "scripts" / "lib" / "events.py")
 SH = os.environ.get("HARNESS_EVENTS_SH") or str(ROOT / "scripts" / "lib" / "events.sh")
 LIVE_EVENTS = Path("/var/log/harness/.events")
@@ -428,7 +431,7 @@ def case_index_lock(base: Path) -> None:
 
 
 def case_lock_timeout(base: Path) -> None:
-    print("── БОЛЬНОЙ: блокировка занята дольше 2 с → строка потери, не зависание ──")
+    print("── БОЛЬНОЙ: блокировка занята дольше 2 с → событие в журнале, не потеря и не зависание ──")
     st = Stand(base, "lock")
     p = st.log / "probe.jsonl"
     holder = subprocess.Popen(
@@ -452,19 +455,42 @@ def case_lock_timeout(base: Path) -> None:
     finally:
         holder.kill()
         holder.wait()
-    check("занятая блокировка: emit вернул False", False, res)
+    check("занятая блокировка: emit вернул True", True, res)
     check("занятая блокировка: ребёнок не упал (rc 0)", 0, rc)
     # Стена с запуском python под нагрузкой ~30 на 8 CPU ушла за 4,5 с (флейк
     # поезда 12.12) и прятала мгновенный отказ за временем запуска. «Не мгновенно» —
     # ожидание внутри emit; «не вечность» — держатель спит 30 с, и писатель обязан
-    # сдаться, пока блокировка ещё занята; предел 10× срока — от раздутого срока.
+    # записать, пока блокировка ещё занята; предел 10× срока — от раздутого срока.
     check("срок не мгновенный: emit ждал не меньше 2 с", True, waited >= 1.95)
-    check("не вечность: сдался сам, держатель ещё жив", True, holder_alive)
+    check("не вечность: записал сам, держатель ещё жив", True, holder_alive)
     check("не вечность: уложился в 10× срока (20 с)", True, took <= 20)
-    check("в журнал ничего не легло", [], st.lines("probe"))
-    check("строка потери с причиной lock-timeout", ["lock-timeout"],
-          [x.get("reason") for x in st.lost() if x.get("journal") == "probe"])
-    check("отказ назван в stderr", True, bool(err.strip()))
+    check("событие в журнале целиком и один раз", ["probe.x"], [json.loads(x)["event"] for x in st.lines("probe")])
+    check("строки потери нет", [], [x for x in st.lost() if x.get("journal") == "probe"])
+
+
+def case_stuck_rotation(base: Path) -> None:
+    print("── БОЛЬНОЙ: ротация застряла под замком → 40 событий пяти писателей целы, по разу, в архиве или журнале ──")
+    st = Stand(base, "stuck")
+    p = st.log / "stuck.jsonl"
+    holder = subprocess.Popen([sys.executable, "-c", children.STUCK_ROTATION, str(p)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    holder.stdout.readline()
+    writers = [subprocess.Popen([sys.executable, "-I", "-c", CHILD_HEAD + children.STUCK_WRITER], env=st.env(W=str(w)),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="/") for w in range(5)]
+    until = time.monotonic() + 20
+    while time.monotonic() < until and not any(holds_open(w.pid, p) for w in writers):
+        time.sleep(0.02)
+    holder.stdin.write("go\n")
+    holder.stdin.flush()
+    said = [w.communicate(timeout=60)[0].strip() for w in writers]
+    holder.wait(timeout=10)
+    archived = (st.log / "stuck.jsonl.1").read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(x)["data"] for x in archived + st.lines("stuck")]
+    check("застрявшая ротация: каждый писатель доложил 8 удач", ["RESULT=8"] * 5, said)
+    check("застрявшая ротация: 40 событий, каждое один раз", sorted((w, k) for w in range(5) for k in range(8)),
+          sorted((r["w"], r["k"]) for r in rows))
+    check("застрявшая ротация: до переименования писали без замка (иначе случай пустой)", True, len(archived) > 0)
+    check("застрявшая ротация: потерь 0", [], st.lost())
 
 
 def case_unwritable(base: Path) -> None:
@@ -518,6 +544,24 @@ def case_short_write(base: Path) -> None:
             pass
     check("после отката: две строки, обе валидный JSON (обрывок не склеил следующую)", (2, 2), (len(lines), valid))
     check("строка потери short-write", True, any(x.get("reason") == "short-write" for x in st.lost()))
+
+
+def case_short_write_neighbour(base: Path) -> None:
+    print("── БОЛЬНОЙ: следом за обрывком легла чужая строка → она цела, обрывок стал пустой строкой ──")
+    st = Stand(base, "short2")
+    rc, res, _err = run_child(children.SHORT_WRITE_NEIGHBOUR, st.env())
+    check("обрывок с соседом: отказ short-write, следующая запись удалась", ["short-write", None], res)
+    check("обрывок с соседом: чужая и следующая строки целы", ["", '{"neighbour": 1}', '{"after": 1}'],
+          [x.strip() for x in st.lines("sw")])
+
+
+def case_fold_keeps_unlocked(base: Path) -> None:
+    print("── БОЛЬНОЙ: журнал потерь сворачивают дольше 2 с → дописанное за это время цело ──")
+    st = Stand(base, "fold")
+    rc, res, err = run_child(children.SLOW_FOLD, st.env())
+    check("свёртка: писатель доложил удачу, счёт строк 4 → 2", [[None], [4, 2]], res)
+    check("свёртка: повторы сложены, обе дописанные строки на месте по разу", [("old", 3), ("during", None), ("late", None)],
+          [(x["journal"], x.get("n")) for x in st.lost()])
 
 
 def case_never_raises(base: Path) -> None:
@@ -928,7 +972,7 @@ def case_writer_inode(base: Path) -> None:
     check("строка в живом журнале", 1, len(st.lines("rot")))
     check("архив не изменился (пуст)", 0, arch.stat().st_size if arch.exists() else -1)
 
-    print("── БОЛЬНОЙ (крит. 3г): пять ротаций подряд за время ожидания → строка в срок 2 с, не rotated-away ──")
+    print("── БОЛЬНОЙ (крит. 3г): пять ротаций подряд за время ожидания → строка в новом файле, не потеря ──")
     st = Stand(base, "inode5")
     p = st.log / "rot.jsonl"
     p.write_text("", encoding="utf-8")
@@ -960,13 +1004,12 @@ def case_writer_inode(base: Path) -> None:
     holder.wait(timeout=10)
     out, err = writer.communicate(timeout=30)
     took = time.monotonic() - t0
-    check("пять ротаций: emit True (повторы по сроку, не по счёту)", True, "RESULT=true" in out)
+    check("пять ротаций: emit True (повторы не по счёту)", True, "RESULT=true" in out)
     check("пять ротаций: строка в живом журнале", 1, len(st.lines("rot")))
     archived = sum(len((st.log / f"archive-{i}.jsonl").read_text().splitlines())
                    for i in range(5) if (st.log / f"archive-{i}.jsonl").exists())
     check("пять ротаций: в архивах ни строки", 0, archived)
-    check("пять ротаций: потери rotated-away нет", False, any(x.get("reason") == "rotated-away" for x in st.lost()))
-    # Срок 2 с доказан выше: писатель, ждавший дольше, вернул бы rotated-away.
+    check("пять ротаций: потерь нет", [], st.lost())
     # Стена здесь — лишь предел от зависания: при нагрузке ~47 на 8 CPU запуск
     # python съел больше 3,5 с (флейк 12.12), отсюда запас 10× срока.
     check("пять ротаций: не завис (< 20 с с запуском python)", True, took < 20)
@@ -1188,7 +1231,7 @@ def main() -> int:
     check("стенд: префикс mkdtemp равен STAND_PREFIX", STAND_PREFIX, base.name[:len(STAND_PREFIX)])
     os.chmod(base, 0o755)
     print(f"стенд: {base}; механизм: {LIB}; группа событий: {GROUP_NAME}")
-    cases = [case_secret_forms, case_index_lock, case_lock_timeout, case_unwritable, case_short_write, case_never_raises, case_bad_journal_name,
+    cases = [case_secret_forms, case_index_lock, case_lock_timeout, case_stuck_rotation, case_unwritable, case_short_write, case_short_write_neighbour, case_fold_keeps_unlocked, case_never_raises, case_bad_journal_name,
              case_secrets, case_branch_names, case_train_digests, case_image_id, case_sizes, case_deploy_result_cut, case_writer_inode, case_format, case_modes, case_other_user,
              case_current_task, case_empty_trailer, case_bash_door, case_read, case_samples, case_contract_extras, case_race]
     try:

@@ -143,9 +143,10 @@ def debt_marks(env):
     """Долги hr.big и hr.silent уже в истории; водораздел — сегодня, поздние коммиты — 2099 год."""
     config = REPO / "harness" / "config" / "pipeline.yaml"
     marks = REPO / "docs" / "pipeline-debt.yaml"
-    text, count = re.subn(r'водораздел_долга: "[^"]*"', f'водораздел_долга: "{TODAY}"',
-                          config.read_text(encoding="utf-8"))
-    cases.check("в pipeline.yaml есть водораздел_долга", 1, count)
+    # Ключ живёт в настройке своей установки и у копии его может не быть: стенд кладёт свой.
+    text = re.sub(r"(?m)^  водораздел_долга:.*\n", "", config.read_text(encoding="utf-8"))
+    text, count = re.subn(r"(?m)^строгость:\n", f'строгость:\n  водораздел_долга: "{TODAY}"\n', text)
+    cases.check("в pipeline.yaml есть секция строгость", 1, count)
     config.write_text(text, encoding="utf-8")
 
     def judged(content):

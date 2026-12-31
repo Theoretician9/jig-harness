@@ -363,7 +363,7 @@ def case_measure(rr) -> None:
     # PATH из одних заглушек: docker нет вовсе. python и env берутся по полному пути.
     with tempfile.TemporaryDirectory(prefix="ресурсы-стенд-") as d:
         stubs = make_stubs(Path(d), None)
-        for tool in ("bash", "env", "printf", "head"):
+        for tool in ("bash", "env", "printf", "head", "stdbuf"):
             target = subprocess.run(["bash", "-c", f"command -v {tool}"], capture_output=True,
                                     text=True).stdout.strip()
             if target.startswith("/"):
@@ -371,6 +371,41 @@ def case_measure(rr) -> None:
         cfg = config(rr, RESOURCE_REPORT_DU_ROOTS="/srv", RESOURCE_REPORT_SAMPLES=str(Path(d) / "s.jsonl"))
         msg = measure_with(rr, stubs, "", cfg)
     check("claude 0,1 ядра" in msg and "диск занят на 42%" in msg, "docker не установлен: сводка есть", msg)
+
+
+# Ни одна запись /tmp не достигает порога каталога: видна только сумма.
+STUB_DU_SCATTER = r"""#!/usr/bin/env bash
+case "${@: -1}" in
+  /tmp) for i in $(seq 200); do printf '600\t/tmp/tmp.%010d\n' "$i"; done; printf '120000\t/tmp\n' ;;
+  /srv) printf '2048\t/srv/data\n2048\t/srv\n' ;;
+esac
+"""
+STUB_DU_LATE = r"""#!/usr/bin/env bash
+case "${@: -1}" in
+  /tmp) printf '40000\t/tmp/tmp.aaaaaaaaaa\n30000\t/tmp/tmp.bbbbbbbbbb\n'; exec sleep 30 ;;
+  /srv) printf '2048\t/srv/data\n2048\t/srv\n' ;;
+esac
+"""
+
+
+def case_tmp(rr) -> None:
+    print("/tmp в сводке: россыпь мелких записей и du, не успевший в срок")
+    with tempfile.TemporaryDirectory(prefix="ресурсы-стенд-") as d:
+        stubs, tail = make_stubs(Path(d), STUB_DOCKER), os.pathsep + os.environ["PATH"]
+        cfg = config(rr, RESOURCE_REPORT_DU_ROOTS="/srv", RESOURCE_REPORT_SAMPLES=str(Path(d) / "s.jsonl"))
+        (stubs / "du").write_text(STUB_DU_SCATTER)
+        msg = measure_with(rr, stubs, tail, cfg)
+        check("крупнее всего — /tmp 117,2 ГБ, /srv/data 2,0 ГБ" in msg,
+              "/tmp назван целиком, хотя его нет в RESOURCE_REPORT_DU_ROOTS и записи мелкие", msg)
+        (stubs / "du").write_text(STUB_DU_LATE)
+        limit, rr.DU_LIMIT_S = getattr(rr, "DU_LIMIT_S", None), 1
+        try:
+            msg = measure_with(rr, stubs, tail, cfg)
+        finally:
+            rr.DU_LIMIT_S = limit
+        check("/tmp 68,4 ГБ" in msg and "/srv/data 2,0 ГБ" in msg
+              and "Измерено не целиком, на деле больше: /tmp." in msg,
+              "du не успел: сводка уходит, /tmp — нижней границей", msg)
 
 
 # ── выборка отдельным процессом ─────────────────────────────────────────────
@@ -561,6 +596,7 @@ def main() -> int:
     case_format(rr)
     case_daily(rr)
     case_measure(rr)
+    case_tmp(rr)
     case_sample()
     case_wrapper()
     print(f"СВОДКА РЕСУРСОВ: случаев {total}, неудач {failures}")

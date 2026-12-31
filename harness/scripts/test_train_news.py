@@ -7,7 +7,8 @@
     говорит следующий ход, и один раз (scripts/lib/train_news.py);
   * удача перепроверки master-red без открытых тревог рвёт счёт бед «подряд»;
   * перепроверка, снятая сигналом, оставляет строку беды (scripts/release-train.py);
-  * имя проверки с запятой читается из журнала целиком, а красная под неузнанным именем держит срез.
+  * имя проверки с запятой читается из журнала целиком, а красная под неузнанным именем держит срез;
+  * новость — код этого выпуска, а не закрытие карточки; слова владельца названием ему не возвращаются.
 
 Стенд и разбор доводов — test_release_train.py. Дверь мутаций поезда — его же HARNESS_RELEASE_TRAIN.
 """
@@ -21,8 +22,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_release_train as base  # noqa: E402  стенд поезда — один на все его пробы
 from test_release_train import (  # noqa: E402
-    RED, STILL_RED, Stand, at, check, gates_calls, later_labeled, master_red, recheck_alerts, recheck_stand, rechecks,
-    reds_retry, skips, still_open, stub_select, troubles)
+    GOOD_ANSWER, LIB, RED, RELEASED, RELEASED3, STILL_RED, Stand, at, check, commit, gates_calls, git, later_labeled,
+    master_red, model_calls, model_stand, recheck_alerts, recheck_stand, rechecks, reds_retry, sent_notes, skips,
+    still_open, stub_select, troubles)
 
 
 def case_recheck_idle_success(root: Path) -> None:
@@ -124,7 +126,78 @@ def case_unknown_red_holds(root: Path) -> None:
     check("красная-не-узнана: журнал говорит, что прошлых имён нет", True, "прошлых имён среди красных нет" in output)
 
 
+# Настоящая карточка: название снял автомат, суть — цитата владельца.
+CONNECTOR_TITLE = "А тебе надо подготовить коннектор (для виджета на телефон: актуальное состояние каждого аккаунта, проценты рас"
+CONNECTOR_DEV_MAP = f"""lines:
+  - id: harness
+    tasks:
+      - id: hr.connector
+        status: wip
+        завёл: scripts/map-from-message.py
+        глубина: {{ уровень: обычная, характер: разработка }}
+        title: "{CONNECTOR_TITLE}"
+        summary: "Владелец 2026-12-22 в канал: «И мне нужен на телефон виджет. Виджет сделает клод коворк». Карточка заведена КОДОМ."
+        checklist:
+          - {{ label: "Молчащая сессия не закрывает замер", done: false, summary: "Виджет берёт цифру с самыми поздними данными." }}
+"""
+
+
+def connector_stand(root: Path, name: str, coded: bool) -> Stand:
+    """Коннектор уехал прошлым выпуском в работе; в этом карточка закрыта — с правкой кода или без."""
+    s = model_stand(root, name, {"ответ": GOOD_ANSWER}, CONNECTOR_DEV_MAP, ("hr.map-keeper",),
+                    "hr.connector")
+    first = git(s.pkg, "rev-parse", "HEAD")
+    s.plan({first: RELEASED})
+    s.go()
+    (s.proj / "dev-map.yaml").write_text(CONNECTOR_DEV_MAP.replace("status: wip", "status: test").replace(
+        "done: false", "done: true"), encoding="utf-8")
+    if coded:
+        (s.proj / "код.txt").write_text("правка\n", encoding="utf-8")
+        git(s.proj, "add", "-A")
+        commit(s.proj, "Запись агента не идёт по подложенной ссылке\n\nDev-Map: hr.connector")
+    _, second = s.add_slice("hr.map-keeper")
+    s.plan({first: RELEASED, second: RELEASED3})
+    s.go(day="2026-11-19")
+    return s
+
+
+def case_news_worked_before(root: Path) -> None:
+    # Поломка, которую ловит: суть и готовые части карточки, работавшей у владельца и раньше, идут модели
+    # новостью, и весть объявляет её появление; закрытие без правки кода — новость.
+    s = connector_stand(root, "работало-раньше", True)
+    asked = [call["вопрос"] for call in model_calls(s)]
+    question = asked[-1] if asked else ""
+    check("работало-раньше: модель спрошена раз, ей названа правка этого выпуска", (1, True),
+          (len(asked), "Запись агента не идёт по подложенной ссылке" in question.partition("работало и раньше")[2]))
+    check("работало-раньше: сути карточки и прежних частей в вопросе нет", [],
+          [w for w in ("нужен на телефон виджет", "коворк", "поздними данными") if w in question])
+    s = connector_stand(root, "закрыта-без-кода", False)
+    check("закрыта-без-кода: модель не звана, новость не выдумана", (0, False),
+          (len(model_calls(s)), "подготовить коннектор" in sent_notes(s) or "поздними данными" in sent_notes(s)))
+    text = (s.said() or [""])[0]
+    check("закрыта-без-кода: владельцу честное число без его цитаты", "Закончено задач: 1.  Ждут твоей проверки: 1.",
+          text[text.find("Закончено задач"):])
+
+
+def case_waiting_owner_words(root: Path) -> None:
+    # Поломка, которую ловит: название, снятое автоматом с сообщения владельца, возвращается ему
+    # цитатой; переписанное название не показано; признак переживает переписывание.
+    sys.path.insert(0, str(LIB))
+    import release_draft
+    raw = {"id": "hr.raw", "title": CONNECTOR_TITLE, "завёл": "scripts/map-from-message.py"}
+    check("ждут-слова-владельца: карточка без отпечатка", "1", release_draft.waiting(["raw"], {"raw": raw}, 3))
+    marked = {**raw, "title_auto": release_draft.title_mark(CONNECTOR_TITLE)}
+    renamed = {**marked, "title": "Виджет аккаунтов: верны ли цифры"}
+    brief = {**marked, "коротко": "Цифры виджета"}
+    own = {"id": "hr.own", "title": "Очередь не стоит", "завёл": "смена"}
+    tasks = {"raw": raw, "marked": marked, "renamed": renamed, "brief": brief, "own": own}
+    for ids, want in ((["marked"], "1"), (["renamed"], "1 — Виджет аккаунтов: верны ли цифры"),
+                      (["brief"], "1 — Цифры виджета"), (["own", "raw", "marked"], "3 — Очередь не стоит и ещё 2"),
+                      (["raw", "own"], "2 — Очередь не стоит и ещё 1"), (["нет-в-карте"], "1 (служебные)")):
+        check(f"ждут-слова-владельца: {', '.join(ids)}", want, release_draft.waiting(ids, tasks, 3))
+
+
 if __name__ == "__main__":
     base.CASES = (case_recheck_idle_success, case_recheck_terminated, case_refusal_killed_or_lost, case_comma_name,
-                  case_unknown_red_holds)
+                  case_unknown_red_holds, case_news_worked_before, case_waiting_owner_words)
     sys.exit(base.main(sys.argv[1:]))

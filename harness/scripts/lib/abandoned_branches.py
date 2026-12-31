@@ -4,16 +4,15 @@
 Брошена — последний итог ветки не «слито» (или карточка карты пишет, что ветка ждёт слияния),
 ветки нет в заявках, взятых и держащихся (кроме держания из-за замка индекса), у неё есть коммиты, чьих тем нет в master (очередь
 сливает rebase'ом, sha меняется), и с итога и вершины прошло больше порога часов. Ветку,
-перенесённую в rb-ветку, судим по rb-ветке, пока та не слита. Только читает: тревоги и событие — у дежурного
-очереди (merge-queue.py --дослужить), снимок для status-report.py — тоже у него.
+перенесённую в rb-ветку, судим по rb-ветке, пока та не слита. Пишет одну память (темы веток, разобранные
+карточки): тревоги, событие и снимок для status-report.py — у дежурного очереди (merge-queue.py --дослужить).
 
-    abandoned_branches.py [--часов N] [--json]   # что брошено сейчас, ничего не меняет
+    abandoned_branches.py [--часов N] [--json]   # что брошено сейчас
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import functools
 import json
 import os
 import re
@@ -23,6 +22,9 @@ import time
 from pathlib import Path
 
 import yaml
+
+import parallel_tasks
+import yaml_fast
 
 # «готовы» — отметки: ветку подаст дежурный, а о непроходимой он говорит своей тревогой.
 QUEUED_DIRS = ("заявки", "взяты", "держатся", "готовы")
@@ -34,6 +36,7 @@ LEGACY_BRANCH_PREFIX = "worktree-agent-"
 # Карточка, ждущая слияния ветки: «в очереди слияния (<sha>)», «ждёт слияния ветки …».
 CARD_WAITS = "слияни"
 SNAPSHOT = "брошены.json"
+SUBJECTS_MEMORY = "темы-веток.json"
 # Свой сторож у тревог: у merge-queue-duty потолок карточек занят тревогами переноса.
 WATCHER = "merge-queue-abandoned"
 KEY_PREFIX, REBASE_KEY_PREFIX = "merge-queue:abandoned:", "merge-queue:rebase:"
@@ -100,11 +103,11 @@ def outcomes(queue_dir: Path, journal: Path) -> dict[str, dict]:
     return last
 
 
-def map_tasks(devmap: Path) -> list[dict]:
+def map_tasks(devmap: Path, memory: Path) -> list[dict]:
     """Карточки карты. Карты нет, она пуста, без lines или не разобралась — yaml.YAMLError звонящему:
     открытых тревог не видно, и суд погасил бы их все."""
     text = devmap.read_text(encoding="utf-8") if devmap.is_file() else ""
-    data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    data = yaml_fast.load_map(text, memory)
     if not isinstance(data, dict) or "lines" not in data:
         raise yaml.YAMLError(f"в карте {devmap} нет lines")
     return [task for line in data["lines"] or [] for task in line.get("tasks") or []]
@@ -133,15 +136,59 @@ def alarmed_branches(tasks: list[dict], marks: set[str], tips: dict) -> set[str]
     return {branch for branch in moved | set(tips) if {alert_key(branch), REBASE_KEY_PREFIX + branch} & keys}
 
 
-def branch_tips(project: Path) -> dict[str, int]:
-    out = git(project, "for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads")
-    return {name: int(ts) for name, ts in (line.split("\t") for line in out.splitlines())}
+def branch_tips(project: Path) -> dict[str, tuple[str, int]]:
+    """Ветка → (вершина, её время)."""
+    out = git(project, "for-each-ref", "--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)", "refs/heads")
+    return {name: (tip, int(ts)) for name, tip, ts in (line.split("\t") for line in out.splitlines())}
 
 
 def unmerged_subjects(project: Path, branch: str, master: set[str]) -> list[str]:
     """Ветку могли снять между списком веток и этим вызовом: тогда судить нечего, пусто."""
     out = git(project, "log", "--format=%s", f"master..refs/heads/{branch}", check=False)
     return [s for s in out.splitlines() if s not in master]
+
+
+class SubjectsMemory:
+    """Темы коммитов вершины, которых нет в master: {вершина: темы}, посчитанные при вершине master.
+
+    Master двигается почти в половине заходов, и сдвиг — не повод обходить ветки: он только прирастает,
+    и новый ответ — прежние темы без тех, что в нём появились. Master переписан (прежняя вершина ему
+    не предок) или память не прочлась — всё считается заново."""
+
+    def __init__(self, project: Path, path: Path, master_tip: str, master: set[str]):
+        self.project, self.path, self.master_tip, self.master = project, path, master_tip, master
+        self.stored = self._read()
+        self.known = dict(self.stored["темы"]) if self._usable() else {}
+
+    def _read(self) -> dict:
+        try:
+            stored = json.loads(self.path.read_text(encoding="utf-8"))
+            whole = isinstance(stored["master"], str) and isinstance(stored["темы"], dict)
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+        return stored if whole else {}
+
+    def _usable(self) -> bool:
+        old = self.stored.get("master")
+        return bool(old) and (old == self.master_tip or
+                              git(self.project, "merge-base", old, self.master_tip, check=False).strip() == old)
+
+    def unmerged(self, tip: str) -> list[str]:
+        if tip not in self.known:
+            try:
+                self.known[tip] = git(self.project, "log", "--format=%s", f"{self.master_tip}..{tip}").splitlines()
+            except subprocess.CalledProcessError:
+                return []       # не запомнено: сбой git, принятый за «всё слито», скрыл бы ветку навсегда
+        return [s for s in self.known[tip] if s not in self.master]
+
+    def save(self, tips: set[str]) -> None:
+        """Вершин, которых у веток больше нет, память не держит. Диск не дал — посчитается заново."""
+        fresh = {"master": self.master_tip, "темы": {tip: self.unmerged(tip) for tip in self.known if tip in tips}}
+        if fresh != self.stored:
+            try:
+                write_snapshot(self.path, fresh)
+            except OSError:
+                pass
 
 
 def resubmit_command(branch: str) -> str:
@@ -176,17 +223,19 @@ def find(queue_dir: Path, project: Path, journal: Path, devmap: Path, hours: flo
     now = time.time() if now is None else now
     tips = branch_tips(project)
     last = outcomes(queue_dir, journal)
-    tasks = map_tasks(devmap)
+    tasks = map_tasks(devmap, queue_dir.parent / parallel_tasks.CARDS_MEMORY)
     claims = {b: ids for b, ids in card_claims(tasks).items() if b in tips}
     held = set(claims) | alarmed_branches(tasks, marks, tips)
     waiting = queued(queue_dir)
-    master = set(git(project, "log", "--format=%s", "master").splitlines())
-    unmerged = functools.cache(lambda branch: unmerged_subjects(project, branch, master))
+    master_tip = tips["master"][0]
+    subjects = SubjectsMemory(project, queue_dir / SUBJECTS_MEMORY, master_tip,
+                              set(git(project, "log", "--format=%s", master_tip).splitlines()))
+    unmerged = lambda branch: subjects.unmerged(tips[branch][0])  # noqa: E731
     found = []
     for target, names in sorted(suspects(last, held, tips, window_h, now, unmerged).items()):
         rows = [last[b] for b in {target, *names} if b in last]
         row = max(rows, key=lambda r: r["ts"]) if rows else None
-        since = max(tips[target], row["ts"] if row else 0)
+        since = max(tips[target][1], row["ts"] if row else 0)
         if ({target, *names} & waiting or now - since <= hours * 3600
                 or not unmerged(target)):
             continue
@@ -195,7 +244,10 @@ def find(queue_dir: Path, project: Path, journal: Path, devmap: Path, hours: flo
                       "часов": round((now - since) / 3600, 1),
                       "карточки": sorted({i for b in {target, *names} for i in claims.get(b, [])}),
                       "команда": resubmit_command(target)})
-    return found
+    subjects.save({tip for tip, _ in tips.values()})
+    # Ветку могли снять, пока шёл суд: её коммиты ещё читаются, но судить уже нечего.
+    alive = set(git(project, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines())
+    return [item for item in found if item["ветка"] in alive]
 
 
 def alert_key(branch: str) -> str:

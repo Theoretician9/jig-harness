@@ -1,0 +1,15 @@
+● Agent "Ревью" finished · 1h 26m 46s
+
+  ⎿  You've hit your weekly limit · resets Jan 2, 2027, 12am (Asia/Qostanay) ·
+     out of usage credits
+
+✻ Waiting for 11 background agents to finish
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  What do you want to do?
+
+  ❯ 1. Stop and wait for limit to reset
+    2. Wait here, then continue automatically at Jan 2, 2027, 12am
+    3. Switch to usage credits
+
+  enter to confirm · esc to cancel

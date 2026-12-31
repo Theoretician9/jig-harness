@@ -56,6 +56,15 @@
 # проба, прождавшая дольше сдвига, стоит впереди новых срочных: голодания нет. Обёртки прежней
 # версии (копии в деревьях помощников) читают то же имя и тот же замок — порядок у них общий.
 #
+# Из проб короткие — раньше долгих: в билете долгой время сдвинуто на LONG_YIELD_S вперёд, поэтому её
+# обходят только короткие, пришедшие не позже этого срока после неё, — дальше она стоит как все.
+# Долгая ли команда, судит lib/run_length.py по прошлым замерам; без замера — короткая, а её длительность
+# (событие heavy.slot-done) решает место следующей такой же заявки.
+#
+# Хозяина нет — заявка и прогон снимаются, место возвращается (heavy.slot-orphan): сессия, чей помощник их
+# запустил, кончилась (процесс CLAUDE_PID) или его дерево убрано. Судятся только прогоны из деревьев
+# помощников. Родитель признаком не служит: у живого фонового прогона (setsid, nohup) его тоже нет.
+#
 # Процессор — тоже выпуску и очереди слияния: они идут без понижения, проверки из деревьев
 # помощников (worktrees/agent-*) — nice 19, прочие — nice 10. Понижается сама обёртка, до билета:
 # ждущий уступает так же, как идущий (22.12 слияние 35 минут получало четверть ядра).
@@ -72,6 +81,11 @@
 # --вне-очереди — первоочередная проба (стоит выпуск, ждёт владелец): впереди всех ждущих здесь и среди
 # проб на втором сервере. Причина обязательна и идёт в журнал; предела мест ключ не обходит.
 #
+# Свободного места мало: нужна ещё память — HEAVY_SLOT_MEM_MB на заявку сверх того, что идущие под местами
+# ещё не заняли из своей доли: на машине с 8 ГБ четыре прогона по 2,5 ГБ роняют рабочие службы.
+# Пул от этого не встаёт: никто не держит места — заявка идёт при любой памяти; ждать память можно
+# HEAVY_SLOT_MEM_WAIT_S, потом заявка идёт (событие heavy.slot-memory); память не читается — судят места.
+#
 # Обычных ждущих у одного хозяина (рабочее дерево; в основном — сессия, у демона — его юнит) не
 # больше OWNER_WAITERS: лишнему отказ, код REFUSED, событие heavy.slot-refused, команда не идёт.
 set -u
@@ -80,6 +94,9 @@ OWNER_WAITERS=8
 REFUSED=76
 # Полчаса: самое долгое обычное ожидание 22.12 — 1726 с.
 FORESTALL_S=1800
+# Час: втрое дольше обычного ожидания, но вдвое короче самого долгого.
+LONG_YIELD_S=3600
+OWNER_CHECK_S=30
 REMOTE_ASK_S=15
 # Месяц: раньше любого живого билета, и длина числа в имени та же.
 FIRST_S=2592000
@@ -131,6 +148,10 @@ case "$SHARE" in ''|*[!0-9]*) echo "heavy-slot: HEAVY_SLOT_RELEASE_SHARE=«$SHAR
 [ "$SHARE" -le "$SLOTS" ] || SHARE=$SLOTS
 COMMON=$(( SLOTS - SHARE ))
 LIMIT="${HEAVY_SLOT_MAX_S:-$(( ${HEAVY_SLOT_MAX_MIN:-120} * 60 ))}"
+MEM_MB="${HEAVY_SLOT_MEM_MB:-2500}"
+case "$MEM_MB" in *[!0-9]*) echo "heavy-slot: HEAVY_SLOT_MEM_MB=«$MEM_MB» не число — беру 2500" >&2; MEM_MB=2500 ;; esac
+MEM_WAIT="${HEAVY_SLOT_MEM_WAIT_S:-1800}"
+case "$MEM_WAIT" in *[!0-9]*) echo "heavy-slot: HEAVY_SLOT_MEM_WAIT_S=«$MEM_WAIT» не число — беру 1800" >&2; MEM_WAIT=1800 ;; esac
 DIR="$LOG_DIR/heavy-slots"
 QDIR="$DIR/queue"
 mkdir -p "$QDIR"
@@ -156,10 +177,15 @@ show_state() {
 
 by_release() { [ "$(release_mark_owner)" = "${HARNESS_RELEASE_PID:-нет}" ]; }
 
+from_helper() {  # заявка из дерева помощника; ставит HELPER_TREE
+    [[ "$(pwd -P)/" =~ ^(.*/worktrees/agent-[^/]+)/ ]] || [[ "$HERE/" =~ ^(.*/worktrees/agent-[^/]+)/ ]] || return 1
+    HELPER_TREE=${BASH_REMATCH[1]}
+}
+
 yield_cpu() {
     local level=10
     [ -z "$QUEUE_PLACE${HEAVY_SLOT_KEEP_CPU:-}" ] && ! by_release || return 0
-    case "$(pwd -P)/ $HERE/" in */worktrees/agent-*) level=19 ;; esac
+    ! from_helper || level=19
     renice -n "$level" -p $$ >/dev/null 2>&1  # вызывающий уже ниже — поднять нельзя, остаётся как есть
 }
 yield_cpu
@@ -191,6 +217,35 @@ refuse() {
     exit "$REFUSED"
 }
 
+session_over() {  # $1 = время старта сессии. Не прочиталось — не «кончилась»: на занятой машине cat может не запуститься
+    local now
+    [ -n "${CLAUDE_PID:-}" ] || return 1
+    [ -d "/proc/$CLAUDE_PID" ] || return 0
+    now=$(release_pid_start "$CLAUDE_PID")
+    [ -n "$now" ] && [ -n "$1" ] && [ "$now" != "$1" ]
+}
+
+watch_owner() {  # $1 = дерево помощника, $2 = время старта его сессии. Хозяина нет — TERM обёртке: она снимет и прогон
+    local why="" nap
+    exec {nap}<> <(:)  # ждать без ребёнка sleep: он пережил бы сторожа с дескрипторами вызывающего
+    while kill -0 "$$" 2>/dev/null; do
+        [ -d "$1" ] || why="дерево убрано"
+        ! session_over "$2" || why="сессия кончилась"
+        if [ -n "$why" ]; then
+            harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-orphan skipped "причина=$why" "команда=$CMDLINE"
+            kill -TERM "$$"
+            return
+        fi
+        read -rt "$OWNER_CHECK_S" -u "$nap"
+    done
+}
+# До билета и замков: иначе сторож держал бы их за обёртку. Вывод закрыт: вызывающий ждёт конца трубы.
+if ! urgent && from_helper; then
+    watch_owner "$HELPER_TREE" "$(release_pid_start "${CLAUDE_PID:-}")" </dev/null >/dev/null 2>&1 &
+    OWNER_WATCH=$!
+    trap 'kill "$OWNER_WATCH" 2>/dev/null' EXIT
+fi
+
 CAME=$(date +%s%N)
 put_ticket() {  # $1 = на сколько секунд раньше прихода встать, $2 = хвост имени; ставит TFD и TICKET
     exec {TFD}>"$QDIR/.$$"
@@ -200,6 +255,9 @@ put_ticket() {  # $1 = на сколько секунд раньше прихо�
 }
 
 SHIFT=${FIRST_WHY:+$FIRST_S}
+if [ -z "$SHIFT" ] && ! urgent && LOG_DIR="$LOG_DIR" python3 -I "$HERE/lib/run_length.py" -- "$@" 2>/dev/null; then
+    SHIFT=-$LONG_YIELD_S
+fi
 SHIFT=${SHIFT:-0}
 
 # Едет ли команда. REMOTE_WHY — почему осталась; пусто и REMOTE пуст — второго сервера у пула нет.
@@ -248,9 +306,48 @@ wait_turn() {  # голова и те, кому открыто место мим
     flock -w "$limit" "$AHEAD" true {TFD}>&- </dev/null >/dev/null 2>&1
 }
 
-take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или их держит доля выпуска)
-    local k pool open
-    AHEAD=""
+held_memory() {  # $1 = pid держателей → сколько МБ они уже заняли, у каждого не больше его доли
+    ps -eo pid=,ppid=,rss= | awk -v roots="$1" -v share="$MEM_MB" '
+        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) root[r[i]] = 1 }
+        { parent[$1] = $2; rss[$1] = $3 }
+        END {
+            for (p in rss) {
+                a = p
+                for (depth = 0; depth < 64 && a + 0 > 1 && !(a in root); depth++) a = parent[a]
+                if (a in root) used[a] += rss[p] / 1024
+            }
+            for (a in used) total += used[a] < share ? used[a] : share
+            printf "%d", total
+        }'
+}
+
+memory_allows() {  # $1 = место, которое берём. Код 1 — памяти на заявку нет, MEM_SHORT говорит числа
+    local lock pid held=0 pids="" used now
+    MEM_FREE=$(awk '/^MemAvailable:[ \t]+[0-9]/ {printf "%d", $2 / 1024}' "${HEAVY_SLOT_MEMINFO:-/proc/meminfo}" 2>/dev/null)
+    [ -n "$MEM_FREE" ] || return 0
+    for lock in "$DIR"/[0-9]*.lock "$DIR/mq.lock"; do
+        [ -e "$lock" ] && [ "$lock" != "$DIR/$1.lock" ] || continue
+        flock -n "$lock" true 2>/dev/null && continue
+        held=$((held + 1))
+        read -r pid _ 2>/dev/null < "${lock%.lock}.who" && pids="$pids $pid"
+    done
+    [ "$held" -gt 0 ] && [ "$MEM_FREE" -lt $(( MEM_MB * (held + 1) )) ] || return 0
+    used=$(held_memory "$pids")
+    MEM_PROMISED=$(( MEM_MB * held - ${used:-0} ))
+    [ $(( MEM_FREE - MEM_PROMISED )) -lt "$MEM_MB" ] || return 0
+    now=$(date +%s)
+    MEM_WAITED=$(( MEM_WAITED + now - ${MEM_ASKED:-$now} ))
+    MEM_ASKED=$now
+    [ "$MEM_WAITED" -lt "$MEM_WAIT" ] || { MEM_FORCED=1; return 0; }
+    MEM_SHORT="доступно $MEM_FREE МБ, идущим ещё нужно $MEM_PROMISED МБ, заявке — $MEM_MB МБ"
+    return 1
+}
+# Ожидание памяти копится, пока место свободно; время при занятых местах в срок не идёт.
+MEM_WAITED=0; MEM_ASKED=""; MEM_FORCED=""
+
+take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или их держит доля выпуска) или мало памяти
+    local k pool open mfd
+    AHEAD=""; MEM_SHORT=""
     RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] || RELEASE=""
     # Потомок выпуска идёт мимо очереди и берёт сперва свою долю. Прочим при выпуске — только общие
     # места: доля выпуска (верхние места) ждёт его. Место очереди метка не закрывает вовсе.
@@ -262,12 +359,22 @@ take_slot() {  # ставит FD и SLOT на открытый и взятый �
         [ -z "$RELEASE" ] || open=$COMMON
         pool=$(seq 1 "$open")
     fi
+    [ -n "$QUEUE_PLACE$pool" ] || return 1
+    # Память судит один берущий за раз: двое увидели бы одну и ту же свободную. Предел — чтобы не встать.
+    exec {mfd}>"$DIR/memory.lock"
+    [ "$MEM_MB" -eq 0 ] || flock -w 5 "$mfd"
+    SLOT=""
     for k in ${QUEUE_PLACE:+mq} $pool; do
         exec {FD}>>"$DIR/$k.lock" || continue
-        flock -n "$FD" && { SLOT=$k; return 0; }
+        flock -n "$FD" && { SLOT=$k; break; }
         exec {FD}>&-
     done
-    return 1
+    [ -n "$SLOT" ] || MEM_ASKED=${MEM_ASKED:+$(date +%s)}
+    if [ -n "$SLOT" ] && [ "$MEM_MB" -gt 0 ] && ! memory_allows "$SLOT"; then
+        SLOT=""; exec {FD}>&-
+    fi
+    exec {mfd}>&-
+    [ -n "$SLOT" ]
 }
 
 leave_remote_line() {  # ушедший на здешнее место жив, и его билет там держал бы место до срока молчания
@@ -283,7 +390,7 @@ stay_here() {  # $1 = причина; прежнее время прихода, 
 }
 
 run_there() {  # прогон на втором сервере; код 0 — итог есть (REMOTE_RC), 1 — ждать дальше
-    local mark word child rc stopped=""
+    local mark word seconds child rc stopped=""
     mark=$(mktemp "$DIR/.remote-XXXXXX")
     python3 -I "$PROBE_DOOR" гнать --знак "$mark" --предел "$LIMIT" \
         --билет "$CAME-$$" ${FIRST_WHY:+--вне-очереди "$FIRST_WHY"} -- "$@" {TFD}>&- <&0 &
@@ -305,14 +412,19 @@ run_there() {  # прогон на втором сервере; код 0 — и�
         kill -0 "$child" 2>/dev/null || break
     done
     trap - TERM INT HUP
-    word=$(cat "$mark"); rm -f "$mark"
+    read -r word seconds < "$mark"; rm -f "$mark"
     [ -z "$stopped" ] || { [ -n "$word" ] || drop_ticket; exit "$rc"; }
-    [ "$word" != итог ] || { REMOTE_RC=$rc; return 0; }
+    [ "$word" != итог ] || { REMOTE_RC=$rc; done_event runner "$seconds" "$rc"; return 0; }
     [ "$rc" != 12 ] || return 1
     [ -z "$word" ] || put_ticket "$SHIFT" ".r.$QUEUE_OWNER"
     echo "heavy-slot: второй сервер не дал итога (код $rc) — жду места здесь" >&2
     stay_here "второй сервер не дал итога"
     return 1
+}
+
+done_event() {  # $1 = где шёл, $2 = секунд, $3 = код. Замер, по которому run_length.py судит следующую такую заявку
+    [ -n "$2" ] && ! urgent || return 0
+    harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-done ok "где=$1" "секунд=$2" "код=$3" "команда=$CMDLINE"
 }
 
 place_event() {  # $1 = где: runner или номер здешнего места. Одна строка на прогон — счёт уехавших и оставшихся
@@ -324,7 +436,7 @@ place_event() {  # $1 = где: runner или номер здешнего мес
 wait_event() {  # $1 = где дождались: runner или номер здешнего места
     [ "$waited" -gt "${HEAVY_SLOT_WAIT_EVENT_S:-5}" ] || return 0
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-wait ok "секунд=$waited" \
-        "команда=$CMDLINE" "мест=$SLOTS" "едет=${REMOTE:-0}" "где=$1"
+        "команда=$CMDLINE" "мест=$SLOTS" "едет=${REMOTE:-0}" "где=$1" "причина=$([ -z "$MEM_ASKED" ] && echo места || echo память)"
 }
 
 started=$(date +%s)
@@ -339,13 +451,16 @@ while :; do
         ask_at=$(( $(date +%s) + REMOTE_ASK_S ))
     fi
     take_slot && break
-    if [ -n "$RELEASE" ] && [ "$said" != release ]; then
+    if [ -n "$MEM_SHORT" ]; then
+        [ "$said" = memory ] || echo "heavy-slot: место есть, мало памяти: $MEM_SHORT — жду до $MEM_WAIT с" >&2
+        said=memory
+    elif [ -n "$RELEASE" ] && [ "$said" != release ]; then
         echo "heavy-slot: идёт выпуск (pid $RELEASE) — $SHARE из $SLOTS мест его доля, жду общее место ($COMMON) в своей очереди" >&2; said=release
     elif [ -z "$RELEASE" ] && [ -z "$said" ]; then
         echo "heavy-slot: все $SLOTS мест заняты — жду своей очереди" >&2; said=1
     fi
     if [ -n "$MAX_WAIT" ] && [ $(( $(date +%s) - started )) -ge "$MAX_WAIT" ]; then
-        echo "heavy-slot: места нет ${MAX_WAIT} с — иду без места" >&2
+        echo "heavy-slot: места нет ${MAX_WAIT} с${MEM_SHORT:+ (мало памяти: $MEM_SHORT)} — иду без места" >&2
         harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-overflow skipped "секунд=$MAX_WAIT" \
             "команда=$CMDLINE" "мест=$SLOTS"
         drop_ticket
@@ -368,6 +483,11 @@ if [ "$SLOT" = mq ]; then
     on_queue_slot=1
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-take ok "место=mq" "выпуск=$RELEASE"
 fi
+if [ -n "$MEM_FORCED" ]; then
+    echo "heavy-slot: памяти нет дольше $MEM_WAIT с — иду: доступно $MEM_FREE МБ, нужно $MEM_MB МБ" >&2
+    harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-memory skipped "секунд=$MEM_WAIT" \
+        "доступно_мб=$MEM_FREE" "нужно_мб=$MEM_MB" "идущим_мб=$MEM_PROMISED" "команда=$CMDLINE"
+fi
 wait_event "$SLOT"
 place_event "$SLOT"
 
@@ -389,4 +509,7 @@ if [ "$rc" = 124 ] || [ "$rc" = 137 ] && [ $(( $(date +%s) - taken )) -ge "$LIMI
 fi
 [ -z "$on_queue_slot" ] || harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-free ok \
     "место=mq" "секунд=$(( $(date +%s) - taken ))"
+ran=$(( $(date +%s) - taken ))
+exec {FD}>&-  # запись замера места не держит
+done_event "$SLOT" "$ran" "$rc"
 exit "$rc"

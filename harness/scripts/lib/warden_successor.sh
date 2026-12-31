@@ -521,7 +521,8 @@ own_question_decline() {  # $1 = отпечаток
 
 # Вопрос в окне самой работающей смены: на нём она висит, и ввод в окно закрыт. Запрос разрешения,
 # которого не касался человек, получает Escape — отказ, а не согласие за человека. Прочее — одна
-# тревога на вопрос, без клавиш.
+# тревога на вопрос, без клавиш. Меню лимита — не вопрос: на другой аккаунт переводит limit-watch, а
+# если перейти не на что, владельцу говорит весть о лимите (limit-watch либо лимитная ветка сторожа).
 main_question_step() {
     local found way print words rc=0 mark="$LOG_DIR/main-question.told"
     MAIN_QUESTION=0
@@ -530,12 +531,13 @@ main_question_step() {
         say "окно смены на вопрос не проверено: ${found##*$'\n'}"
         return 0
     fi
-    if [ -z "$found" ]; then
+    IFS=$'\t' read -r way print words <<< "$found"
+    [ -z "$found" ] || MAIN_QUESTION=1
+    if [ -z "$found" ] || [ "$way" = лимит ]; then
         [ ! -e "$mark" ] || { rm -f "$mark"; alert_task --resolve session-warden:main-question; }
+        [ -z "$found" ] || say "смена стоит на $words — клавиш не шлю, ведёт лимитная ветка"
         return 0
     fi
-    IFS=$'\t' read -r way print words <<< "$found"
-    MAIN_QUESTION=1
     if person_at_window; then
         say "смена стоит на $words, к окну подключён человек — жду его"
         return 0

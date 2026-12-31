@@ -15,12 +15,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from code_debt import (  # noqa: E402
     MARKS, Limits, dump_marks, functions, lowered, measured, parse_marks, sizes)
 from stand import git, git_run  # noqa: E402
+import code_debt  # noqa: E402
+import yaml_fast  # noqa: E402
+
+REMEMBERED_MAX = 1000
 
 
 def texts(paths):
     for path in paths:
         if Path(path).is_file():
             yield path, Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def remembered_sizes(paths):
+    """{ключ отметки: строк} всех файлов. Разбор питона — почти вся цена сборки: виденное не разбирается.
+
+    В ключе памяти и код, который считает: память одна на все деревья, и чужой счёт сюда не попадёт.
+    """
+    home = yaml_fast.memory_home()
+    memory = home / "code-sizes.json" if home else None
+    known = yaml_fast.remembered_cards(memory) if memory else {}
+    counters = [Path(module).read_bytes() for module in (__file__, code_debt.__file__, yaml_fast.__file__)]
+    parser = yaml_fast.fingerprint(*counters, sys.version.encode()).encode()
+    result, used = {}, {}
+    for path in filter(os.path.isfile, paths):
+        raw = Path(path).read_bytes()
+        key = yaml_fast.fingerprint(parser, path.encode(), raw)
+        used[key] = known.get(key)
+        if used[key] is None:
+            text = raw.decode("utf-8", errors="replace")
+            used[key] = sizes(path, text, functions(path, text))
+        result.update(used[key])
+    if memory and used.keys() - known.keys():
+        # Прежнее остаётся: соседние деревья очереди пишут сюда же и различаются парой файлов.
+        yaml_fast.remember_cards(memory, {**known, **used} if len(known) <= REMEMBERED_MAX else used)
+    return result
 
 
 def build(limits):
@@ -32,10 +61,9 @@ def build(limits):
     for key, mark in parse_marks(git_run(None, "cat-file", "blob", f"HEAD:{MARKS}", check=False).stdout).items():
         marks[key] = min(mark, marks.get(key, mark))
     result = {}
-    for path, text in texts(sorted({key.split("::")[0] for key in marks} & set(paths))):
-        for key, now in sizes(path, text, functions(path, text)).items():
-            if key in marks:
-                result[key] = lowered(marks[key], now, key, limits)
+    for key, now in remembered_sizes(sorted({key.split("::")[0] for key in marks} & set(paths))).items():
+        if key in marks:
+            result[key] = lowered(marks[key], now, key, limits)
     return {key: mark for key, mark in result.items() if mark}
 
 

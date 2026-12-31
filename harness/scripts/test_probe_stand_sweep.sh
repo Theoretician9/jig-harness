@@ -187,10 +187,22 @@ judge_gates() {
     PATHS_JUDGED=$((PATHS_JUDGED + 3))
 }
 
+# Подставной sudo: право есть у читателя, который существует. Настоящий sudo копии пускает лишь root-овую
+# копию читателя (USTANOVIT.sh, шаг 1б), и проба краснела бы от прав машины, а не от уборки.
+fake_sudo() {
+    mkdir -p "$W/bin"
+    cat > "$W/bin/sudo" <<'SH'
+#!/bin/bash
+[ "$1" = -n ] && shift
+[ "$1" = -l ] || exec "$@"
+[ -x "$2" ]
+SH
+    chmod +x "$W/bin/sudo"
+}
 gates_under() { # $1 = каталог прогонов; прочие доводы — окружение: самотест ворот со своим журналом
     local runs="$1"; shift
     # Читатель держателей — из судимого дерева, а не root-овая копия установки.
-    env TMPDIR="$runs" LOG_DIR="$W/log" GATES_STAND_PREFIX="$W/none-" "HARNESS_HOLDERS_READER=$KOREN/scripts/tmp-sweep.py" \
+    env PATH="$W/bin:$PATH" TMPDIR="$runs" LOG_DIR="$W/log" GATES_STAND_PREFIX="$W/none-" "HARNESS_HOLDERS_READER=$KOREN/scripts/tmp-sweep.py" \
         "$@" bash "$KOREN/scripts/gates.sh" --selftest
 }
 owner_line() { # $1 = pid → «pid время-запуска пространство-pid»
@@ -200,6 +212,7 @@ judge_runs() {
     local runs="$W/runs" killed pid name decoy code gone
     echo "── прогоны: scripts/gates.sh, scripts/tmp-sweep.py"
     mkdir -p "$runs" "$W/log"
+    fake_sudo
     gates_under "$runs" HEAVY_SLOT_HELD=1 > "$W/killed.out" 2>&1 < /dev/null &
     CHILDREN+=("$!")
     if ! wait_for 60 compgen -G "$runs/harness-run-*/.gates-owner" > /dev/null; then
@@ -225,7 +238,7 @@ judge_runs() {
     ln -s "$W/outside" "$runs/harness-run-link"
 
     sweep_runs() { # $@ = окружение: тот же вызов, что у ворот, без их самотеста
-        env LOG_DIR="$W/log" "HARNESS_HOLDERS_READER=$KOREN/scripts/tmp-sweep.py" "$@" \
+        env PATH="$W/bin:$PATH" LOG_DIR="$W/log" "HARNESS_HOLDERS_READER=$KOREN/scripts/tmp-sweep.py" "$@" \
             bash -c '. "$1"; sweep_dead_runs "$2"' _ "$KOREN/scripts/lib/stand_sweep.sh" "$runs" 2>&1 < /dev/null
     }
     case_check "прогоны: TMP_SWEEP_ENABLED=0 — чужой каталог цел, число лежащих названо" "да да" \

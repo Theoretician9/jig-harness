@@ -85,7 +85,7 @@ case_check "БОЛЬНОЙ (а): каталог дампа одной коман
 # ── (б) теги выката: маска реестра = маска уборщика двери ──────────────────
 DOOR_TAG_MASK=$(timeout 30 python3 "$READER" --маски "scripts/lib/door_stages.sh: prune_release_tags" 2>/dev/null | cut -f2)
 DOOR_SAME=нет
-[ -n "$DOOR_TAG_MASK" ] && grep -qF -- "grep -xE '$DOOR_TAG_MASK'" "$KOREN/scripts/lib/door_stages.sh" && DOOR_SAME=да
+[ -n "$DOOR_TAG_MASK" ] && grep -qF -- "grep -xE '$DOOR_TAG_MASK'" "$KOREN/scripts/lib/door_stages_build.sh" && DOOR_SAME=да
 case_check "(б): маска тегов выката в реестре — та, что у prune_release_tags двери (grep -xE)" "да" "$DOOR_SAME"
 case_check "(б): маска тегов выката ловит тег, который ставит дверь (DEPLOY_SHA[0:12])" \
     "да" "$(est '[ -n "$DOOR_TAG_MASK" ] && printf "0a1b2c3d4e5f\n" | grep -qxE "$DOOR_TAG_MASK"')"

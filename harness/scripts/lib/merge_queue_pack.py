@@ -324,8 +324,8 @@ def judged_package(ctx: Context, result: GateResult, judged_tip: str) -> str:
     return ctx.judged_packages.get(rev(ctx.project, f"{tip}^{{tree}}") or "", "")
 
 
-def fresh_round(ctx: Context, pack: list, judged: list, last, repeated: bool, info: dict) -> tuple:
-    """Цепочка judged на нынешнем master и ворота на ней → (основа, итог, вершина судимого дерева)."""
+def assemble(ctx: Context, pack: list, judged: list, check_map: bool, info: dict) -> tuple:
+    """Цепочка judged на нынешнем master → (основа, цепочка, кого она судит)."""
     # Карта коммитится до цепочки, чтобы ворота шли один раз; под долгим локом
     # оставляем — мешает ли она, решит слияние.
     try:
@@ -340,7 +340,44 @@ def fresh_round(ctx: Context, pack: list, judged: list, last, repeated: bool, in
         entry.begin_attempt(base)
     # Карта ветки сверяется на любом повторе: «только картой» решается уже после цепочки, а её
     # дерево build_chain снимает.
-    chain = build_chain(ctx, judged, base, check_map=last is not None)
+    return base, build_chain(ctx, judged, base, check_map=check_map), judged
+
+
+def seat_waiting(ctx: Context, pack: list, info: dict) -> bool:
+    """Готовые заявки — в пачку, что ждёт сервер. В pack — сразу после забора: сорвётся сборка, и подсевшие
+    вернутся в очередь вместе с пачкой."""
+    joined = claim_pack(ctx, pack)
+    if not joined:
+        return False
+    pack += joined
+    info["ветки"] += [entry.branch for entry in joined]
+    mark_pack(ctx, pack)
+    say("подсели к ждущей пачке: " + ", ".join(entry.branch for entry in joined))
+    return True
+
+
+def fresh_round(ctx: Context, pack: list, judged: list, last, repeated: bool, info: dict) -> tuple:
+    """Цепочка judged, вход на второй сервер и ворота → (основа, итог, вершина судимого дерева)."""
+    base, chain, judged = assemble(ctx, pack, judged, last is not None, info)
+    looked: list = []
+
+    def seat() -> bool:
+        """Пачка выросла — цепочка собирается заново целиком: сервер всё равно занят, а master за ожидание
+        ушёл. Список заявок прежний — смотреть нечего: разбор стоит чтения реестра и диффов."""
+        nonlocal base, chain, judged, looked
+        names = list_names(ctx.queue_dir / "заявки")
+        if names == looked:
+            return False
+        looked = names
+        if not seat_waiting(ctx, pack, info):
+            return False
+        base, chain, judged = assemble(ctx, pack, [entry for entry in pack if not entry.done], False, info)
+        return True
+
+    ctx.refresh_runner_keys()
+    if chain:
+        # Повтор судит уже закрытый состав: к зелёному подсаживать некого.
+        enter_turn(ctx, seat if last is None else lambda: False)
     started = time.monotonic()
     result, judged_tip = judge_round(ctx, base, chain, judged, last)
     spent = time.monotonic() - started
@@ -423,7 +460,9 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
         held, held_guilty = result.rest + held, result.guilty + held_guilty
         judged, last, retries, own_shifts = [], None, 0, 0
     result = GateResult(result.green, result.rest + held, result.runs, result.guilty + held_guilty)
-    write_json_atomic(batch_size_file(ctx),
-                      {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_min, ctx.batch_max)})
+    # Одиночка о соседях ничего не говорит: её отказ разбил бы пачку, прерванную ради неё.
+    if not rides_alone(pack[0].request):
+        write_json_atomic(batch_size_file(ctx),
+                          {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_min, ctx.batch_max)})
     settle_green(ctx, result, judged_tip, stop, info)
     settle_rest(ctx, pack, result, base, info)

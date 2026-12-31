@@ -51,7 +51,7 @@ UNDETERMINED_RETRY_S = 600
 
 def read_text(path, default: str = "") -> str:
     try:
-        with open(path, "rb") as handle:                  # без TextIOWrapper: на 300 процессов это тысячи чтений
+        with open(path, "rb", buffering=0) as handle:     # без обёрток: на 300 процессов это тысячи чтений
             return handle.read().decode("utf-8", "replace")
     except OSError:
         return default
@@ -210,6 +210,7 @@ class Transcripts:
 
     def __init__(self, directory, now: float):
         self.directory, self.now, self._tails = Path(directory) if directory else None, now, None
+        self._commands = self._background = None
 
     def tails(self) -> list:
         if self._tails is None:
@@ -228,29 +229,36 @@ class Transcripts:
                 self._tails.append((path, text.splitlines()))
         return self._tails
 
+    def open_commands(self) -> dict:
+        """{команда открытого tool_use: файл основной сессии или агента}. Команд у машины десятки, и
+        разбор хвостов на каждую из них стоил бы дороже всего остального прохода."""
+        if self._commands is None:
+            found = {}
+            for path, lines in self.tails():
+                done = {m for line in lines if '"tool_result"' in line
+                        for m in re.findall(r'"tool_use_id"\s*:\s*"([^"]+)"', line)}
+                for line in lines:
+                    if '"tool_use"' not in line:
+                        continue
+                    try:
+                        content = json.loads(line).get("message", {}).get("content", [])
+                    except ValueError:
+                        continue
+                    for item in content if isinstance(content, list) else []:
+                        if item.get("type") == "tool_use" and item.get("id") not in done:
+                            found.setdefault(str((item.get("input") or {}).get("command", "")).strip(), path)
+            self._commands = found
+        return self._commands
+
     def owner_of_command(self, command: str):
         """Чей открытый tool_use с этой командой: файл основной сессии или агента."""
-        for path, lines in self.tails():
-            done = {m for line in lines if '"tool_result"' in line
-                    for m in re.findall(r'"tool_use_id"\s*:\s*"([^"]+)"', line)}
-            for line in lines:
-                if '"tool_use"' not in line:
-                    continue
-                try:
-                    content = json.loads(line).get("message", {}).get("content", [])
-                except ValueError:
-                    continue
-                for item in content if isinstance(content, list) else []:
-                    if item.get("type") == "tool_use" and item.get("id") not in done and str(
-                            (item.get("input") or {}).get("command", "")).strip() == command.strip():
-                        return path
-        return None
+        return self.open_commands().get(command.strip())
 
     def owner_of_background(self, task_id: str):
-        for path, lines in self.tails():
-            if any("backgroundTaskId" in line and task_id in line for line in lines):
-                return path
-        return None
+        if self._background is None:
+            self._background = [(path, line) for path, lines in self.tails() for line in lines
+                                if "backgroundTaskId" in line]
+        return next((path for path, line in self._background if task_id in line), None)
 
 
 def command_owner(proc: dict, proc_dir, session_label: tuple, transcripts: Transcripts) -> tuple:
@@ -546,8 +554,9 @@ def read_lines(logs, name: str = "process-load") -> list:
     return read_text(base + ".1").splitlines() + read_text(base).splitlines()
 
 
-# Журнал окна читается с конца кусками, пока не встретится строка старше окна.
-TAIL_CHUNK_BYTES = 1 << 20
+# Журнал окна читается с конца кусками, пока не встретится строка старше окна. Кусок мал: лишнее в
+# нём разбирает каждый ежеминутный читатель.
+TAIL_CHUNK_BYTES = 1 << 17
 # Запас окна: строки пишут разные процессы, и порядок их в файле не строго по времени.
 TAIL_SLACK_S = 3600
 

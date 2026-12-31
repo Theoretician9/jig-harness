@@ -394,6 +394,11 @@ git = git_with(env=GIT_ENV)
 
 
 def commit(repo: Path, message: str) -> str:
+    # Метка карточки без кода новостью не считается: правка стенда с меткой несёт файл кода.
+    if "\nDev-Map: " in message:
+        with open(repo / "правки.txt", "a", encoding="utf-8") as fh:
+            fh.write(message.splitlines()[0] + "\n")
+        git(repo, "add", "правки.txt")
     git(repo, "commit", "-q", "--allow-empty", "-m", message)
     return git(repo, "rev-parse", "HEAD")
 
@@ -3873,7 +3878,7 @@ def case_news_parts(root: Path) -> None:
     # «0 задач»; часть, готовая до прошлого выпуска, объявлена снова; пункт без summary попал в новости.
     s = Stand(root, "новость-части", package_after=False, notes=RELEASED_NOTES, dev_map=PARTS_DEV_MAP)
     (s.proj / "dev-map.yaml").write_text(PARTS_DEV_MAP.replace("done: false", "done: true"), encoding="utf-8")
-    s.add_slice("hr.other")
+    s.add_slice("hr.half")
     s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
     s.go()
     notes, text = sent_notes(s), (s.said() or [""])[0]
@@ -4785,13 +4790,12 @@ def case_notes_model_deadline(root: Path) -> None:
         clock[0] += timeout
         raise subprocess.TimeoutExpired(args, timeout)
 
-    train.model_question = lambda *_: "вопрос"
     train.traces_of = lambda _: None
     train.time = types.SimpleNamespace(monotonic=lambda: clock[0])
     train.subprocess = types.SimpleNamespace(run=hang, TimeoutExpired=subprocess.TimeoutExpired)
     root.mkdir(parents=True, exist_ok=True)
     ctx = types.SimpleNamespace(log=root, project=root)
-    written, why = train.written_by_model(ctx, {}, {}, "0.1.1", [], {}, [])
+    written, why = train.written_by_model(ctx, "0.1.1", "вопрос")
     check("заметки-срок: молчащую модель переспросили, все попытки вместе не дольше 300 с", (True, True, ""),
           (len(limits) > 1, clock[0] <= 300, written))
     check("заметки-срок: дверь сдаётся раньше поезда, причина названа", (True, True),

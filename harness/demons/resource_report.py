@@ -46,6 +46,11 @@ DEFAULTS = {
     "RESOURCE_REPORT_WINDOW_HOURS": "24",
     "RESOURCE_REPORT_SAMPLES": "",
 }
+# /tmp меряется всегда и одной строкой: копится россыпью мелких записей, ни одна из которых порога
+# каталога не достигает, а список корней в harness.conf установки мог быть записан без него.
+TMP_ROOT = "/tmp"
+# Предел du на один корень, с: дальше берётся измеренное, сводка уходит с оговоркой.
+DU_LIMIT_S = 300
 # В журнал выборок идут только заметные потребители, иначе файл пухнет.
 SAMPLE_MIN_CPU_PCT = 0.5
 SAMPLE_MIN_MEM_MB = 50
@@ -277,7 +282,8 @@ def processes_line(processes: dict, top: int) -> str:
 
 def build_message(containers: list[dict], procs: list[dict], dirs: list[dict],
                   disk_pct: int, cfg: dict, daily: dict | None = None,
-                  processes: dict | None = None, ncpu: int | None = None) -> str:
+                  processes: dict | None = None, ncpu: int | None = None,
+                  partial: list[str] | None = None) -> str:
     """Два блока: итог за сутки и срез сейчас. Не влезает в потолок — урезаем топ."""
     window = float(cfg["RESOURCE_REPORT_WINDOW_HOURS"])
     ncpu = ncpu or os.cpu_count()
@@ -286,14 +292,14 @@ def build_message(containers: list[dict], procs: list[dict], dirs: list[dict],
         # Без выборок за сутки блок уже говорит «данных пока нет»: вторая такая строка лишняя.
         by_process = "\n" + processes_line(processes, n) if processes and daily["samples"] else ""
         msg = (daily_block(daily, n, window) + by_process + "\n\n"
-               + now_block(containers, procs, dirs, disk_pct, cfg, n, ncpu))
+               + now_block(containers, procs, dirs, disk_pct, cfg, n, ncpu, partial or []))
         if len(msg) <= MAX_CHARS:
             return msg
     return msg[:MAX_CHARS - 1] + "…"
 
 
 def now_block(containers: list[dict], procs: list[dict], dirs: list[dict],
-              disk_pct: int, cfg: dict, top: int, ncpu: int) -> str:
+              disk_pct: int, cfg: dict, top: int, ncpu: int, partial: list[str]) -> str:
     min_cpu = float(cfg["RESOURCE_REPORT_MIN_CPU_PCT"])
     min_mem = float(cfg["RESOURCE_REPORT_MIN_MEM_MB"])
     min_disk = int(cfg["RESOURCE_REPORT_MIN_DISK_MB"])
@@ -311,9 +317,10 @@ def now_block(containers: list[dict], procs: list[dict], dirs: list[dict],
     cpu = [cpu_item(r) for r in pick(both, "cpu", min_cpu, top)]
     mem = [mem_item(r) for r in pick(both, "mem_mb", min_mem, top)]
     disk = [f"{short(r['path'])} {fmt_mb(r['mb'])}" for r in top_leaves(dirs, roots, min_disk, top)]
+    note = f"\nИзмерено не целиком, на деле больше: {', '.join(partial)}." if partial else ""
     return (f"Сейчас:\nпроцессор — {join_or_none(cpu)};\n"
             f"память — {join_or_none(mem)};\n"
-            f"диск занят на {disk_pct}%, крупнее всего — {join_or_none(disk)}.")
+            f"диск занят на {disk_pct}%, крупнее всего — {join_or_none(disk)}.{note}")
 
 
 # ── вызов команд ────────────────────────────────────────────────────────────
@@ -380,11 +387,32 @@ def write_sample(cfg: dict, now: float) -> None:
     os.replace(tmp, path)
 
 
+def du_rows(root: str, depth: int) -> tuple[list[dict], bool]:
+    """Каталоги корня и «обойдён целиком». stdbuf: иначе строки, готовые к сроку, пропали бы в буфере du."""
+    cmd = ["stdbuf", "-oL", "du", "-x", f"-d{depth}", "-B1M", root]
+    try:
+        return parse_du(run(cmd, timeout=DU_LIMIT_S)), True
+    except subprocess.TimeoutExpired as late:
+        return parse_du((late.stdout or b"").decode("utf-8", "replace")), False
+
+
+def measure_dirs(roots: list[str]) -> tuple[list[dict], list[str]]:
+    """Каталоги всех корней, /tmp — одной строкой, и корни, которые du не обошёл до срока."""
+    dirs, partial = [], []
+    for root in roots:
+        rows, whole = du_rows(root, 2)
+        dirs += rows
+        partial += [] if whole else [root]
+    rows, whole = du_rows(TMP_ROOT, 1)
+    total = [r for r in rows if r["path"] == TMP_ROOT]
+    dirs += total or [{"path": TMP_ROOT, "mb": sum(r["mb"] for r in rows)}]
+    partial += [] if whole else [TMP_ROOT]
+    return dirs, partial
+
+
 def measure(cfg: dict) -> str:
     containers, procs = snapshot()
-    dirs: list[dict] = []
-    for root in cfg["RESOURCE_REPORT_DU_ROOTS"].split():
-        dirs += parse_du(run(["du", "-x", "-d2", "-B1M", root], timeout=300))
+    dirs, partial = measure_dirs([r for r in cfg["RESOURCE_REPORT_DU_ROOTS"].split() if r != TMP_ROOT])
     disk_pct = int(run(["df", "--output=pcent", "/"]).split()[-1].rstrip("%"))
     path = samples_path(cfg)
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -393,7 +421,7 @@ def measure(cfg: dict) -> str:
     add_lib_path()
     import process_load                                      # noqa: PLC0415
     by_process = process_load.summarize(process_load.read_lines(path.parent), now, window)
-    return build_message(containers, procs, dirs, disk_pct, cfg, daily, by_process)
+    return build_message(containers, procs, dirs, disk_pct, cfg, daily, by_process, partial=partial)
 
 
 # ── самотест ────────────────────────────────────────────────────────────────

@@ -197,16 +197,19 @@ fi
 
 # ── 3. Молчащие скилы ───────────────────────────────────────────────────────
 # «Ноль вызовов — диагноз» (UNIFIED/13): скил, не помянутый в журнале вызовов,
-# либо не нужен, либо не встроен в процесс. Оба случая — к владельцу.
+# либо не нужен, либо не встроен в процесс. Оба случая — к владельцу. Причину молчания держит один
+# судья (check-skill-usage.py): скил с носителем или ждущий события в находки не идёт.
 SKILLS_LOG_AGE=$(skills_log_age_days "$SKILLS_LOG" "$(date +%s)")
 if [ -d "$SKILLS_DIR" ] && [ "$SKILLS_LOG_AGE" -lt "$SKILL_SILENCE_MIN_DAYS" ]; then
     say "журналу вызовов скилов $SKILLS_LOG_AGE дн. при пороге $SKILL_SILENCE_MIN_DAYS — молчание скилов не сужу"
 elif [ -d "$SKILLS_DIR" ]; then
+    EXPLAINED=$(python3 "$PROJECT_DIR/scripts/check-skill-usage.py" --с-причиной 2>/dev/null || true)
     while IFS= read -r sk; do
         sk_name=$(basename "$sk")
+        [[ $'\n'"$EXPLAINED"$'\n' != *$'\n'"$sk_name"$'\n'* ]] || continue
         # -F (Д-5): имя скила — литерал, не регэксп (та же грабля, что у памяти).
         if [ ! -f "$SKILLS_LOG" ] || ! grep -qF "$sk_name" "$SKILLS_LOG"; then
-            add "скил $sk_name: ни одного вызова в журнале → ПРЕДЛОЖЕНИЕ: удалить, либо встроить вызов в процесс (хук/гейт), либо оставить с записанной причиной в реестре механизмов"
+            add "скил $sk_name: ни одного вызова в журнале → ПРЕДЛОЖЕНИЕ: удалить, либо встроить вызов в процесс (хук/гейт), либо оставить с записанной причиной в scripts/check-skill-usage.py"
         fi
     done < <(find "$SKILLS_DIR" -mindepth 1 -maxdepth 1 \( -type d -o -name '*.md' \) 2>/dev/null)
     [ -f "$SKILLS_LOG" ] || say "журнала вызовов $SKILLS_LOG нет — все скилы формально молчат (журнал обязан существовать с первого дня, 01-SPEC §10 п.7)"

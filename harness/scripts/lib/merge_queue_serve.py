@@ -32,7 +32,7 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
         # Доказанные зелёные тоже назад: слияние и выпуск в одно время не идут, а срочная сдвинет master.
         reason = say_yield(ctx, info)
         sent = [send_back(ctx, entry, info, reason) for entry in pack if not entry.done]
-        if reason == "выпуск" and max(r["уступок_пачки"] for r in sent) >= RELEASE_YIELD_ALARM:
+        if reason == "выпуск" and max((r["уступок_пачки"] for r in sent), default=0) >= RELEASE_YIELD_ALARM:
             write_alarm(ctx, f"merge-queue:release-yield:{info['id']}",
                         f"Очередь слияния: пачка {info['id']} уступает выпуску снова и снова",
                         f"Пачка {info['id']} ({', '.join(info['ветки'])}) уступила выпуску "

@@ -46,6 +46,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
 from stand import git_run_with  # noqa: E402
+import test_update_layout_settings  # noqa: E402
 
 # Проба идёт и из хука коммита: унаследованный индекс увёл бы git стенда в чужое дерево.
 for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
@@ -209,7 +210,7 @@ def lay_forward(project: Path, archive: Path) -> None:
     archive.mkdir(parents=True, exist_ok=True)
     write(project, "harness/a.txt", "a v2\n")
     write(project, "harness/new.txt", "new v2\n")
-    (project / "harness" / "old.txt").unlink()
+    (project / "harness" / "old.txt").unlink(missing_ok=True)   # вторая укладка подряд
     # Правка копии уже после описи: на диске не то, что опись записала.
     write(project, EDITED_BODY, "eb правка после описи\n")
     write(project, ".layout-manifest", manifest_after())
@@ -248,7 +249,7 @@ def commit_layout(*args):
     if function is None:
         return ("нет функции update.commit_layout",) * 4
     try:
-        ok, paths, edited, failure = function(*args)
+        ok, paths, edited, failure = function(*args)[:4]
         return ok, sorted(paths), sorted(edited), failure
     except Exception as trouble:  # noqa: BLE001 — любой сбой и есть находка
         return (f"исключение {type(trouble).__name__}: {trouble}",) * 4
@@ -534,6 +535,10 @@ def returned_edit_cases() -> None:
               (True, [rel] if committed else [], [] if committed else [rel]),
               (done.ok, done.paths, dirty(project, [rel])))
         check(f"у) правка до укладки {name}: на диске она", edit, (project / rel).read_text(encoding="utf-8"))
+
+
+def settings_cases() -> None:
+    test_update_layout_settings.run(sys.modules[__name__])
 
 
 # Из чего self-prompt.py собирает карточки.
@@ -1129,7 +1134,7 @@ def quarantine_cases() -> None:
 
 def main() -> int:
     groups = (function_cases, refusal_cases, review_minor_cases, busy_index_cases, cards_and_lock_cases,
-              returned_edit_cases, install_cases, peer_letter_cases, quarantine_cases)
+              returned_edit_cases, settings_cases, install_cases, peer_letter_cases, quarantine_cases)
     try:
         for group in groups:
             if not sys.argv[1:] or group.__name__ in sys.argv[1:]:

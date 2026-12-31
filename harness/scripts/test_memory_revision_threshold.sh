@@ -130,5 +130,17 @@ for mark in 'Инцидент 03.11.' 'СЛУЧАЙ 03.11.2026.' 'Случай 3
     case_check "след нарушения «$mark» виден" "0 CLAUDE.md:1 " "$(offers "$S" "Писать ночью нельзя.\n$mark\n")"
 done
 
+# Скил без вызовов: у кого носитель или причина уже записаны (check-skill-usage.py), в находки не идёт.
+S="$T/skills"; build_stand "$S"
+cp "$HERE/check-skill-usage.py" "$S/tree/scripts/"
+mkdir -p "$S/tree/harness/skills/task-closing" "$S/tree/harness/skills/incident-analysis" "$S/tree/harness/skills/forgotten"
+printf '{"ts":"%s","skill":"x"}\n' "$(date -u -d '40 days ago' +%FT%TZ)" > "$S/log/skills.jsonl"
+case_check "скилы без вызовов — круг выходит с 0" "0" "$(run_threshold "$S" 0.5)"
+case_check "БОЛЬНОЙ СЛУЧАЙ: предложение — только скилу без записанной причины" "скил forgotten" \
+    "$(grep -oE 'скил [a-z-]+' "$S/log/предложения.jsonl" 2>/dev/null)"
+rm -r "$S/tree/harness/skills/forgotten"
+run_threshold "$S" 0.5 > /dev/null
+case_check "у всех молчащих скилов причина записана — resolve $KEY позван" "1" "$(resolves "$S")"
+
 echo "ГАШЕНИЕ ПО ПОРОГУ: путей $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]

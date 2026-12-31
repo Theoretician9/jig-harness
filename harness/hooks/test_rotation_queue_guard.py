@@ -41,9 +41,11 @@ pause.py, свой LOG_DIR, конфиг установки — пустой):
 from __future__ import annotations
 
 import ast
+import atexit
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -82,8 +84,13 @@ def check(name: str, expected, actual) -> None:
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
 
 
+# Предел одного зова — от зависания, а не мера скорости: под местом проба идёт с nice 19.
+CALL_LIMIT_S = 180
+
+
 def stand() -> dict:
     root = Path(tempfile.mkdtemp(prefix="rotation-queue-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
     (root / "state").mkdir()
     (root / "log").mkdir()
     env = dict(os.environ)
@@ -91,6 +98,9 @@ def stand() -> dict:
                 "HARNESS_INSTALL_CONF": str(root / "нет-install.conf"),
                 # Без преемника смена ждёт помощников; случаи с преемником ставят "1" сами.
                 "ROTATE_SUCCESSOR": "0",
+                # Без имени задачи каждое событие ищет его разбором всей карты: у свежего стенда нет кэша
+                # current-task.json, и зов стоит 4,5 с процессора вместо долей секунды.
+                "HARNESS_TASK": "hr.проба-очереди",
                 "ROTATE_FLAG_STALE_MIN": "30", "PYTHONDONTWRITEBYTECODE": "1"})
     return {"root": root, "state": root / "state", "log": root / "log", "env": env}
 
@@ -98,7 +108,7 @@ def stand() -> dict:
 def run(st: dict, payload: dict | None = None, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(GUARD), *args], env=st["env"],
                           input=json.dumps(payload, ensure_ascii=False) if payload is not None else "",
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=CALL_LIMIT_S)
 
 
 def launch(description: str, agent_id: str = "", agent_type: str = "harness-lead",
@@ -156,7 +166,7 @@ def hook_with_vanished_flag(st: dict, payload: dict) -> int:
             "m.rotation_flag.state = lambda now=None: ('нет', {})\n"
             "sys.exit(m.hook(json.loads(sys.argv[2])))\n")
     return subprocess.run([sys.executable, "-c", code, str(GUARD), json.dumps(payload, ensure_ascii=False)],
-                          env=st["env"], capture_output=True, text=True, timeout=30).returncode
+                          env=st["env"], capture_output=True, text=True, timeout=CALL_LIMIT_S).returncode
 
 
 def numbers(text: str) -> list[str]:
@@ -374,11 +384,11 @@ def main() -> int:
              if k not in ("HARNESS_PANEL_STATE", "STATE_DIR", "PANEL_STATE_DIR", "HARNESS_INSTALL_CONF",
                           "HARNESS_HOME", "LOG_DIR")}
     where = subprocess.run([sys.executable, str(GUARD), "--where"], env=clean, capture_output=True,
-                           text=True, timeout=30)
+                           text=True, timeout=CALL_LIMIT_S)
     folder = Path(where.stdout.strip()) if where.returncode == 0 and where.stdout.strip() else None
     expected = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
                                "import config; print(config.panel_state_dir())", str(LIB)],
-                              env=clean, capture_output=True, text=True, timeout=30).stdout.strip()
+                              env=clean, capture_output=True, text=True, timeout=CALL_LIMIT_S).stdout.strip()
     check("--where без окружения называет каталог состояния панели (config.panel_state_dir)",
           expected or "config молчит", str(folder) if folder else f"нет ответа (код {where.returncode})")
     check("пользователь агента может писать в каталог флага по умолчанию", True,
@@ -389,7 +399,7 @@ def main() -> int:
 
     def holds(st_: dict) -> tuple[int, str]:
         got_ = subprocess.run([sys.executable, str(PAUSE), "--holds-inbox"], env=st_["env"],
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=CALL_LIMIT_S)
         return got_.returncode, got_.stdout.strip()
 
     check("pause.py есть по раскладке", True, PAUSE.is_file())
@@ -399,7 +409,7 @@ def main() -> int:
     code, word = holds(st7)
     check("живой флаг ротации без паузы — входящие не держатся (код 1)", (1, ""), (code, word))
     idle = subprocess.run([sys.executable, str(PAUSE), "--идёт-ли"], env=st7["env"],
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=CALL_LIMIT_S)
     check("--идёт-ли при одном флаге ротации — паузы нет, как раньше (код 1)", 1, idle.returncode)
     put_flag(st7, age_sec=7200)
     code, _ = holds(st7)
@@ -407,7 +417,7 @@ def main() -> int:
     st8 = stand()
     put_flag(st8)
     subprocess.run([sys.executable, str(PAUSE), "--поставить", "проба", "--кто", "владелец"],
-                   env=st8["env"], capture_output=True, text=True, timeout=30)
+                   env=st8["env"], capture_output=True, text=True, timeout=CALL_LIMIT_S)
     code, word = holds(st8)
     check("пауза владельца при живом флаге ротации — входящие держатся (код 0, слово «пауза»)", (0, True), (code, "пауза" in word))
     held = ""
@@ -539,9 +549,9 @@ def main() -> int:
 
     print("── справка сторожей каталога ──")
     # Ввод открыт и пуст: без ветки справки хук ждёт его до предела вызова.
-    # guard_bash.py судит своя проба; *_cases.py — случаи проб, их хуком не зовут.
+    # guard_bash.py судит своя проба; *_cases.py и guard_forks.py — части проб, их хуком не зовут.
     made = stand()
-    hooks = {p.name: p for p in sorted(HERE.glob("*.py")) if not p.name.startswith("test_") and not p.name.endswith("_cases.py") and p.name != "guard_bash.py"}
+    hooks = {p.name: p for p in sorted(HERE.glob("*.py")) if not p.name.startswith("test_") and not p.name.endswith("_cases.py") and p.name not in ("guard_bash.py", "guard_forks.py")}
     hooks["rotation_queue_guard.py"] = GUARD
     check("список сторожей собран", True, len(hooks) > 1)
     started = {name: subprocess.Popen([sys.executable, str(path), "--help"], env=made["env"], text=True,

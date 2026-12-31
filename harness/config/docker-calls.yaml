@@ -8,8 +8,16 @@
   scripts/docker-sweep.py: 1
   scripts/install-docker.sh: 8
   scripts/install-probe.sh: 25
-  scripts/lib/door_checks.sh: 35
-  scripts/lib/door_stages.sh: 20
+  scripts/lib/door_checks_flaky.sh: 2
+  scripts/lib/door_checks_memo.sh: 1
+  scripts/lib/door_checks_parts.sh: 11
+  scripts/lib/door_checks_run.sh: 1
+  scripts/lib/door_checks_stand.sh: 16
+  scripts/lib/door_checks_watch.sh: 4
+  scripts/lib/door_stages_build.sh: 10
+  scripts/lib/door_stages_preflight.sh: 1
+  scripts/lib/door_stages_rollback.sh: 5
+  scripts/lib/door_stages_subject.sh: 4
   scripts/lib/process_state.py: 1
   scripts/restore-probe.sh: 7
   scripts/stack-template.py: 1

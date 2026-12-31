@@ -87,6 +87,9 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     with open(os.path.join(JUDGE, "calls.jsonl"), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(args, ensure_ascii=False) + "\n")
+    if "--заблокированы" in args:
+        print(read("blocked").strip())
+        sys.exit(0)
     mode = "сторожу" if "--сторожу" in args else "показать"
     rc = int(read(f"rc.{mode}", "0") or 0)
     if rc:
@@ -157,7 +160,7 @@ STAND_ENV=(env PATH="$T/bin:$PATH" STAND="$T" PANE_LIB="$PANE_LIB" SAY_LIB="$HER
 printf 'LOG_DIR="%s"\n' "$T/log" > "$T/harness.conf"
 
 fresh() {  # чистое состояние: журналы, метки, ответы судьи
-    rm -rf "$T/log" "$T/sent.txt" "$T/tmux.log" "$T/tg.log" "$T/alert.log" "$PROJ/judge"/{calls.jsonl,verdict,shown,rc.*}
+    rm -rf "$T/log" "$T/sent.txt" "$T/tmux.log" "$T/tg.log" "$T/alert.log" "$PROJ/judge"/{calls.jsonl,verdict,shown,blocked,rc.*}
     mkdir -p "$T/log"
 }
 judge() { printf '%b' "$1" > "$PROJ/judge/verdict"; printf '%b' "$2" > "$PROJ/judge/shown"; }
@@ -308,6 +311,20 @@ printf 'обрыв\0записи\n' >> "$T/log/режим-скорости.jsonl
 for n in 1 2 3 4; do pass; age speed.kick 21; taken метка; done
 case_check "7г: строка с NUL в журнале — взятия по метке видны, слова владельцу нет" "0 0" \
     "$(escalations) $(cat "$T/log/speed.unanswered" 2>/dev/null)"
+
+# ── 7д. ответ — и пометка blocked у предложенной, и новый помощник на прежней карточке ──
+echo "── 7д. blocked и помощники — ответ на пинок ──"
+fresh; judge 'недобор\t1\thr.x' "$SHOWN_MED"; echo hr.x > "$PROJ/judge/blocked"
+for n in 1 2 3 4; do pass; age speed.kick 21; done
+case_check "7д: предложенная получила blocked — счёт 0, слова нет" "4 0 0" \
+    "$(speed_texts) $(escalations) $(cat "$T/log/speed.unanswered" 2>/dev/null)"
+case_check "7д: судье названы предложенные" "hr.x" "$(grep -- '--заблокированы' "$PROJ/judge/calls.jsonl" | tail -1 | grep -o 'hr\.x')"
+fresh; rm -f "$PROJ/judge/blocked"
+for n in 4 5 6 7; do
+    judge 'недобор\t1\thr.x' "Режим «ультра»: 10 задач одновременно — по режиму обычный, ступень от нагрузки. Сейчас могу 10.\nВ работе 3, помощников $n, добираю.\n"
+    pass; age speed.kick 21
+done
+case_check "7д: помощников прибавляется при тех же карточках — слова нет" "4 0" "$(speed_texts) $(escalations)"
 
 # ── 7а. память предложенного: судья знает, что уже предлагалось ────────────
 echo "── 7а. память предложенного ──"

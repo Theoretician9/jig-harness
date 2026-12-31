@@ -265,7 +265,7 @@ def _unread_note(live: _Live) -> str:
     return (f"Файл compose продукта не прочитан ({', '.join(sorted(live.unread))}): чьё это, не видно.\n"
             f"Чтобы сторож его прочёл: переменные из include и extends запиши в {путь_продукта()}/.env теми значениями,\n"
             "с которыми проект поднят, а файл по адресу положи на диск и подключи путём.\n"
-            "Файлу из --env-file верни место или право чтения. Канал, устройство или каталог на месте файла замени обычным файлом. До того свободны контейнеры и проекты stand-<имя> и <имя>-stand.\n")
+            "Файлу .env и файлу из --env-file верни место и право чтения для пользователя смены (setfacl -m u:<он>:r <файл>). Канал, устройство или каталог на месте файла замени обычным файлом. До того свободны контейнеры и проекты stand-<имя> и <имя>-stand.\n")
 
 
 def _live_container(name: str, live: _Live) -> bool:
@@ -330,7 +330,17 @@ def _reread_only(verb: str, args: list[str]) -> bool:
     return verb == "kill" and bool(re.fullmatch(_REREAD_SIGNAL, _flag_value(args, "-s", "--signal") or ""))
 
 
-def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live):
+def _live_goal(word: str, live: _Live, scene: "_Scene") -> bool:
+    """Боевой ли контейнер, в котором сотрут данные. Не видно, какой это, — боевой: выборка, переменная, номер.
+
+    В прочтении по тексту (подстановки None) судится только имя: подстановку уже рассудило раскрытое прочтение."""
+    if scene.substitutions is None:
+        return _live_container(word, live)
+    dangers = {_container_target(found, scene) for found in _expanded(word, scene)}
+    return _live_container(word, live) or _HIDDEN in dangers or "$" in word and _PROTECTED in dangers
+
+
+def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live, scene: "_Scene"):
     """Обращения звена к живому проекту: (действие, команда внутри, тома).
 
     Команда None — сносится сам контейнер. Тома None — команда идёт в боевом контейнере, и вся его ФС боевая."""
@@ -339,7 +349,8 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live)
     if compose:
         options, words = compose
         named = (options.get("-p") or [env.get("COMPOSE_PROJECT_NAME", "")])[-1]
-        if not words or not (_maybe_live(named, live) or _проект_compose_боевой(
+        unseen = scene.substitutions is not None and "$" in named and words[:1] in (["exec"], ["run"])
+        if not words or not (unseen or _maybe_live(named, live) or _проект_compose_боевой(
                 options, {"env": env, "каталог": place}, live.projects, путь_продукта())):
             return
         action = f"docker compose {words[0]}"
@@ -355,7 +366,7 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live)
                 yield f"docker {verb}", None, None
             elif verb == "exec":
                 for target, *inner in _after_options(args):
-                    if _live_container(target, live):
+                    if _live_goal(target, live, scene):
                         yield "docker exec", inner, None
             elif verb == "run" and (mounts := _live_mounts(args, place, live)):
                 for _, *inner in _after_options(args):
@@ -438,6 +449,11 @@ def _removed_by_list(cmd: str, compose_listed: bool, live: _Live) -> bool:
     known = live._replace(unread=set())         # слова трубы — не только имена: недоказанное здесь не судится
     if chosen and any(word in live.projects or _live_container(word, known) for word in re.findall(r"[\w.-]+", chosen[0])):
         return True
+    # Фильтр docker ищет и часть имени: name=main_p выбирает pay_main_pg.
+    names = live.containers | {f"{project}-{service}-1" for project in live.projects for service in live.services}
+    if chosen and any(part in name if not start else name.startswith(part)
+                      for start, part in re.findall(r"\bname=(\^?)/?([\w.-]+)", chosen[0]) for name in names):
+        return True
     return bool(_stopped_selection(text, "", _EVERY_CONTAINER) or compose_listed and _REMOVE_VERB.search(text)
                 and _stopped_selection(text, "", _COMPOSE_CONTAINERS))
 
@@ -446,7 +462,7 @@ def _live_damage(cmd: str, место: str | None, live: _Live) -> tuple[str, st
     """(действие, что теряется: контейнеры | файлы | строки) первого звена, которое бьёт по живому проекту."""
     exported = [value for value in _значения_в_команде(cmd, _звенья(cmd)).get("COMPOSE_PROJECT_NAME", []) if value]
     compose_listed = False
-    for argv, env, place in _links_with_substitutions(cmd, место):
+    for _, argv, env, place, substitutions in _both_readings(cmd, место):
         program = os.path.basename(argv[0]) if argv else ""
         # Снос томов уже рассудил volume_wipe_refusal: сюда он доходит только открытым кнопкой.
         if program not in ("docker", "docker-compose") or _wipes_volumes(argv):
@@ -456,7 +472,8 @@ def _live_damage(cmd: str, место: str | None, live: _Live) -> tuple[str, st
         options, words = _compose(argv) or ({}, [])
         compose_listed |= words[:1] == ["ps"] and _проект_compose_боевой(
             options, {"env": env, "каталог": place}, live.projects, путь_продукта())
-        for action, inner, mounts in _live_entries(argv, env, place, live):
+        scene = _Scene(live.projects, live.containers | live.volumes, [], set(), {}, substitutions, {}, place, False, live, set())
+        for action, inner, mounts in _live_entries(argv, env, place, live, scene):
             if inner is None:
                 if argv[-1] == "--help" and "--" not in argv:
                     continue
@@ -480,9 +497,12 @@ _LIVE_REFUSALS = {
            "а службы и выкат ищут прежнее.\n",
     "файлы": "стирает файлы живого проекта продукта, в его контейнере или томе, — инвариант И-1:\n"
              "там база и загрузки, отката из сессии нет. Свободно: удаление в /tmp контейнера,\n"
-             "чтение и том, смонтированный только на чтение (:ro).\n",
+             "чтение и том, смонтированный только на чтение (:ro). Контейнер назови именем: по номеру, переменной\n"
+             "или выборке не видно, чей он; выборка своего — --filter name=^<приставка своего>.\n",
     "строки": "стирает строки базы живого проекта продукта (TRUNCATE или DELETE без WHERE) — инвариант И-1:\n"
-              "вернуть их можно только из копии. Назови строки: DELETE FROM … WHERE …\n",
+              "вернуть их можно только из копии. Назови строки: DELETE FROM … WHERE …\n"
+              "Контейнер назови именем: по номеру, переменной или выборке не видно, чей он; выборка своего —\n"
+              "--filter name=^<приставка своего>.\n",
 }
 
 

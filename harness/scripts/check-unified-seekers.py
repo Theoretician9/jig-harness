@@ -114,6 +114,28 @@ def корни() -> list[Path]:
 СОЗДАНИЕ = re.compile(r'\([^()]*["\']UNIFIED["\']\s*\)\.mkdir\(')
 
 
+# Переменная shell — корень пути — и присваивание, из которого видно, откуда она взялась.
+SHELL_ROOT = re.compile(r"\$\{?(\w+)")
+SHELL_ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?(\w+)=([^;]*)")
+
+
+def own_variables(текст: str) -> set[str]:
+    """Переменные shell, выведенные из места самого файла: прямо из якоря или через другую такую."""
+    own: set[str] = set()
+    for строка in текст.splitlines():
+        found = SHELL_ASSIGN.match(строка)
+        if found and (any(якорь in found[2] for якорь in ЯКОРЯ) or own & set(SHELL_ROOT.findall(found[2]))):
+            own.add(found[1])
+    return own
+
+
+def leads_from_file(путь: str, own: set[str]) -> bool:
+    """Путь ведёт от места файла. Корень — чужая переменная (каталог стенда, $PROJECT_DIR) — не ведёт:
+    там главы лежат, куда их положил стенд или раскладчик, и публикация их не переносит."""
+    root = SHELL_ROOT.search(путь)
+    return root is None or root[1] in own or any(якорь in путь for якорь in ЯКОРЯ)
+
+
 def кандидаты(текст: str) -> list[str]:
     """Строки-кандидаты: путь к главам, привязанный к месту самого файла.
 
@@ -122,14 +144,16 @@ def кандидаты(текст: str) -> list[str]:
     по всему файлу — и была сыта КОММЕНТАРИЕМ о нём (находка ревью: снял оба
     настоящих кандидата у генератора скилов, оставил комментарий — находок 0).
     """
-    собрано = []
+    собрано, own = [], own_variables(текст)
     for строка in СОЗДАНИЕ.sub("", текст).splitlines():
-        прямой = КАНДИДАТ.search(строка)
+        прямые = [м.group(1) for м in КАНДИДАТ.finditer(строка)]
         сборный = СБОРКА.search(строка)
-        if прямой is None and сборный is None:
+        if not прямые and сборный is None:
             continue
-        if прямой is not None and "/UNIFIED" in (прямой.group(1) or ""):
-            собрано.append(строка.strip())
+        пути = [путь for путь in прямые if путь]
+        if пути:
+            if any(leads_from_file(путь, own) for путь in пути):
+                собрано.append(строка.strip())
             continue
         if any(якорь in строка for якорь in ЯКОРЯ) or сборный is not None:
             собрано.append(строка.strip())
@@ -319,17 +343,23 @@ def больной_случай() -> int:
         print(("  ок    " if ок else "  ПЛОХО ") + "parents=True рядом с путём от корня — не находка")
         неудач += 0 if ок else 1
 
-        # Стенд пробы СОЗДАЁТ каталог глав, а не ищет его; искатель на той же строке
+        # Стенд пробы СОЗДАЁТ или копирует свой каталог глав, а не ищет его; искатель на той же строке
         # или рядом остаётся искателем.
         for имя, текст, ждём in (
             ("stend.py", '(package / "UNIFIED").mkdir()\n', 0),
             ("stend_i_poisk.py", '(package / "UNIFIED").mkdir()\nглавы = here.parent / "UNIFIED"\n', 1),
             ("v_stroke.py", '(package / "UNIFIED").mkdir(); главы = here.parent / "UNIFIED"\n', 1),
+            # Пути стенда и проекта ведут не от места файла; переменная, выведенная из него, — ведёт.
+            ("stend.sh", 'FB=$(mktemp -d)\ncp -a "$FB/A/UNIFIED" "$PROJECT_DIR/UNIFIED"\n', 0),
+            ("vest.sh", 'echo "главы доставлены: $PROJECT_DIR/UNIFIED"\n', 0),
+            ("vyvedennaya.sh", 'pkg="$(cd "$HERE/.." && pwd)"\nroot="$pkg/.."\nls "$root/UNIFIED"\n', 1),
+            ("kopiya.sh", 'G="$FB/G"; cp -a "$HERE" "$G/harness"\ncp -a "$FB/A/UNIFIED" "$G/UNIFIED"\n', 0),
+            ("stend_i_poisk.sh", 'cp -a "$FB/A/UNIFIED" "$K/UNIFIED"; ls "$HERE/../UNIFIED"\n', 1),
         ):
             файл = двор / имя
             файл.write_text(текст, encoding="utf-8")
             ок = len(судить(файл)) == ждём and (файл in искатели(двор)) == bool(ждём)
-            print(("  ок    " if ок else "  ПЛОХО ") + f"создание каталога глав, {имя}: находок {ждём}")
+            print(("  ок    " if ок else "  ПЛОХО ") + f"стенд с каталогом глав, {имя}: находок {ждём}")
             неудач += 0 if ок else 1
 
         # ДЕВЯТЫЙ: закрытый файл — БЕДА, а не тишина. Прежняя редакция печатала
@@ -347,7 +377,7 @@ def больной_случай() -> int:
 
         неудач += больной_порядок(двор)
 
-    print(f"ИСКАТЕЛИ ГЛАВ (самотест): путей 12, неудач {неудач}")
+    print(f"ИСКАТЕЛИ ГЛАВ (самотест): путей 17, неудач {неудач}")
     return 0 if неудач == 0 else 1
 
 

@@ -236,11 +236,22 @@ agent_rotation_prompt() {  # текст
     return 1
 }
 
-# Возраст последнего пинка в секундах; пустая строка — пинка ещё не было.
-возраст_пинка() {
-    [ -f "$KICK_STAMP" ] || return 0
-    echo $(( $(date +%s) - $(stat -c '%Y' "$KICK_STAMP") ))
+# Возраст метки в секундах; пустая строка — в этой загрузке события не было. Метка
+# старше загрузки говорит о сессии, которой уже нет, и новую глушить не должна.
+# Время работы — из /proc/uptime: в контейнере LXC это его собственная загрузка,
+# а btime ядра — загрузка хозяина. Не прочлось — судим по одному возрасту.
+mark_age_this_boot() {  # $1 = файл метки
+    local age uptime=""
+    [ -f "$1" ] || return 0
+    age=$(( $(date +%s) - $(stat -c '%Y' "$1") ))
+    { read -r uptime _ < "${WARDEN_UPTIME_FILE:-/proc/uptime}"; } 2>/dev/null || true
+    uptime="${uptime%%.*}"
+    if [[ "$uptime" =~ ^[0-9]+$ ]] && [ "$age" -gt "$uptime" ]; then return 0; fi
+    echo "$age"
 }
+
+# Возраст последнего пинка в секундах; пустая строка — пинка в этой загрузке не было.
+возраст_пинка() { mark_age_this_boot "$KICK_STAMP"; }
 
 подхватить_работу() {
     # Новая смена — прежний флаг ожидания ей не принадлежит; снимается на любом
@@ -379,12 +390,7 @@ panel_watch() {
                 # дольше порога, и молчать об этом нельзя: харнес стоит.
                 MIN_OUT=$(( ( $(date +%s) - SINCE ) / 60 ))
                 say "агента нет ${MIN_OUT} мин, но в панели работает человек (простой ${PANE_IDLE_MIN} мин) — не вмешиваюсь, говорю в канал"
-                TELL=1
-                if [ -f "$DEAD_STAMP" ]; then
-                    AGE_MIN=$(( ( $(date +%s) - $(stat -c '%Y' "$DEAD_STAMP") ) / 60 ))
-                    [ "$AGE_MIN" -lt "$AGENT_DEAD_COOLDOWN_MIN" ] && TELL=0
-                fi
-                if [ "$TELL" = 1 ]; then
+                if ! подавлен_кулдауном "$(mark_age_this_boot "$DEAD_STAMP")" $(( AGENT_DEAD_COOLDOWN_MIN * 60 )); then
                     tg_send "Агента нет ${MIN_OUT} мин: в tmux-панели '$PANE_NOW'. Сам не поднимаю — в панели кто-то работает (последняя активность ${PANE_IDLE_MIN} мин назад), команда испортила бы ваш ввод. Поднять: sudo -u $AGENT_USER -H systemctl restart harness-agent" --вид авария \
                         && date +%s > "$DEAD_STAMP" \
                         || say "сигнал о простое агента не ушёл"

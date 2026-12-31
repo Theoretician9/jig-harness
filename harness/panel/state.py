@@ -55,6 +55,7 @@ def _минут(путь: Path) -> int:
                          # обновляет чаще; три часа молчания — уже вопрос
     "расход": 120,       # сборщик ходит ежечасно
     "ворота": 1440,      # ворота гоняются по делу, не по расписанию
+    "обновления": 2880,  # сверка раз в сутки: два пропуска подряд — уже вопрос
 }
 
 
@@ -108,9 +109,10 @@ def работа() -> dict:
         return {"нет данных": "очередь пуста: задач в работе нет"}
     по_ид = {з.get("id"): з for з in задачи}
     задача = по_ид.get(первая["id"], {})
+    начата = (задача.get("when") or {}).get("started")      # без кавычек YAML отдаёт дату, а JSON её не знает
     return {"id": первая["id"], "почему": первая["почему"],
             "название": задача.get("title", ""),
-            "начата": (задача.get("when") or {}).get("started"),
+            "начата": str(начата) if начата else None,
             "блокер": задача.get("blocked"),
             "всего задач": len(задачи)}
 
@@ -214,23 +216,31 @@ LIVE_MAP_FILES = {"snimok": "live-map.json", "vetki": "live-map-flow.json",
                   "vetki/plan": "live-map-flow-plan.json"}
 
 
+def copy_name() -> str | None:
+    """Имя копии из её install.conf: по нему ответы разных копий различимы."""
+    return settings.значение("PROJECT_NAME", "install.conf")[0]
+
+
+def live_map_path(name: str = "snimok") -> Path:
+    card = Path(os.environ.get("PANEL_LIVE_MAP") or settings.состояние_дир() / "live-map.json")
+    return card if name == "snimok" else card.with_name(LIVE_MAP_FILES[name])
+
+
 def live_map(name: str = "snimok") -> dict:
-    """Снимок живой карты или её вкладки плюс «устарел» и возраст. Нет файла — «нет данных» с причиной.
+    """Снимок живой карты или её вкладки плюс имя копии, «устарел» и возраст. Нет файла — «нет данных» с причиной.
 
     Порог — три периода самого снимка: сборщик сам решает, как часто пишет,
     и постоянная секунд здесь устарела бы вместе с его ритмом. Назвал сборщик порог сам — верим ему.
     """
-    card = Path(os.environ.get("PANEL_LIVE_MAP") or settings.состояние_дир() / "live-map.json")
-    path = card if name == "snimok" else card.with_name(LIVE_MAP_FILES[name])
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(live_map_path(name).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"нет данных": "Карта ещё не собрана: сборщик не запускался"}
     except (OSError, ValueError) as error:
         return {"нет данных": f"Карта ещё не собрана: снимок не прочитан ({error})"}
     taken = datetime.datetime.fromisoformat(data["снято"])
     age = (datetime.datetime.now(taken.tzinfo) - taken).total_seconds()
-    return dict(data, устарел=age > data.get("порог_с", 3 * data["период_с"]), возраст_с=round(age))
+    return dict(data, копия=copy_name(), устарел=age > data.get("порог_с", 3 * data["период_с"]), возраст_с=round(age))
 
 
 def mark_viewer() -> None:
@@ -647,17 +657,31 @@ def запись(имя: str) -> dict:
     return {"имя": имя, "текст": файл.read_text(encoding="utf-8", errors="replace")}
 
 
+_mechanisms: dict = {}
+
+
+def _mechanism_records() -> list:
+    """Записи реестра механизмов. Разбор мегабайтного YAML — секунды, поэтому один на версию файла: поиск и
+    подгрузка частями спрашивают его подряд."""
+    import yaml
+    path = Path(os.environ.get("HARNESS_USTROJSTVO") or КОРЕНЬ / "harness" / "config" / "mechanisms.yaml")
+    info = path.stat()
+    mark = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
+    if _mechanisms.get("mark") != mark:
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        _mechanisms.update(records=data["механизмы"], mark=mark)
+    return _mechanisms["records"]
+
+
 def устройство(искать: str = "") -> dict:
     """Из чего состоит харнес: тот же реестр, из которого собран документ.
 
     Панель и документ не имеют права разойтись, поэтому источник один —
     harness/config/mechanisms.yaml, а не вторая копия описаний в коде экрана.
     """
-    файл = Path(os.environ.get("HARNESS_USTROJSTVO")
-                or КОРЕНЬ / "harness" / "config" / "mechanisms.yaml")
     import yaml
     try:
-        записи = yaml.safe_load(файл.read_text(encoding="utf-8"))["механизмы"]
+        записи = _mechanism_records()
     except (OSError, KeyError, TypeError, yaml.YAMLError) as беда:
         return {"нет данных": f"описание устройства не прочитано: {беда}"}
     искать = искать.strip().lower()
@@ -776,11 +800,9 @@ def _background_state() -> str:
 
 def _mechanisms_by_file() -> dict:
     """файл → запись механизма: «что делает» процесса без своего «зачем» берётся оттуда."""
-    path = Path(os.environ.get("HARNESS_USTROJSTVO")
-                or КОРЕНЬ / "harness" / "config" / "mechanisms.yaml")
     import yaml
     try:
-        records = yaml.safe_load(path.read_text(encoding="utf-8"))["механизмы"]
+        records = _mechanism_records()
     except (OSError, KeyError, TypeError, yaml.YAMLError):
         return {}
     return {record["файл"]: record for record in records if isinstance(record, dict) and record.get("файл")}
@@ -989,7 +1011,9 @@ def обновления() -> dict:
         версия = json.loads(файл.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         версия = {}
-    журнал = _лог() / "update-watch.log"
+    # Суточная сверка пишет в свой журнал, постановка по слову владельца — в другой: говорит последний.
+    журналы = [п for п in (_лог() / "obnovlenie-watch.log", _лог() / "update-watch.log") if п.is_file() and п.stat().st_size]
+    журнал = max(журналы, key=lambda п: п.stat().st_mtime, default=_лог() / "update-watch.log")
     try:
         строки = [с for с in журнал.read_text(encoding="utf-8",
                                               errors="replace").splitlines() if с.strip()]
@@ -1008,7 +1032,7 @@ def обновления() -> dict:
     elif "откат" in последняя.lower():
         состояние = "обновление откатилось"
     return {"состояние": состояние, "строка": последняя[-160:],
-            "версия": версия, "проверено минут назад": _минут(журнал)}
+            "версия": версия, "проверено минут назад": _минут(журнал), **свежесть(_минут(журнал), "обновления")}
 
 
 def режим() -> dict:

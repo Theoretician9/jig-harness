@@ -61,12 +61,13 @@ def mark_pack(ctx: Context, pack: list | None) -> None:
         ctx.cut_until = 0.0
         pack_mark_file(ctx).unlink(missing_ok=True)
         return
-    # Прерванную однажды второй раз не прерываем: срочные подряд гоняли бы её по кругу.
+    ctx.turn_urgent = any(entry.request.get("первой") for entry in pack)
+    # Прерванную однажды второй раз не прерываем: срочные подряд гоняли бы её по кругу. Срочную — никогда:
+    # вторая с ней не поедет, и ворота первой пропали бы зря.
     cut_before = any(entry.request.get(RETURN_COUNTERS["срочная"]) for entry in pack)
     # Подготовку прерывают в любом возрасте: ворот ещё не было, терять нечего; срок ставит start_cut_window.
-    ctx.cut_until, ctx.cut_for = 0.0 if cut_before or not ctx.urgent_cut_seconds else float("inf"), ""
+    ctx.cut_until, ctx.cut_for = 0.0 if cut_before or ctx.turn_urgent or not ctx.urgent_cut_seconds else float("inf"), ""
     # Уступившая поезду второй раз не уступает: иначе долгая пачка ждала бы каждый ход подряд.
-    ctx.turn_urgent = any(entry.request.get("первой") for entry in pack)
     ctx.turn_yields = not ctx.turn_urgent and not any(entry.request.get(RETURN_COUNTERS["поезд"]) for entry in pack)
     ctx.cut_by_train = False
     write_json_atomic(pack_mark_file(ctx), {

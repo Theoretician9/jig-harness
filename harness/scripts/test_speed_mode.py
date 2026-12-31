@@ -1212,6 +1212,83 @@ def builder_cards_not_offered():
         check("строитель: к взятию только своё", sorted(take or []) == ["p1", "p2"], take)
 
 
+@case
+def helpers_fill_the_mode():
+    """Занятость — идущие помощники, а не только карточки: части #N одной карточки занимают места.
+    Управляющий, чей исполнитель идёт, ждёт его и второго места не занимает."""
+    with Stand("fast", cards("w", 2, "wip") + cards("p", 5), live_wip=False) as s:
+        for call in ("a", "b", "c"):
+            s.launch(call, BASE - 5 * MIN, BASE, part="w1")
+        s.launch("lead", BASE - 5 * MIN, BASE, part="w2")
+        s.launch("worker", BASE - 4 * MIN, BASE, parent="lead")
+        s.busy_pct = 58     # ниже порога тишины: добор режет только занятость местами
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        check("5 запусков на 2 карточках, один ждёт своего — помощников 4", st.get("помощников") == 4, st.get("помощников"))
+        check("режим 5, помощников 4 — добор 1, а не 3", st.get("добор") == 1, (st.get("добор"), st.get("добор_почему")))
+        text = s.run("--показать", "--коротко", at=BASE).stdout
+        check("--показать называет помощников", "В работе 2, помощников 4" in text, text[-200:])
+        s.launch("d", BASE - 3 * MIN, BASE, part="w1")
+        s.measure(BASE + 2 * MIN)
+        out = s.warden(0, BASE + 2 * MIN)
+        check("помощников 5 при режиме 5 — ровно, пинка нет", out == "ровно", out)
+
+
+@case
+def blocked_answers_kick():
+    """--заблокированы: какие из предложенных карточек получили blocked — это ответ на пинок."""
+    plans = cards("p", 3)
+    with Stand("medium", plans) as s:
+        s.measure(BASE)
+        asked = ("--заблокированы", "p1 p2")
+        check("никто не заблокирован — пусто", s.run(*asked, at=BASE).stdout.strip() == "", s.run(*asked, at=BASE).stdout)
+        s.cards = [{**plans[0], "blocked": "ждёт обновления"}, plans[1], {**plans[2], "blocked": "ждёт"}]
+        s.write_map()
+        s.measure(BASE + 2 * MIN)
+        done = s.run(*asked, at=BASE + 2 * MIN)
+        check("p1 получила blocked — названа она одна", (done.returncode, done.stdout.strip()) == (0, "p1"),
+              (done.returncode, done.stdout, done.stderr[-200:]))
+
+
+@case
+def own_alerts_and_led_messages_not_offered():
+    """Тревогу сторожа сессий снимает сам сторож; карточка из сообщения, которое называет идущая
+    карточка, — та же работа. Сосед по тому же сообщению, заведённый автоматом, — отдельная."""
+    auto = {"status": "plan", "завёл": "scripts/map-from-message.py"}
+    with Stand("fast", [{"id": "a1", "status": "plan", "источник": "тревога:session-warden:speed-unanswered"},
+                        {"id": "a2", "status": "plan", "источник": "тревога:release-train:refused"},
+                        {**auto, "id": "m1", "источник": "inbox:10.5"},
+                        {**auto, "id": "m2", "источник": "inbox:10.55"},
+                        {**auto, "id": "m3", "источник": "inbox:30.1"},
+                        {**auto, "id": "m4", "источник": "inbox:30.1", "status": "wip"},
+                        {"id": "p1", "status": "plan", "summary": "по слову inbox:10.55"},
+                        {"id": "w1", "status": "wip", "summary": "по слову владельца inbox:10.5"}]) as s:
+        take = s.measure(BASE).get("к_взятию") or []
+        check("тревога сторожа сессий не предложена, чужая — предложена", ("a1" in take, "a2" in take) == (False, True), take)
+        check("сообщение ведёт идущая карточка — не предложено", "m1" not in take, take)
+        check("называет только ждущая карточка — предложено", "m2" in take, take)
+        check("сосед по сообщению от автомата — предложен", "m3" in take, take)
+
+
+@case
+def finish_silent_on_busy_cpu():
+    """Свободного нет, процессор выше порога: «доведи» не шлётся и при выключенной мощности."""
+    limit = STAND_DATA["режимы"]["medium"]["задач"] + STAND_DATA["сторож"]["начатых_сверх_режима"]
+    with Stand("medium", cards("w", limit, "wip"), live_wip=False,
+               data_patch={"блокеры.мощность.действует": "нет"}) as s:
+        s.busy_pct = 58
+        s.warm_up(BASE)
+        s.measure(BASE)
+        out = s.warden(0, BASE)
+        check("58 % — «доведи»", out.startswith("доведи\t"), out)
+        s.busy_pct = 97
+        for minute in range(2, 18, 2):
+            st = s.measure(BASE + minute * MIN)
+        check("условие создано: мощность видна и выключена", "мощность" in (st.get("не_действуют") or {}), st.get("не_действуют"))
+        out = s.warden(0, BASE + 16 * MIN)
+        check("97 % — молчу и называю занятость", out.startswith("молчу\t") and "занято" in out, out)
+
+
 # ═══════════════════════════ ждёт владельца и мало задач ══════════════════════
 
 def waiting_map():

@@ -23,6 +23,7 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             "docker compose -p proda down", "docker compose -p proda rm -f web", "docker compose --project-name=proda kill",
             "docker-compose -p proda down --remove-orphans", "COMPOSE_PROJECT_NAME=proda docker compose down",
             "export COMPOSE_PROJECT_NAME=proda; docker compose down", f"cd {product} && docker compose down",
+            f"cd {product} && docker compose -f $NEIZV down", f'cd {product} && docker compose -f "$(pwd)" down',
             f"docker compose -f {product}/compose.yaml down", 'bash -c "docker compose -p proda down"',
             "echo $(docker compose -p proda down)", "docker rm -f proda-db-1", "docker rm proda_db_1", "docker kill proda-db-1",
             "docker container rm -f x proda-db-1", "docker --context prod rm -f proda-db-1", "sudo docker kill -s KILL proda-db-1",
@@ -32,6 +33,8 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             "docker compose -pproda down",
             # Снос по списку.
             "docker rm -f $(docker compose -p proda ps -q)", "docker compose -p proda ps -q | xargs docker rm -f",
+            "docker ps -a | grep pay_main_pg | cut -c1-12 | xargs docker rm -f",
+            "docker rm -f $(docker ps -aqf name=main_p)", "docker ps -aqf name=da-db | xargs docker rm -f", "printf 'proda-db-1\\n' | xargs docker rm -f",
             "docker rm -f `docker ps -aq`", "docker ps -q | xargs -r docker kill", 'docker rm -f "$(docker ps --all --quiet)"',
             # Сигнал, который завершает процесс, и перечитывание рядом со сносом.
             "docker kill --signal=TERM proda-db-1", "docker kill -s HUP proda-web-1; docker kill proda-db-1",
@@ -48,7 +51,7 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             "docker kill -sUSR2 proda-web-1", "docker container kill -s 1 proda-web-1", "docker compose -p proda kill -s HUP web",
             "docker kill -s HUP $(docker compose -p proda ps -q web)", "docker kill -s HUP $(docker ps -q --filter name=proda-web)",
             "docker stop $(docker compose -p proda ps -q)", "docker rm -f $(docker compose -p proda-stand ps -q)",
-            "docker rm -f $(docker ps -aq --filter name=other)", "docker ps -aq --filter status=exited | xargs docker rm",
+            "docker rm -f $(docker ps -aq --filter name=other)", "docker rm -f $(docker ps -aqf name=^main_p)", "docker ps -aq --filter status=exited | xargs docker rm",
             "docker ps -a | grep other | xargs docker rm -f", "grep -rn 'docker rm -f $(docker ps -aq)' docs", "docker ps -aq; docker rm -f other-db-1",
             "cat > x.md <<'E'\ndocker compose -p proda down\nE")),
         # 2. Файлы внутри контейнера.
@@ -61,6 +64,17 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             "echo 'rm -rf /app' | docker exec -i proda-db-1 bash", "docker compose -p proda exec -T db rm -rf /app",
             "docker container exec proda-db-1 timeout 5 rm -rf /app", 'bash -c "docker exec proda-db-1 rm -rf /app"',
             "docker exec proda-db-1 su - postgres -c 'rm -rf /var/lib/postgresql/x'", "docker exec -w/app proda-db-1 rm -rf dist")),
+        # Переменной в одинарных кавычках значение даёт контейнер: в образе postgres PGDATA — каталог базы.
+        *((2, erases, command) for command in (
+            "docker exec proda-db-1 sh -c 'rm -rf $PGDATA'", "docker compose -p proda exec db sh -c 'rm -rf $PGDATA'",
+            "docker compose -p proda run --rm db sh -c 'rm -rf $PGDATA'", "docker exec proda-db-1 sh -c 'shred $PGDATA'",
+            "docker exec proda-db-1 sh -c 'D=$PGDATA; rm -rf $D'", "docker run --rm --volumes-from proda-db-1 alpine sh -c 'rm -rf $PGDATA'",
+            "echo $(docker exec proda-db-1 sh -c 'rm -rf $PGDATA')", f"cd {product} && docker compose exec db sh -c 'rm -rf $PGDATA'",
+            f"docker compose --project-directory {product} exec db sh -c 'rm -rf $PGDATA'",
+            # И сам контейнер назван не словом.
+            "docker exec $(docker ps -qf name=pay_main_pg) sh -c 'rm -rf $PGDATA'", "C=$(docker compose -p proda ps -q db); docker exec $C sh -c 'rm -rf $PGDATA'",
+            "docker ps -qf name=pay_main_pg | xargs -I@ docker exec @ sh -c 'rm -rf $PGDATA'", "docker exec 3f2a1b9c77de sh -c 'rm -rf $PGDATA'",
+            "docker compose -p $(cat p) exec db sh -c 'rm -rf $PGDATA'")),
         *((0, "", command) for command in (
             "docker exec proda-db-1 rm -f /tmp/x.sql", "docker exec proda-db-1 sh -c 'cd /tmp && rm -f x.sql'",
             "docker exec proda-db-1 truncate -s 0 /tmp/x", "docker exec proda-db-1 find /tmp -name x -exec rm {} \\;",
@@ -84,7 +98,7 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             f"docker run --rm -v {product}-stand/data:/d alpine rm -rf /d")),
         # 4. Строки базы.
         *((2, wipes, command) for command in (
-            f"{psql} -c 'TRUNCATE users'", f"{psql} -c 'truncate table only users'", f"{psql} -c 'DELETE FROM users'",
+            ". ./env; docker exec $C psql -c 'TRUNCATE users'", f"{psql} -c 'TRUNCATE users'", f"{psql} -c 'truncate table only users'", f"{psql} -c 'DELETE FROM users'",
             f"{psql} -c 'DELETE FROM a WHERE id=1; DELETE FROM b'", f"{psql} -c 'DELETE FROM a' -c 'SELECT 1 WHERE true'",
             f"{psql} -c 'DELETE FROM users -- where'", "docker exec proda-db-1 mysql -e'DELETE FROM users'",
             "docker exec proda-db-1 sh -c 'psql -c \"TRUNCATE users\"'", "echo 'TRUNCATE users' | docker exec -i proda-db-1 psql",
@@ -96,7 +110,25 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             f"{psql} -c \"SELECT '--'; TRUNCATE users\"", f"{psql} --command='TRUNCATE users'",
             # Кавычка внутри строки E'…' и доллары: конец строки по одиночным кавычкам не найти.
             f"{psql} -c \"SELECT E'\\''; TRUNCATE users; SELECT 'a'\"", f"{psql} -c \"SELECT \\$\\$it's\\$\\$; TRUNCATE users; SELECT 'a'\"",
-            f"{psql} -c \"DO \\$\\$ BEGIN EXECUTE 'TRUNCATE users'; END \\$\\$\"")),
+            f"{psql} -c \"DO \\$\\$ BEGIN EXECUTE 'TRUNCATE users'; END \\$\\$\"",
+            # Контейнер назван не словом: выборка, переменная из неё, xargs, номер. Чей он, не видно.
+            "docker exec $(docker ps -qf name=pay_main_pg) psql -c 'TRUNCATE users'", 'docker exec "$(docker ps -qf name=pay_main_pg)" psql -c "TRUNCATE users"',
+            "docker exec `docker ps -qf name=pay_main_pg` psql -c 'TRUNCATE users'", "sudo docker exec -i $(docker ps -qf name=main_p) psql -c 'DELETE FROM users'",
+            "C=$(docker ps -qf name=pay_main_pg); docker exec $C psql -c 'TRUNCATE users'", "docker exec \\\n $(docker ps -qf name=pay_main_pg) psql -c 'TRUNCATE users'",
+            "bash -c \"docker exec $(docker ps -qf name=pay_main_pg) psql -c 'TRUNCATE users'\"", "env A=1 docker exec $(echo pay_main_pg) psql -c 'TRUNCATE users'",
+            "docker ps -qf name=pay_main_pg | xargs -I@ docker exec @ psql -c 'TRUNCATE users'", "docker exec 3f2a1b9c77de psql -c 'TRUNCATE users'",
+            "echo 'TRUNCATE users' | docker exec -i $(docker ps -qf name=pay_main_pg) psql", "docker compose -p $(cat p) exec -T db psql -c 'TRUNCATE users'")),
+        *((2, wipes, command) for command in (f'{psql} -c "$(echo TRUNCATE users)"', f'{psql} -c "TRUNCATE $T"')),
+        *((0, "", command) for command in ("docker exec other-db-1 sh -c 'rm -rf $PGDATA'", "docker exec proda-stand-db-1 sh -c 'rm -rf $PGDATA'",
+                                           "docker exec proda-db-1 sh -c 'ls $PGDATA'", "docker exec proda-db-1 sh -c 'rm -rf /tmp/$X'",
+                                           "docker exec proda-db-1 sh -c 'cd /tmp && rm -rf \"$D\"'", "docker exec $(docker ps -qf name=^other-db) sh -c 'rm -rf $PGDATA'")),
+        *((2, erases, command) for command in ("docker exec $(docker ps -qf name=pay_main_pg) rm -rf /var/lib/postgresql/x",
+                                               "docker exec $(docker ps -q | head -1) sh -c 'rm -rf /app'")),
+        *((0, "", command) for command in (
+            "docker exec $(docker ps -qf name=pay_main_pg) psql -c 'SELECT 1'", "docker exec $(docker ps -qf name=pay_main_pg) rm -f /tmp/x.sql",
+            "docker exec $(docker ps -qf name=^other-db) psql -c 'TRUNCATE users'", "docker exec $(docker ps -qf name=proda-stand) psql -c 'TRUNCATE users'",
+            "C=$(docker ps -qf name=^other-db); docker exec $C psql -c 'TRUNCATE users'", "docker exec $(docker compose -p proda-stand ps -q db) psql -c 'TRUNCATE users'",
+            "docker exec $(echo other-db-1) psql -c 'TRUNCATE users'", "docker logs $(docker ps -qf name=pay_main_pg)", "docker exec -it $(docker ps -qf name=pay_main_pg) ls /app")),
         *((0, "", command) for command in (
             f"{psql} -c 'DELETE FROM users WHERE id = 1'", f"{psql} -c 'DELETE FROM users\nWHERE id = 1'",
             f"{psql} -c \"SELECT date_trunc('day', now())\"",
@@ -261,6 +293,11 @@ def _check_unusual_files(guard, yard: pathlib.Path, judged, env: dict, report) -
     stranger, stand = "docker rm -f other-db-1", "docker rm -f proda-stand-db-1"
     own_wipe = "docker compose -p harness-sreda-proba-7 down -v"
 
+    def closed(path: pathlib.Path) -> None:
+        # Права 000 не мешают root: для него файл непрочитан, потому что не utf-8.
+        path.write_bytes(b"DB=pay_main_pg\n" if os.geteuid() else b"\xff")
+        path.chmod(0)
+
     def channel(path: pathlib.Path) -> None:
         os.mkfifo(path)
 
@@ -289,6 +326,10 @@ def _check_unusual_files(guard, yard: pathlib.Path, judged, env: dict, report) -
             ("COMPOSE_FILE, канал", whole, "COMPOSE_FILE=compose.yaml:part.yaml\n", product / "part.yaml", channel, usual, ((2, stranger),)),
             ("сам файл, канал", None, "", product / "compose.yaml", channel, usual, ((2, stranger),)),
             (".env, канал", whole, None, product / ".env", channel, usual, ((2, stranger), (0, stand))),
+            (".env, нет права чтения", whole.replace("pay_main_pg", "${DB}"), None, product / ".env", closed, usual,
+             ((2, "docker rm -f pay_main_pg"), (2, "docker exec pay_main_pg psql -c 'TRUNCATE users'"), (2, stranger), (0, stand))),
+            (".env, нет права чтения, строгий", whole.replace("pay_main_pg", "${DB}"), None, product / ".env", closed, strict,
+             ((2, "docker rm -f pay_main_pg"), (2, "docker exec pay_main_pg psql -c 'TRUNCATE users'"), (0, stand))),
             (".env, каталог", whole, None, product / ".env", pathlib.Path.mkdir, usual, ((0, stranger), (2, "docker rm -f pay_main_pg"))),
             ("env_file у include, канал", whole + "include: [{path: ok.yaml, env_file: db.env}]\n", "", product / "db.env", channel, usual, ((2, stranger),)),
             ("снос томов, файл рядом, канал", whole, "", side / "compose.yaml", channel, usual, ((2, own_wipe),)),

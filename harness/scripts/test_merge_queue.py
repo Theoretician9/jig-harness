@@ -818,8 +818,8 @@ def case_built_files_list(tmp: Path) -> None:
 
 def case_first_request(tmp: Path) -> None:
     # Поломка: ускоритель самой очереди стоит в хвосте за десятками заявок (07.12: 57 заявок,
-    # ~1 ветка/ч). Заявка «первой» берётся раньше старших, остальные — в прежнем порядке.
-    print("первой: заявка с флагом идёт вперёд")
+    # ~1 ветка/ч), либо едет с соседями и ждёт разбора их красных. Заявка «первой» берётся раньше старших и одна.
+    print("первой: заявка с флагом идёт вперёд и одна")
     import importlib.util
     from types import SimpleNamespace
     spec = importlib.util.spec_from_file_location("merge_queue_first", QUEUE)
@@ -831,12 +831,17 @@ def case_first_request(tmp: Path) -> None:
     ctx = SimpleNamespace(queue_dir=queue, project=tmp, presubmit=False, pack_registries=())
     saved_logs = os.environ.get("HARNESS_LOG_DIR")
     os.environ["HARNESS_LOG_DIR"] = str(tmp / "первой-журналы")  # события пробы — не в боевой журнал
-    for name, first in (("1-1.json", False), ("2-1.json", False), ("3-1.json", True), ("4-1.json", False)):
+    for name, first in (("1-1.json", False), ("2-1.json", False), ("3-1.json", True), ("4-1.json", True)):
         mq.write_json_atomic(queue / "заявки" / name, {"ветка": name, "дерево": str(tmp), "первой": first})
     mq.batch_size = lambda ctx: 3
-    mq.claim = lambda ctx, name, request: SimpleNamespace(name=name)
-    check("первой: забор — 3, затем прежний порядок", ["3-1.json", "1-1.json", "2-1.json"],
-          [e.name for e in mq.claim_pack(ctx)])
+
+    def claim(ctx, name, request):
+        (queue / "заявки" / name).unlink()
+        return SimpleNamespace(name=name)
+    mq.claim = claim
+    check("первой: каждая срочная — одна и раньше старших, соседи — следующей пачкой в прежнем порядке",
+          [["3-1.json"], ["4-1.json"], ["1-1.json", "2-1.json"]],
+          [[e.name for e in mq.claim_pack(ctx)] for _ in range(3)])
     try:
         flag = getattr(mq.parse(["b", "--первой"]), "first", None)
     except SystemExit:

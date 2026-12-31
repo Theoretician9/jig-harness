@@ -33,6 +33,9 @@ STAND_DEFAULT_H = 24
 # Каталог прогона ворот и метка его хозяина: «pid время-запуска пространство-pid» (lib/stand_sweep.sh).
 RUN_PREFIX = "harness-run-"
 RUN_OWNER = ".gates-owner"
+# Случайный хвост имени mktemp/mkdtemp: без него видно, кто плодит записи.
+RANDOM_TAIL = re.compile(r"(?<=[-.])[A-Za-z0-9_]{6,12}$")
+UNKNOWN_ROWS = 6
 # Правка во время хода законно новее его начала; дальше этого — часы перевели назад.
 FUTURE_SLACK_S = 3600
 
@@ -665,6 +668,18 @@ def sweep(root, mode, *, expected_uid, holders, geteuid=os.geteuid, lstat=os.lst
         summary(report)
 
 
+def unknown_line(report: Report) -> str:
+    """Чьих имён больше всего среди неизвестного: оно не удаляется, и без этой строки растёт невидимо."""
+    names: dict = {}
+    for name, decision in report.decisions.items():
+        if decision is UNKNOWN:
+            # Непечатное в чужом имени (байты не UTF-8, перевод строки) роняло бы печать итога.
+            prefix = "".join(c if c.isprintable() else "?" for c in RANDOM_TAIL.sub("", name))
+            names[prefix] = names.get(prefix, 0) + 1
+    top = sorted(names.items(), key=lambda kv: (-kv[1], kv[0]))[:UNKNOWN_ROWS]
+    return ", ".join(f"{prefix} {count}" for prefix, count in top)
+
+
 def summary(report: Report) -> None:
     counts: dict = {}
     for decision in report.decisions.values():
@@ -677,6 +692,9 @@ def summary(report: Report) -> None:
     removed = "; ".join(f"{prefix} {count} зап. {mb:.1f} МБ"
                         for prefix, (count, mb) in sorted(report.removed.items()))
     say(f"tmp: убрано по префиксам: {removed or 'ничего'}")
+    unknown = unknown_line(report)
+    if unknown:
+        say(f"tmp: неизвестное не трогаю, больше всего записей: {unknown}")
 
 
 # --- прогоны ворот, убитых KILL -----------------------------------------------------

@@ -222,7 +222,7 @@ class Stand:
         # Снимок судит check-secrets.sh дерева клиента, паспорт и среду — данные его runner.yaml.
         shutil.copy2(SCRIPTS / "check-secrets.sh", self.tree / "scripts" / "check-secrets.sh")
         # Красные вывода runner тень разбирает разбором очереди: она и её соседи — рядом с клиентом.
-        for name in ("merge-queue.py", "select-checks.py"):
+        for name in ("merge-queue.py", "select-checks.py", "gates_cache.py"):
             shutil.copy2(SCRIPTS / name, self.tree / "scripts" / name)
         for name in ("runner.yaml", "secret-sources.yaml"):
             shutil.copy2(SCRIPTS.parent / "harness" / "config" / name, self.tree / "harness" / "config" / name)
@@ -1095,12 +1095,36 @@ def secret_cases(check, roots: list) -> None:
                any(c and c[-1].startswith("git-receive-pack") for c in st.calls()), "Zx81" in done.stderr))
 
 
+def seconds_cases(check, roots: list) -> None:
+    """Секунды прошлых ходов второго сервера едут с заданием: у коробки журнал секунд пуст."""
+    root, st = with_server()
+    roots.append(root)
+    steps = [GATE_STEPS[0], {**GATE_STEPS[1], "имена": ["стенд", "долгая 1/2", "новая", "целая"]}]
+    gates(st, steps)
+    before = received(st, (verb_ids(st, "прогнать") or [""])[-1])
+    check("(секунды) журнала секунд нет — задание без них", (True, False),
+          (bool(before), "HARNESS_GATES_SECONDS" in before.get("среда", {})))
+    (st.log / "runner").mkdir(exist_ok=True)
+    rows = [{"event": "gate.check", "data": {"name": name, "secs": secs, **extra}}
+            for name, secs, extra in (("стенд", 7, {}), ("долгая 1/2", 600.5, {}), ("стенд", 900, {"solo": True}), ("целая 2/3", 40, {}),
+                                      ("чужая", 50, {}))]
+    (st.log / "runner" / "gates-timing.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    done, _ = gates(st, steps)
+    after = received(st, (verb_ids(st, "прогнать") or [""])[-1])
+    check("(секунды) в среде задания — секунды выбранных проверок, без соло и чужих; прогон принят",
+          (0, "стенд=7.000|долгая 1/2=600.500|целая 2/3=40.000"),
+          (done.returncode, after.get("среда", {}).get("HARNESS_GATES_SECONDS")))
+    check("(секунды) паспорт_sha от них не зависит: счёт пар тени не обнуляется", True,
+          bool(before) and before["паспорт"]["sha"] == after.get("паспорт", {}).get("sha"))
+
+
 def main() -> int:
     cases = Cases()
     check = cases.check
     roots: list[Path] = []
     alone = {"pool_cases": pool_cases, "line_cases": line_cases, "probe_place_cases": probe_place_cases,
-             "secret_cases": secret_cases}.get("".join(sys.argv[1:2]))
+             "secret_cases": secret_cases, "seconds_cases": seconds_cases}.get("".join(sys.argv[1:2]))
     if alone:
         try:
             alone(check, roots)
@@ -1369,6 +1393,7 @@ def main() -> int:
         check("(м-вложено) токен в строке команды — тоже «снимок с секретом», прогона нет", ("снимок с секретом", 10, []),
               (reason, code, verb_ids(st, "прогнать")))
         secret_cases(check, roots)
+        seconds_cases(check, roots)
 
         # (н) пакет с незакоммиченной правкой — прогон идёт, задание и ссылка несут HEAD пакета:
         # пакет по порядку работы всегда грязный (sync_package), отказ по грязи снимал каждую тень.

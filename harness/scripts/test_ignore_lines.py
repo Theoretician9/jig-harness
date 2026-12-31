@@ -126,6 +126,20 @@ def case_git_ignores(module, stand: Path) -> list:
     return [f"след живой проверки виден git: {leaked}"] if leaked else []
 
 
+def case_shelter_ignored(module, stand: Path) -> list:
+    """(6) запас частей на время укладки (scripts/.updater-<хэш>/) после обрыва git не видит."""
+    sys.path.insert(0, str(MODULE.parent))
+    import layout_shelter
+    subprocess.run(["git", "init", "-q", str(stand)], check=True, capture_output=True)
+    module.ensure(stand / ".gitignore")
+    for rel in (f"scripts/{layout_shelter.PREFIX}0123abcd/cards.py", "scripts/own.py"):
+        (stand / rel).parent.mkdir(parents=True, exist_ok=True)
+        (stand / rel).write_text("", encoding="utf-8")
+    seen = subprocess.run(["git", "-C", str(stand), "-c", "core.quotepath=false", "status", "--porcelain", "-uall", "scripts"],
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+    return [] if seen == ["?? scripts/own.py"] else [f"git видит не только свой файл: {seen}"]
+
+
 def main() -> int:
     module = load_module()
     print("── .gitignore проекта: строки харнеса досылаются ──")
@@ -134,7 +148,8 @@ def main() -> int:
             ("(2) живой файл: свой текст цел, недостающие дописаны по разу", case_live_appended),
             ("(3) повтор не меняет файл", case_repeat_empty),
             ("(4) закомментированная строка не считается стоящей", case_commented_is_missing),
-            ("(5) git не видит след живой проверки после досылки", case_git_ignores)):
+            ("(5) git не видит след живой проверки после досылки", case_git_ignores),
+            ("(6) git не видит запас частей оборванной укладки", case_shelter_ignored)):
         if module is None:
             report(name, [f"модуля нет: {MODULE}"])
             continue

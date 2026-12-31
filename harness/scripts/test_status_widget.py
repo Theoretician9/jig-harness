@@ -388,12 +388,15 @@ class ReportJson(unittest.TestCase):
     def test_k4_stages_by_gate(self):
         """К-4. Полоса карточки стенда вшита: спека написана, текущий шаг — её ревью. Ожидание,
         посчитанное тем же гейтом, повторило бы ошибку status-report.py и осталось зелёным.
-        Из настройки берётся одно: какие из оставшихся шагов владелец выключил."""
+        Из настройки берётся одно: какие из оставшихся шагов владелец выключил или отложил до приёмки."""
         config = HERE.parent / "harness" / "config" / "pipeline.yaml"
-        enabled = ["код", *yaml.safe_load(config.read_text(encoding="utf-8"))["шаги"]["крупная"]]
+        settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+        enabled = {"код", *settings["шаги"]["крупная"]} - set(settings.get("шаги_приёмки") or ())
         left = [step for step in ("план", "контракт", "тесты", "код", "ревью_кода", "безопасность") if step in enabled]
+        # Не отложены — видны и пройдены: механизмов с записями мутаций у карточки стенда нет, долга тоже.
+        mutations = [{"step": "мутации", "state": "passed"}] if "мутации" in enabled else []
         self.assertEqual(self.doing_task(self.stand.report_json())["stages"],
-                         stage_list(["спека"], "ревью_спеки", left))
+                         stage_list(["спека"], "ревью_спеки", left) + mutations)
 
     def test_k5_part_falls_back_to_map_line(self):
         """К-5 (откат). Конфига направлений нет → часть = название линии карты, не её id."""

@@ -109,22 +109,31 @@ mask_panel_code() {  # $1 = текст → текст с маской
 record_outgoing() {  # $1 = текст, $2 = способ доставки (widget|text|file), $3 = вид
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     [ -e "$OUT_LOG" ] || ( umask 077; : >> "$OUT_LOG" ) 2>/dev/null || true
-    LANG_LEVEL_NOW=$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")
-    jq -cn --arg ts "$(date -Is)" --arg text "$(mask_panel_code "$1")" --arg level "$LANG_LEVEL_NOW" \
+    jq -cn --arg ts "$(date -Is)" --arg text "$(mask_panel_code "$1")" \
            --arg from_session "$FROM_SHIFT" \
            --arg method "${2:-text}" --arg kind "${3:-}" \
-           '{ts: $ts, level: $level, kind: $kind, from_session: ($from_session == "1"), method: $method, text: $text}' \
-        | mask_row >> "$OUT_LOG" 2>/dev/null || true
+           '{ts: $ts, level: "", kind: $kind, from_session: ($from_session == "1"), method: $method, text: $text}' \
+        | mask_row --с-уровнем >> "$OUT_LOG" 2>/dev/null || true
 }
 
 # JSON-строка журнала со stdin → она же без секретов. Что секрет, решает гейт секретов в
 # логах: он знает хранилища. Не ответил (хранилище закрыто, гейта нет) — прячется каждое
 # слово от 8 знаков, где латиницы и цифр шесть (в причине отказа — от 20 знаков: она из слов кода).
+# --с-уровнем — вписать уровень языка владельца тем же запуском python; не вышло — своим.
 mask_row() {
     local row masked
     row=$(cat)
-    masked=$(LOG_DIR="$LOG_DIR" timeout 20 python3 \
-        "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/check-secret-in-logs.py" --маска <<< "$row" 2>/dev/null) || masked=""
+    # Гейт зовётся модулем: запущенный файлом, он компилируется заново на каждое сообщение.
+    # sys.path[0] заменяется: у python3 -c там текущий каталог, и чужой json.py увёл бы маску.
+    masked=$(LOG_DIR="$LOG_DIR" timeout 20 python3 -c 'import sys
+sys.path[0] = sys.argv[1] + "/lib"
+from neighbor import модуль
+sys.exit(модуль("check-secret-in-logs").print_masked("--с-уровнем" in sys.argv))' \
+        "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" "$@" <<< "$row" 2>/dev/null) || masked=""
+    if [ -z "$masked" ] && [ "${1:-}" = --с-уровнем ]; then
+        row=$(jq -c --arg level "$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")" \
+            '.level = $level' <<< "$row")
+    fi
     [ -n "$masked" ] || masked=$(jq -c '
         def hide: if test("([A-Za-z0-9][^A-Za-z0-9]*){6}") then "<СКРЫТО>" else . end;
         # Пароль приложения почты, четвёрками или слитно: слово рядом здесь не судится.
@@ -932,6 +941,9 @@ LIMIT_MARK="python3 ${PROJECT_DIR:?пуст PROJECT_DIR — не прочита�
 # Метку снимает ДОСТАВКА, а не решение снять: сбой отправки или отказ правил
 # канала иначе теряют весть навсегда (метки нет, второго сказавшего нет).
 LIFT_AFTER_DELIVERY=0
+# Метки нет почти всегда, а судья без неё отвечает «нет» на оба вопроса: два запуска python
+# на каждое сообщение того не стоят. Имя файла — ИМЯ в limit_mark.py.
+[ -e "$LOG_DIR/лимит-подписки.состояние" ] || IGNORE_LIMIT=1
 if [ "$IGNORE_LIMIT" = 0 ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] \
    && ! attachment_flag "${1:-}" \
    && [ "$($LIMIT_MARK --повод 2>/dev/null)" = limit ] \
@@ -1070,19 +1082,33 @@ fi
 # hackathon.is_hackathon — своей копии правил нет. Метка идёт в журнал исходящих
 # вместе с текстом: журнал пишет то, что ушло.
 HACKATHON_MARK="хакатон · работает, не продакшн"
+# Разбор карты стоит секунд процессора, а ответ «не метить» обычному сообщению виден её тексту:
+# в работе не одна карточка, и ни один id карты в сообщении не стоит. Код 1 — судит разбор.
+no_mark_by_text() {
+    local map="$PROJECT_DIR/dev-map.yaml" ids rc=0
+    [ -s "$map" ] && [ -r "$map" ] || return 1
+    [ "$FROM_SHIFT" = 0 ] || [ "$(LC_ALL=C grep -m2 -c '^        status: wip$' "$map")" = 2 ] || return 1
+    # Ни одного id — карта битая: о потере метки скажет разбор.
+    ids=$(LC_ALL=C grep -oE "\\bid[\"']?: *[\"']?[^],}\"' ]+" "$map" \
+        | LC_ALL=C sed "s/^[^:]*: *[\"']\{0,1\}//") || return 1
+    LC_ALL=C grep -qF -f <(printf '%s\n' "$ids") <<< "$TEXT" || rc=$?
+    # Только «не нашёл» (1): сбой самого grep — не ответ «не метить».
+    [ "$rc" = 1 ]
+}
 # Выходы блока: 0 — метить, 3 — не метить (ответ), любой другой (traceback даёт 1,
 # нет питона 127) — метку не удалось решить: об этом строка в stderr, отправка идёт.
 MARK_ERR=$(mktemp)
 MARK_RC=0
 # Текст со stdin метки не берёт: сюда он ушёл бы доводом, а доводы видны в ps.
-[ "$TEXT_FROM_STDIN" = 1 ] && MARK_RC=3 || python3 - "$PROJECT_DIR" "$FROM_SHIFT" "$TEXT" <<'PY' 2>"$MARK_ERR" || MARK_RC=$?
+[ "$TEXT_FROM_STDIN" = 1 ] && MARK_RC=3 || no_mark_by_text && MARK_RC=3 || python3 - "$PROJECT_DIR" "$FROM_SHIFT" "$TEXT" <<'PY' 2>"$MARK_ERR" || MARK_RC=$?
 import re, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 sys.path[:0] = [str(root / "scripts"), str(root / "scripts" / "lib")]
-import cards, hackathon, yaml
+import cards, config, hackathon, parallel_tasks, yaml_fast
 text = sys.argv[3]
-data = yaml.safe_load((root / "dev-map.yaml").read_text(encoding="utf-8")) or {}
+data = yaml_fast.load_map((root / "dev-map.yaml").read_text(encoding="utf-8"),
+                          Path(config.log_dir()) / parallel_tasks.CARDS_MEMORY) or {}
 tasks = [t for line in data.get("lines") or [] for t in line.get("tasks") or []]
 wip = [t for t in tasks if t.get("status") == "wip"]
 if sys.argv[2] == "1" and len(wip) == 1 and hackathon.is_hackathon(wip[0]):

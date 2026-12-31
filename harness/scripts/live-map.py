@@ -999,6 +999,7 @@ def running_agents(launches, tasks, stages, by_type):
         data = launch["data"] or {}
         card = tasks.get(launch["task"]) or {}
         out.append({"вызов": clip(call), "название": clip(card.get("title") or launch["task"]),
+                    "описание": clip(data.get("описание")),
                     "этап": stage_of(data, stages, by_type), "тип": clip(data.get("тип")), "модель": clip(data.get("модель")),
                     "задача": clip(launch["task"]),
                     "родитель": clip(data.get("родитель")), "управляющий": clip(data.get("управляющий")),

@@ -219,9 +219,12 @@ def turns_on(ctx: Context) -> bool:
 
 
 @timed("ждёт поезд")
-def await_train(ctx: Context, train: list) -> None:
-    """Пачка собрана и ждёт конца хода поезда train. Один ход: сменился держатель — ждать больше нечего."""
+def await_train(ctx: Context, train: list, seat=lambda: False) -> None:
+    """Пачка собрана и ждёт конца хода поезда train. Один ход: сменился держатель — ждать больше нечего.
+    seat — подсадка готовых заявок: состав закрывается, когда сервер получен. Истина — пачка выросла, и
+    срок прерывания у неё новый (mark_pack)."""
     say("ворота ждут: второй сервер занят воротами поезда")
+    note_round(ctx, "ждёт конца хода поезда")
     beaten, cut_until = 0.0, ctx.cut_until
     while server_turn.holders(ctx.log_dir, server_turn.TRAIN) == train:
         now = time.monotonic()
@@ -233,12 +236,16 @@ def await_train(ctx: Context, train: list) -> None:
         # Ворот ещё не было, и прервать её ради срочной даром — даже прерванную раньше.
         ctx.cut_until = now + ctx.urgent_cut_seconds
         yield_to_release(ctx)
+        if seat():
+            cut_until = ctx.cut_until
+            note_round(ctx, "ждёт конца хода поезда")
         time.sleep(POLL_SECONDS)
     ctx.cut_until = cut_until
+    note_round(ctx, "первый круг")
 
 
-def enter_turn(ctx: Context) -> None:
-    """Вход пачки в ворота: второй сервер держит она до своего итога (leave_turn). Срочная поезда не ждёт:
+def enter_turn(ctx: Context, seat=lambda: False) -> None:
+    """Вход собранной пачки в ворота: второй сервер держит она до своего итога (leave_turn). Срочная поезда не ждёт:
     без починки красной он не поедет."""
     if ctx.turn or not turns_on(ctx):
         return
@@ -248,7 +255,7 @@ def enter_turn(ctx: Context) -> None:
     if train and not ctx.turn_urgent:
         if turn:
             turn.close()
-        await_train(ctx, train)
+        await_train(ctx, train, seat)
         turn = server_turn.take(ctx.log_dir, server_turn.PACK)
     ctx.turn, ctx.turn_waited = turn, time.monotonic() - started
 
@@ -467,7 +474,6 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     диапазонов spans (по умолчанию — ветки, base..tip). Зелёная запись хука на то же дерево
     против текущего master снимает только pre-commit: выбор хук не гонял. Дерево снимается всегда."""
     ctx.refresh_runner_keys()
-    enter_turn(ctx)
     beat(ctx)
     same = checked_tree(ctx, tip)
     report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""

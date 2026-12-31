@@ -32,6 +32,8 @@
   б17 держится из-за замка индекса — брошена, по падению — нет;
   б18 rb-ветка слита и не удалена, в прежней новая отказанная работа — брошена прежняя, тревога
      открыта;
+  б19 темы ветки запомнены: без перемен git log по веткам не зовётся, новая вершина ветки, сдвиг и
+     переписанный master судятся заново, испорченная память и сбой git приговора не меняют;
   б15 настоящий alert-task.py: карта пуста, без lines, не словарь или её нет — тревога открыта.
 
 Двери мутаций: HARNESS_ABANDONED_BRANCHES — путь библиотеки (мутировать КОПИЮ);
@@ -560,10 +562,63 @@ def case_merged_twin_keeps_new_work(tmp: Path) -> None:
           (writer.open_keys(), [card["status"] for card in writer.by_source(key)]))
 
 
+def case_remembered_subjects(tmp: Path) -> None:
+    # Поломка: git log на каждую ветку в каждом заходе (две трети его процессора); память
+    # пережила новую вершину ветки, слияние или переписанный master; сбой git запомнен как «слита».
+    print("б19) темы веток запомнены, приговор прежний")
+    r = Repo(tmp / "b19")
+    for name in ("m1", "m2"):
+        r.branch(name, f"работа {name}")
+        r.outcome(name, "ворота", 5, красные=["пайплайн"])
+    real, walks = ab.git, []
+
+    def counted(project, *args, **kw):
+        if args[0] == "log" and any(".." in arg for arg in args):
+            walks.append(args[-1])
+        return real(project, *args, **kw)
+
+    def judged() -> tuple[list, int]:
+        walks.clear()
+        return sorted(r.find()), len(walks)
+
+    ab.git = counted
+    try:
+        check("б19: первый заход — обе брошены, git log по разу на ветку", (["m1", "m2"], 2), judged())
+        check("б19: без перемен — git log по веткам не зовётся", (["m1", "m2"], 0), judged())
+        first = r.git("rev-parse", "master").strip()
+        r.commit("работа m1", "m1-copy.txt", 4)
+        check("б19: m1 слита — ушла, m2 названа, обхода веток нет", (["m2"], 0), judged())
+        r.git("checkout", "-q", "m1")
+        r.commit("новая работа m1", "m1-more.txt", 6)
+        r.git("checkout", "-q", "master")
+        check("б19: новая вершина m1 — посчитана заново и названа", (["m1", "m2"], 1), judged())
+        r.commit("новая работа m1", "m1-more-copy.txt", 4)
+        check("б19: m1 слита снова", (["m2"], 0), judged())
+        r.git("reset", "-q", "--hard", first)
+        check("б19: master переписан — всё заново, m1 снова названа", (["m1", "m2"], 2), judged())
+        for broken in ("не json", "[]", '{"master": 1, "темы": 2}'):
+            (r.queue / "темы-веток.json").write_text(broken, encoding="utf-8")
+            check(f"б19: память «{broken}» — посчитано заново", (["m1", "m2"], 2), judged())
+        r.branch("m3", "работа m3")
+        r.outcome("m3", "ворота", 5, красные=["пайплайн"])
+
+        def failing(project, *args, **kw):
+            if args[0] == "log" and any(".." in arg for arg in args):
+                raise ab.subprocess.CalledProcessError(128, "git log")
+            return real(project, *args, **kw)
+
+        ab.git = failing
+        check("б19: сбой git на m3 — остальные названы", ["m1", "m2"], sorted(r.find()))
+        ab.git = counted
+        check("б19: сбой не запомнен — m3 названа следующим заходом", (["m1", "m2", "m3"], 1), judged())
+    finally:
+        ab.git = real
+
+
 CASES = (case_refused_abandoned, case_queued_not_abandoned, case_held_by_index_lock, case_merged_last, case_rebased_into_master,
          case_age_bounds, case_card_claims, case_rebased_branch, case_watch, case_status_line, case_duty,
          case_rebase_alarms, case_alarm_outlives_window, case_duty_keeps_old_alarms, case_rebased_twin_keeps_alarm,
-         case_empty_map_keeps_alarm, case_no_queue_dir, case_merged_twin_keeps_new_work)
+         case_empty_map_keeps_alarm, case_no_queue_dir, case_merged_twin_keeps_new_work, case_remembered_subjects)
 
 
 def main() -> int:

@@ -526,16 +526,19 @@ def дверь_данных_по_имени(cmd: str, правило_все, в�
     return next(((ц, "") for ц in правило_все(cmd) if ц not in судимые), None)
 
 
-def защищённая_цель(cmd: str, судья=_кнопка_на_цель) -> tuple[str, str, str] | None:
+def защищённая_цель(cmd: str, судья=_кнопка_на_цель, место: str | None = "") -> tuple[str, str, str] | None:
     """Первая цель, которую дверь не открыла: (путь, глагол, беда двери) или None."""
     корни = _защищённые_корни()
     if not корни:
         return None
-    # Со значениями переменных: `B=<копии>; rm -rf "$B/x"` стирает то же, что путь, названный прямо.
-    for звено, argv, env, каталог, *_ in _звенья_на_местах(cmd):
+    # Со значениями переменных и подстановок: `B=<копии>; rm -rf "$B/x"` и `rm -rf $(echo <копии>)` стирают то же, что путь словом.
+    for звено, argv, env, каталог, _ in _both_readings(cmd, место):
         звено = {**звено, "argv": argv, "env": env, "каталог": каталог or звено["каталог"]}
-        for путь, предки, глагол in _разрушаемое(звено):
-            if any(_внутри(путь, к) or (предки and _внутри(к, путь)) for к in корни):
+        # Имя data, backup или secrets в слове из подстановки правила по тексту команды не видят.
+        по_имени = [(_реальный_путь(цель, звено["каталог"]), False, argv[0]) for цель in (_цели_удаления(argv) if _HIDES_WORDS.search(cmd) else ())
+                    if цель and цель not in cmd.split() and not _UNSEEN.search(цель) and _protected_component(цель)]
+        for путь, предки, глагол in [*_разрушаемое(звено), *по_имени]:
+            if (путь, предки, глагол) in по_имени or any(_внутри(путь, к) or (предки and _внутри(к, путь)) for к in корни):
                 причина = звено["env"].get(_СЛОВО_ДВЕРИ_ДАННЫХ, "").strip()
                 слово, беда = судья(bool(причина), путь)
                 # И-3: имя файла в защищённом каталоге само бывает ключом доступа,
@@ -548,6 +551,43 @@ def защищённая_цель(cmd: str, судья=_кнопка_на_цел
                                           показать=f"{путь} | {причина} | кнопка: {слово['файл']} | {глагол}"))
                     continue
                 return показ, глагол, беда
+    return None
+
+
+# ── Цель, которую команда берёт не словом: подстановка, вход xargs, read ────
+_UNSEEN = re.compile(r"[$`]")
+_HIDES_WORDS = re.compile(r"`|\$\(|\bxargs\b")
+_ERASES_AT_ALL = re.compile(r"\b(?:rm|unlink|shred)\b|-delete\b")
+
+
+def _may_reach(goal: str, place: str | None, roots: list[str]) -> bool:
+    """Может ли недоказуемая цель оказаться в защищённом корне: известное начало пути ведёт в него или стоит над ним."""
+    if re.search(r"\$\{\w+:?\?", goal):          # ${X:?} без значения оборвёт команду сама
+        return False
+    known = _UNSEEN.split(goal)[0]
+    if not known or not known.startswith(("/", "~")) and place is None:
+        return True
+    folder, _, name = known.rpartition("/")
+    folder = _реальный_путь(folder or ("/" if known.startswith("/") else "."), place or "/")
+    start = f"{folder.rstrip('/')}/{name}"
+    return any(_внутри(folder, root) or f"{root}/".startswith(start) for root in roots)
+
+
+def unseen_goal_refusal(cmd: str, место: str | None = "") -> str | None:
+    """Отказ удалению, чьей цели из команды не видно, а оказаться ею может защищённый путь (И-1)."""
+    roots = _защищённые_корни() if _ERASES_AT_ALL.search(cmd) and re.search(r"[$`]|\bxargs\b", cmd) else []
+    for _, argv, _, here, _ in _unfolded(cmd, место) if roots else ():
+        goal = next((goal for goal in _цели_удаления(argv) if goal and _UNSEEN.search(goal) and _may_reach(goal, here, roots)), None) \
+            if argv and os.path.basename(argv[0]) != "rmdir" else None
+        if goal:
+            return (
+                f"Не видно, что удалит «{os.path.basename(argv[0])}»: цель даёт подстановка, вход xargs или read, а ею\n"
+                "могут оказаться данные, копии или секреты — инвариант И-1. Назови цель словом:\n"
+                "  · сперва покажи список отдельной командой, потом удали: rm -f <полный путь> …;\n"
+                "  · отбор по имени или возрасту — find <каталог> -name '<маска>' -mtime +7 -delete, каталог словом;\n"
+                "  · временное — D=$(mktemp -d); … rm -rf \"$D\" в одной команде, либо начало пути словом: /tmp/<имя>-$X.\n"
+                "Данные, копии и секреты удаляются по «Да» владельца кнопкой, и тоже по полному пути словом:\n"
+                f"  {_DELETE_DOOR}")
     return None
 
 

@@ -420,7 +420,10 @@ ubrat_musor "$KONT"
 # проекта у стенда может быть без scripts/. Паспорт передаётся явно, как в publish.sh: иначе
 # сборщик читает боевой install.conf, а не паспорт этой машины.
 SBORKA=$(mktemp -d "${TMPDIR:-/tmp}/harness-run-install-probe-build-XXXXXX")
-if ! ITOG_SBORKI=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/build-public.py" \
+# Пакет копии — сама публичная сборка (метка .публичная-сборка), и вторая сборка отказала бы на переносе.
+if [ -f "$PAKET/.публичная-сборка" ]; then
+    cp -a "$PAKET/." "$SBORKA/"
+elif ! ITOG_SBORKI=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/build-public.py" \
         --пакет "$PAKET" --куда "$SBORKA" --паспорт "$(konf_koren)/install.conf" 2>&1); then
     skazat "ОТКАЗ: публичная сборка не прошла: $ITOG_SBORKI"
     journal_not_run "публичная сборка не прошла: $(printf '%s\n' "$ITOG_SBORKI" | tail -1)"

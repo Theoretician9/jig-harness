@@ -9,10 +9,11 @@
                                             код 3 — молчим; другой код — поломка
     --отправлено --занято N                 весть ушла: записать метку
     --опись                                 строки «класс<TAB>МБ<TAB>чьё<TAB>решение» и итог
+    --крупнейшее                            одна строка: TOP_ROWS крупнейших мест (уборке по давлению)
     --предел-с N                            предел du описи, с (умолчание DU_LIMIT_S)
 
 Опись меряет только известные места — раздел «опись» tmp-sweep.yaml и создатели retention.yaml —
-`du -s` под nice/ionice и общим пределом; всё прочее — одной строкой «прочее»: занятое по df минус
+du под nice/ionice и общим пределом; всё прочее — одной строкой «прочее»: занятое по df минус
 измеренное. Обход `/` через du вешал слабый сервер (load 52, проверка здоровья без ответа).
 «Убирается само» — только место с уборщиком: выключенный выключатель места даёт «ждёт слова».
 """
@@ -118,7 +119,10 @@ def decide(pct, mark, now, max_pct, repeat_h, grow_pp=GROW_PP) -> Decision:
 
 
 def du_places(places: list, limit: float) -> tuple:
-    """КБ по местам, примечание о праве и места, которые du не успел за limit.
+    """КБ по местам, примечание о праве, места без замера и места, обойдённые за limit не целиком.
+
+    У обойдённого не целиком размер — сумма готовых подкаталогов: нижняя граница честнее, чем молчание, при
+    котором разросшийся /tmp уходил в «прочее». stdbuf — чтобы готовые строки не пропали в буфере снятого du.
 
     Место — отдельный du не дольше трети предела: одно огромное иначе уносит с собой измеренное, а
     вложенное в уже названное du вовсе не печатает — тома docker считались бы образами. Под
@@ -126,10 +130,12 @@ def du_places(places: list, limit: float) -> tuple:
     sudo, чтобы предел снимал сам du, а не только sudo над ним."""
     deadline = time.monotonic() + limit
     prefix, note, sizes, late = ("sudo", "-n"), "", {}, []
+    partial: list = []
 
     def measure(place: str) -> subprocess.CompletedProcess:
         share = max(0.1, min(deadline - time.monotonic(), limit / 3))
-        return subprocess.run([*prefix, *PRIORITY, "timeout", "-k", "5", f"{share:g}", "du", "-s", "-x", "-k", place],
+        return subprocess.run([*prefix, *PRIORITY, "timeout", "-k", "5", f"{share:g}", "stdbuf", "-oL",
+                               "du", "-d1", "-x", "-k", place],
                               capture_output=True, text=True, timeout=share + 30)
 
     for place in places:
@@ -140,13 +146,17 @@ def du_places(places: list, limit: float) -> tuple:
         if prefix and proc.returncode and proc.stderr.startswith("sudo:"):
             prefix, note = (), NOT_VISIBLE
             proc = measure(place)
-        for line in proc.stdout.splitlines():
-            kb, _, path = line.partition("\t")
-            if kb.isdigit() and path == place:
-                sizes[place] = int(kb)
-        if proc.returncode == 124 and place not in sizes:
+        rows = {path: int(kb) for kb, _, path in (line.partition("\t") for line in proc.stdout.splitlines())
+                if kb.isdigit()}
+        done = sum(kb for path, kb in rows.items() if os.path.dirname(path) == place)
+        if place in rows:
+            sizes[place] = rows[place]
+        elif proc.returncode == 124 and done:
+            sizes[place] = done
+            partial.append(place)
+        elif proc.returncode == 124:
             late.append(place)
-    return sizes, note, late
+    return sizes, note, late, partial
 
 
 def df_used_kb() -> int:
@@ -241,7 +251,8 @@ def inventory(sizes: dict, classes: list, used_kb: int) -> list:
     rows = []
     for place, klass, whose, decision in measured:
         nested = [p for p in places if inside(p, place) and not any(inside(p, q) and inside(q, place) for q in places)]
-        rows.append(Row(klass, (sizes[place] - sum(sizes[p] for p in nested)) // 1024, whose, decision))
+        # Обойдённое не целиком бывает меньше своих вложенных.
+        rows.append(Row(klass, max(0, sizes[place] - sum(sizes[p] for p in nested)) // 1024, whose, decision))
     rows = merge_classes(rows)
     top = [p for p in places if not any(inside(p, q) for q in places)]
     rest_mb = (used_kb - sum(sizes[p] for p in top)) // 1024
@@ -251,13 +262,15 @@ def inventory(sizes: dict, classes: list, used_kb: int) -> list:
 
 
 def survey(cfg: dict) -> tuple:
-    """(строки описи, примечание о праве, строка о не измеренном или пусто)."""
+    """(строки описи, примечание о праве, строка о не измеренном и измеренном не целиком или пусто)."""
     limit = float(argument("--предел-с")) if "--предел-с" in sys.argv else DU_LIMIT_S
     classes = load_classes(cfg)
-    sizes, note, late = du_places([c[0] for c in classes], limit)
-    names = dict.fromkeys(klass for place, klass, *_ in classes if place in late)
-    late_line = f"не измерено за {limit:g} с: {', '.join(names)}" if names else ""
-    return inventory(sizes, classes, df_used_kb()), note, late_line
+    sizes, note, late, partial = du_places([c[0] for c in classes], limit)
+    lines = []
+    for word, missed in (("измерено не целиком", partial), ("не измерено", late)):
+        names = dict.fromkeys(klass for place, klass, *_ in classes if place in missed)
+        lines += [f"{word} за {limit:g} с: {', '.join(names)}"] if names else []
+    return inventory(sizes, classes, df_used_kb()), note, "; ".join(lines)
 
 
 def gb(mb: float) -> str:
@@ -364,6 +377,12 @@ def listing(cfg: dict) -> int:
     return 0
 
 
+def biggest(cfg: dict) -> int:
+    rows, _, late_line = survey(cfg)
+    print("; ".join([f"крупнее всего: {_listing(rows[:TOP_ROWS])}", *([late_line] if late_line else [])]))
+    return 0
+
+
 def main() -> int:
     cfg = settings()
     mark_file = Path(config.heartbeat_dir()) / MARK_NAME
@@ -374,7 +393,10 @@ def main() -> int:
         return alarm(cfg, mark_file)
     if "--опись" in sys.argv:
         return listing(cfg)
-    print("ключи: --тревога --занято N --освобождено МБ | --отправлено --занято N | --опись [--предел-с N]",
+    if "--крупнейшее" in sys.argv:
+        return biggest(cfg)
+    print("ключи: --тревога --занято N --освобождено МБ | --отправлено --занято N | --опись [--предел-с N] | "
+          "--крупнейшее [--предел-с N]",
           file=sys.stderr)
     return EXIT_USAGE
 

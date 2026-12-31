@@ -617,7 +617,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "Судить согласие (train_consent.judge, release-train.py --согласие) можно свободно."
         )
 
-    защита = защищённая_цель(cmd)
+    защита = защищённая_цель(cmd, место=место)
     if защита:
         путь, глагол, беда = защита
         return deny(
@@ -633,6 +633,10 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "     HARNESS_DATA_DELETE_WHY='<его слово>' <команда>\n"
             + _как_просить(путь)
         )
+
+    не_видно = None if рассказ else unseen_goal_refusal(cmd, место)
+    if не_видно:
+        return deny(не_видно)
 
     тома = volume_wipe_refusal(cmd, вложенная, место) or live_project_refusal(cmd, место) or (
         None if вложенная else protected_refusal(cmd, место))

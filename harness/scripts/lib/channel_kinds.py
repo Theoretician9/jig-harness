@@ -34,7 +34,7 @@ def default_path() -> str:
 def load(path: str | None = None) -> dict:
     path = path or default_path()
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (OSError, yaml.YAMLError) as exc:
         raise ValueError(f"{path}: не читается ({exc})") from exc
     kinds = (data or {}).get("виды") if isinstance(data, dict) else None
@@ -193,6 +193,16 @@ def selftest() -> int:
                     [t for t in ("красных 0, но диспетчер упал", "красных 10", "красные: 2", "МЁРТВЫХ 2",
                                  "данные потеряны", "откат не помог", "не потеряна ли копия",
                                  "работа не потеряна, канал не работает") if not is_alarm(t)])
+        # Слова отказа берутся разбором двери ротации: свой список отстал бы от неё молча.
+        verdicts = (Path(__file__).resolve().parent / "warden_verdicts.sh").read_text(encoding="utf-8")
+        body = verdicts.partition("\nротация_разрешена() {")[2].partition("\n}\n")[0]
+        refusals = re.findall(r"printf 'нет: (.+?)\\n'", body)
+        cases.check("отказы двери ротации о передаче прочитаны", True, len(refusals) >= 3)
+        cases.check("БОЛЬНОЙ СЛУЧАЙ: отказ сменить сессию без передачи дел — не беда", [],
+                    [t for t in refusals if is_alarm(f"Смену сессии отменил: {t}. Контекст цел, работа не потеряна.")])
+        cases.check("тот же отказ рядом с бедой и похожие слова — беда", [],
+                    [t for t in (f"{'; '.join(refusals)}. Диспетчер упал", "ждать значит потерять данные")
+                     if not is_alarm(t)])
         cases.check("боевые данные: умолчание демона — служебное, сессии — ответ",
                     ("служебное", "ответ"), (real["умолчание"]["демон"], real["умолчание"]["сессия"]))
     print(f"channel_kinds --selftest: случаев {cases.paths}, неудач {cases.failures}")

@@ -468,7 +468,9 @@ def check_train(work: Path) -> None:
     report(train.refusal_reason({"состояние": "чек-лист"}) == "publish.sh: чек-лист",
            "К11 без находок — причина как раньше", train.refusal_reason({"состояние": "чек-лист"}))
     sent, cards = [], []
-    turn = types.SimpleNamespace(overruns=sent)  # весть ждёт конца хода: с отказом она одна
+    turn = object()
+    # Весть ждёт конца хода строкой журнала поезда; подставная запись не пускает пробу в боевой журнал.
+    train.record = lambda ctx, event, data: sent.append(data[train.OVERRUN_NEWS])
     train.card = lambda ctx, key, title, text: cards.append((key, text))
     output = ("замок 6г · типовая копия: шаг «постановка» — 3700 с\n"
               "замок 6г · типовая копия: превышение срока: всего 3832 с при сроке 3600 с "

@@ -80,6 +80,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import cards  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
+import gate_seconds  # noqa: E402
 import git_redirect  # noqa: E402
 import layout_lock  # noqa: E402
 import outgoing_secrets  # noqa: E402
@@ -517,7 +518,7 @@ def build_job(d: Door, req: Request, run_id: str, subject: str, package_sha: str
             "ступени": [{k: v for k, v in step.items() if k != "потолок_с"} for step in req.stages],
             "потолки_с": {step["имя"]: step["потолок_с"] for step in req.stages},
             "ждать_места_с": number(d.values, "RUNNER_WAIT_SEC", 120),
-            "среда": env, "семя": {},
+            "среда": {**env, **gate_seconds.environment(log_root(d), req.stages)}, "семя": {},
             "паспорт": build_passport({k: v for k, v in env.items() if k not in runner_conf()["среда"]["предмета"]})}
 
 

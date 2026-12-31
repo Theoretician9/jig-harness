@@ -149,8 +149,8 @@ def _dotenv(path: str) -> dict[str, str] | None:
 
 
 def _hidden_dotenv(path: str) -> bool:
-    """На месте .env канал, устройство или гнездо: значения есть, но не видны. Каталог compose пропускает сам."""
-    return os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path)
+    """.env есть, а значения не видны: нет права чтения, канал, устройство, гнездо. Каталог compose пропускает сам."""
+    return os.path.exists(path) and not os.path.isdir(path) and _dotenv(path) is None
 
 
 def _interpolated(text: str, values: dict[str, str]) -> str:

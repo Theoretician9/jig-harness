@@ -2,7 +2,8 @@
 """Проба хода второго сервера (scripts/lib/server_turn.py): ворота поезда и ворота пачки идут по очереди.
 
 Стенды — очереди (test_merge_queue_runner.py) и поезда (test_release_train.py), вторая сторона — живой процесс
-с её замком. Судится: собранная пачка ждёт один ход поезда; идущая доводится или, за пределом, уступает без вины
+с её замком. Судится: собранная пачка ждёт один ход поезда
+и добирает готовых, пока ждёт; идущая доводится или, за пределом, уступает без вины
 и один раз; срочная проходит всегда; пустой заход и пропуск «красные прошлого хода» хода не берут; поезд берёт
 сервер после чек-листа, отдаёт с концом зелёных ворот и ждёт пачку не дольше предела; убитый держатель никого не запирает; ключ 0
 возвращает прежнее поведение.
@@ -89,10 +90,11 @@ def turns(s: RunnerStand) -> list:
 
 
 def at_the_door(s: RunnerStand, proc: subprocess.Popen, sent: int = 0) -> bool:
-    """Пачка собрана и дошла до ворот (раунд начат), а новых заданий на runner нет: без ожидания поезда
+    """Пачка собрана и ждёт поезд (так сказано в её метке), а новых заданий на runner нет: без ожидания поезда
     задание уходит за секунды."""
     mark = mq.mq_dir(s) / "пачка-идёт.json"
-    reached = mq.wait_for(lambda: mark.exists() and (mq.read_json(mark) or {}).get("раунд"), 90, (proc,))
+    reached = mq.wait_for(lambda: mark.exists() and "поезда" in (mq.read_json(mark) or {}).get("причина_раунда", ""),
+                           90, (proc,))
     time.sleep(20)
     return bool(reached) and proc.poll() is None and len(s.received()) == sent
 
@@ -248,6 +250,98 @@ def case_turn_both_at_door(tmp: Path) -> None:
     check("(х8) смотрит поезд со своим замком, ждёт без него, входит с ним", ([True], [False], True),
           (looking, waiting, bool(server_turn.holders(logs, server_turn.PACK))))
     ctx.turn.close()
+
+
+def packs_of(s: RunnerStand, *branches: str) -> list:
+    """Состав пачки, в которой слита каждая из веток."""
+    return [rows[-1]["data"]["пачка"]["ветки"] if (rows := mq.rows_of(s, branch, "mq.слито")) else None
+            for branch in branches]
+
+
+def case_turn_waiting_pack_grows(tmp: Path) -> None:
+    # Поломка: состав закрыт до получения сервера — готовая ветка пропускает ход и едет следующим кругом.
+    print("(х9) пачка ждёт поезд, пришла ещё заявка — едут вместе, судится то дерево, что влито")
+    s = turn_stand(tmp, "х9", "20")
+    first, _ = branch_with(s, "h9", {"scripts/node_lib.py": GREEN_CHANGE.format("х9")})
+    train = holder(s.logs, server_turn.TRAIN)
+    procs = [mq.spawn(s, first, "--json")]
+    try:
+        check("(х9) пачка ждёт", True, at_the_door(s, procs[0]))
+        second, _ = branch_with(s, "h9b", {"a.txt": "подсела\n"})
+        procs.append(mq.spawn(s, second, "--json"))
+        mq.wait_for(lambda: len(mq.mq_names(s, "взяты")) == 2, 60, tuple(procs))
+        check("(х9) и с подсевшей ждёт дальше", True, at_the_door(s, procs[0]))
+    finally:
+        drop(train)
+    check("(х9) обе подачи — код 0", [0, 0], [mq.collect(proc)[0] for proc in procs])
+    check("(х9) в пачке обе", [[first, second]] * 2, packs_of(s, first, second))
+    check("(х9) задание одно, его предмет и влит", [s.sha()], [job.get("предмет") for job in s.received()])
+    s.finish()
+
+
+def case_turn_started_pack_closed(tmp: Path) -> None:
+    # Поломка: заявка подсела к пачке, чьи ворота уже идут, — влито дерево, которого никто не судил.
+    print("(х10) ворота пачки начались — новая заявка едет следующей")
+    s = turn_stand(tmp, "х10", "20", [{"sleep": 20}, {}])
+    first, _ = branch_with(s, "h10", {"scripts/node_lib.py": GREEN_CHANGE.format("х10")})
+    second, _ = branch_with(s, "h10b", {"a.txt": "опоздала\n"})
+    procs = [mq.spawn(s, first, "--json")]
+    check("(х10) ворота идут", True, mq.wait_for(lambda: len(s.received()) == 1, 120, tuple(procs)))
+    procs.append(mq.spawn(s, second, "--json"))
+    check("(х10) обе подачи — код 0", [0, 0], [mq.collect(proc)[0] for proc in procs])
+    check("(х10) пачки разные", [[first], [second]], packs_of(s, first, second))
+    s.finish()
+
+
+def case_turn_seats(tmp: Path) -> None:
+    # Поломки: подсевшие превышают потолок; к одиночке или срочной подсаживают; срочная садится ждать поезд; общий файл.
+    print("(х11) кого берёт ждущая пачка")
+    queue = unit_queue(tmp / "х11")
+    where = tmp / "х11-очередь"
+    queue.batch_size = lambda _: 3
+    queue.built_files = lambda *_: {}
+    queue.pack_files = lambda _ctx, branch, _exempt: {"общий"} if branch.startswith("о") else {branch}
+    queue.claim = lambda _ctx, name, request: types.SimpleNamespace(name=name, branch=request["ветка"], request=request,
+                                                                    done=False)
+    ctx = types.SimpleNamespace(queue_dir=where, project=tmp, pack_registries=())
+
+    def seated(head: dict, *waiting: dict) -> list:
+        for name in queue.list_names(where / "заявки"):
+            (where / "заявки" / name).unlink()
+        for number, request in enumerate(waiting, 2):
+            queue.write_json_atomic(where / "заявки" / f"{number}-1.json", {"дерево": "", **request})
+        (where / queue.URGENT_SIGN).write_text("знак", encoding="utf-8")
+        pack = [types.SimpleNamespace(name="1-1.json", branch=head["ветка"], request=head, done=False)]
+        return [entry.branch for entry in queue.claim_pack(ctx, pack)]
+
+    a, b, c = ({"ветка": name} for name in "абв")
+    check("(х11) потолок считает и сидящих", ["а", "б"], seated({"ветка": "г"}, a, b, c))
+    check("(х11) к одиночке и к срочной не садятся", ([], []),
+          (seated({"ветка": "г", "одна": True}, a), seated({"ветка": "г", "первой": True}, a)))
+    check("(х11) одиночка и срочная не садятся", ([], []),
+          (seated({"ветка": "г"}, {**a, "одна": True}), seated({"ветка": "г"}, {**a, "первой": True})))
+    check("(х11) общий файл с сидящей — мимо", ["а"], seated({"ветка": "о1"}, {"ветка": "о2"}, a))
+    check("(х11) знак срочной подсадка не снимает", True, (where / queue.URGENT_SIGN).exists())
+
+
+def case_turn_all_settled_yields(tmp: Path) -> None:
+    # Поломка: у ждущей пачки все заявки уже с итогом, выпуск просит замок — слиятель падает, очередь стоит.
+    print("(х12) уступать выпуску нечего: все заявки уже отложены")
+    queue = unit_queue(tmp / "х12")
+    pack = [types.SimpleNamespace(name="1-1.json", branch="а", done=False)]
+
+    def settled_then_yields(_ctx, entries, _info):
+        entries[0].done = True
+        raise queue.PackYields()
+
+    queue.run_pack = settled_then_yields
+    queue.mark_pack = lambda *_: None
+    try:
+        queue.run_pack_safely(types.SimpleNamespace(cut_by_train=False, cut_for=""), pack)
+        ended = "без падения"
+    except ValueError as exc:
+        ended = f"упал: {exc}"
+    check("(х12) слиятель жив", "без падения", ended)
 
 
 # publish.sh стенда: стадии чек-листа, ожидания и ворот — как у настоящего, после ворот ещё «сборка» 6 с.
@@ -420,6 +514,8 @@ def case_turn_waits_before_typical(root: Path) -> None:
 
 CASES = (case_turn_pack_waits, case_turn_pack_yields_once, case_turn_pack_finishes, case_turn_urgent_passes,
          case_turn_urgent_cuts_waiting, case_turn_off, case_turn_one_train, case_turn_both_at_door,
+         case_turn_waiting_pack_grows, case_turn_started_pack_closed, case_turn_seats,
+         case_turn_all_settled_yields,
          case_turn_until_gates_end, case_turn_not_taken, case_turn_train_killed, case_turn_waits_pack,
          case_turn_waits_before_typical)
 

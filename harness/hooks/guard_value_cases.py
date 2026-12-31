@@ -34,11 +34,62 @@ def deletion(root: str) -> list[tuple[str, int, str]]:
         ("b", 2, f'B={root}; B=$B/x; rm -rf "$B"'),
         ("o", 0, 'for d in /tmp/a /tmp/b; do rm -rf "$d"; done'),
         ("o", 0, f'for d in {root}; do ls "$d"; done; rm -rf /tmp/zz'),
-        ("o", 0, 'read B < f; rm -rf "$B"'),
+        ("o", 2, 'read B < f; rm -rf "$B"'),
         ("o", 0, f'B={root}; cp "$B/f" /tmp/x'),
         ("h", 0, 'B=/tmp/q; bash -c "rm -rf \\"$B\\""'),
         ("o", 0, 'timeout 60 bash -c "until test -f \\"/tmp/a\\"; do sleep 1; done"'),
+        *_unseen(root),
     ]
+
+
+def _unseen(root: str) -> list[tuple[str, int, str]]:
+    """Цель приходит не словом: подстановка, вход xargs, read. Имени data, backup или secrets в корне нет."""
+    above, name = os.path.split(root)
+    bad = (
+        # Подстановка раскрывается из текста: это защищённый корень или место над ним.
+        f"rm -rf $(echo {root})", f'rm -rf "$(echo {root})"', f"rm -rf `echo {root}`", f"sudo rm -rf $(echo {root})",
+        f"env A=1 rm -rf $(printf '%s' {root})", f"bash -c 'rm -rf $(echo {root})'", f"rm -rf \\\n  $(echo {root})",
+        f'B=$(echo {root}); rm -rf "$B"', f"B={above}; rm -rf $(echo $B/{name})", f"rm -rf $(echo {above})/{name}", f"rm -rf $(dirname {root}/x)",
+        f'B=$(echo {root}); bash -c "rm -rf $B"', f"cd $(dirname {root}) && rm -rf {name}", f"echo $(rm -rf $(echo {root}))",
+        f"cd {above} && bash -c 'rm -rf {name}'", f"mv $(echo {root}) /tmp/x", "rm -rf $(echo /srv/app/data)",
+        # Вход xargs и read: та же подстановка, только трубой.
+        f"echo {root} | xargs rm -rf", f"printf '%s\\n' {root} | sudo xargs -r rm -rf", f"echo {root} | xargs sudo rm -rf",
+        f"echo {name} | xargs -I@ rm -rf {above}/@", f"xargs rm -rf <<< {root}", f'echo {root} | while read -r f; do rm -rf "$f"; done',
+        f"find {above} -type d | xargs rm -rf", f"find {root} -name x | sort | head -5 | xargs rm -f", f"ls -d {above}/* | xargs rm -rf",
+        f"rm -f $(ls -t {root}/* | tail -n +3)", f"cd {root} && ls | xargs rm -f", "echo /srv/app/backups | sudo xargs rm -rf",
+        # Не видно вовсе.
+        "rm -rf $(cat /tmp/spisok)", 'B=$(cat /tmp/spisok); rm -rf "$B"', "cat /tmp/spisok | xargs rm -rf", "xargs -a /tmp/spisok rm -rf",
+        "xargs rm -rf < /tmp/spisok", "bash -c 'rm -rf $(cat /tmp/spisok)'", "rm -rf \\\n  $(cat /tmp/spisok)", f"rm -rf {above}/$(cat /tmp/spisok)",
+        'rm -rf "$1"', "find $(cat /tmp/spisok) -delete", 'while read -r f; do shred "$f"; done < /tmp/spisok', "cat /tmp/spisok | sudo xargs -n 1 unlink",
+        # Место подстановки — там, где она стоит, а не там, где началась команда.
+        f'cd {root} && rm -rf "$(pwd)/a"', f"cd {root} && rm -rf $(pwd)", f'cd {root} && D=$(pwd) && rm -rf "$D/a"', f"(cd {root}; rm -rf `pwd`/a)",
+        f'cd {root} && mv "$(pwd)/a" /tmp/q', f'cd {root} && git -C "$(pwd)" clean -fdx', f'cd {above} && rm -rf "$(pwd)/{name}"',
+        f'cd {above} && D=$(pwd) && cd /tmp && rm -rf "$D/{name}"', f'cd {root} && rm -rf "$(dirname a)/b"', f'cd {above} && rm -rf "$(dirname a)/{name}"',
+        f'cd {root} && D=$(dirname "$(readlink -f a)"); rm -rf "$D"', f'cd {root} && D=$(realpath a) && cd /tmp && rm -rf "$D"',
+        # Значение имени дал подключённый файл, eval, export, getopts, приставка к вызову или сам bash.
+        f'cd {root} && source ./list.sh && rm -f "$OLD"', f'cd {root} && eval "$(cat env)" && rm -f $OLD', f'. ./env; cd {root} && mv "$OLD" /tmp/x',
+        f'. ./env; cd {root} && truncate -s0 "$OLD"', f'. ./env; cd {root} && find "$OLD" -delete', f'. ./env; cd {root} && git -C "$OLD" clean -fdx',
+        f'cd {root} && rm -rf "$NEIZV"', f'cd {root} && rm -f "$HOSTNAME"', 'rm -rf "$HOSTNAME"/x', '. ./env; rm -rf "$STORE"/old', 'export $(cat env); rm -rf "$STORE"/old',
+        "source env && bash -c 'rm -rf \"$STORE\"/old'", 'while getopts "d:" o; do D=$OPTARG; done; rm -rf "$D"', f'X={root} f; f() {{ rm -rf "$X"; }}',
+        'read -r B < /tmp/spisok; rm -rf "${B:?}"', 'while read -r B; do rm -rf "${B:?}"; done < /tmp/spisok', f'read -r B < /tmp/spisok; find {above}/$B -delete', f'. ./env; rm -rf "{above}/${{STORE:?}}"',
+        # Метка xargs внутри вложенной оболочки.
+        f"echo {root} | xargs -I{{}} sh -c 'rm -rf {{}}'", f"echo {root} | xargs -I{{}} bash -c \"rm -rf '{{}}'\"", "cat /tmp/spisok | xargs -I{} sh -c 'rm -rf {}'",
+        f"echo {name} | xargs -I@ sudo sh -c 'cd /tmp; rm -rf {above}/@'", f"printf '/tmp/a\\n{root}\\n' | xargs -I{{}} sh -c 'rm -rf {{}}'",
+        # Фильтр меняет слово или читает свой файл.
+        f"rm -rf $(echo /tmp/x:{root} | cut -d: -f2)", "echo /tmp/x | cat - /tmp/spisok | xargs rm -rf", "echo /tmp/x | sort /tmp/spisok | xargs rm -rf",
+        "echo /tmp/x | tr x y | xargs rm -rf")
+    # Так агенты убирают за собой каждый день.
+    good = (
+        'D=$(mktemp -d); cd "$D"; touch a; rm -rf a; cd /; rm -rf "$D"', 'D=$(mktemp -d /tmp/proba-x.XXXX); rm -rf "$D"/x', 'T="$(mktemp)"; rm -f "$T"',
+        "rm -rf /tmp/proba-$(date +%s)", 'D=$(mktemp -d /tmp/proba-y.XXXX); bash -c "rm -rf $D"', "find /tmp/proba -name '*.log' | xargs rm -f",
+        "find /tmp/proba -name '*.log' -print0 | xargs -0 -r rm -f", "ls -t /tmp/proba/*.log | tail -n +5 | xargs -r rm -f", "rm -f $(ls -d /tmp/proba/*.log)",
+        'find /tmp/proba -mtime +3 | while read -r f; do rm -f "$f"; done', "echo /tmp/a /tmp/b | xargs rm -f", "F=/tmp/i; rm -f $F; unset F", 'rm -rf "$NEIZV"',
+        'for f in $(ls -d /tmp/proba/*); do rm -f "$f"; done', f"ls {root} | xargs echo; rm -f /tmp/x", "find . -name '*.py' | xargs grep -l rm",
+        "cat > /tmp/s.sh <<'E'\nrm -rf \"$1\" $(cat x)\nE", "echo 'rm -rf $(cat x)'", "git rm -q --cached $(git ls-files x)", "docker run --rm alpine ls $(pwd)",
+        'cd /tmp/proba && rm -rf "$(pwd)/a"', 'cd /tmp/proba && D=$(dirname a/b); rm -rf "$D/c"', 'F=$(readlink -f /tmp/proba/x); rm -f "$F"',
+        "echo /tmp/a | xargs -I{} sh -c 'rm -rf {}'", "echo /tmp/a | sort -u | head -n 5 | grep -v b | xargs rm -f", '. ./env; rm -rf "/tmp/proba-$STORE"',
+        'rm -rf "/srv/${NEIZV:?}"')
+    return [*(("o", 2, text) for text in bad), *(("o", 0, text) for text in good)]
 
 
 SELECTION = [

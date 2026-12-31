@@ -791,7 +791,7 @@ def _текст_печати(argv: list[str]) -> str:
         return " ".join(слова)
     if слова and "%" in слова[0]:
         слова = слова[1:]
-    return "\n".join(слова)
+    return "\n".join(слова).replace("\\n", "\n")
 
 
 def _читает_вход(argv: list[str]) -> bool:
@@ -999,6 +999,7 @@ _ПЕРЕМЕННАЯ = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _EXPANSION = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_]\w*)(?:(?P<op>:?[-?=+]|%%?|##?)(?P<word>[^{}]*))?\}"
                         r"|(?P<plain>[A-Za-z_]\w*))")
 _UNSET = object()           # имя заведомо не задано: ${имя:-слово} даёт слово
+_MAX_WORD = 20_000          # знаков в слове после подстановки
 _MAX_READINGS = 200         # прочтений одного звена: цикл по сотням имён судится первыми
 # Значения переменных команды, внутри которой идёт вложенная (bash -c "…$B…"): ведёт nested_values.
 OUTER_VALUES: dict[str, list] = {}
@@ -1036,13 +1037,27 @@ def _значения_в_команде(cmd: str, звенья: list[dict]) -> d
             continue
         if значение not in значения.setdefault(имя, []):
             значения[имя].append(значение)
+    # Подключённый файл или eval дают значение любому имени, приставка к вызову (`X=… функция`) — своему.
+    любому = any(_sets_unseen_names(звено["argv"]) for звено in звенья)
+    приставки = {имя for звено in звенья if звено["argv"] for имя in звено["env"]}
+    for m in _EXPANSION.finditer(cmd) if любому or приставки else ():
+        имя = m["braced"] or m["plain"]
+        if (любому or имя in приставки) and имя not in значения and имя not in os.environ and not имя.startswith("__"):
+            значения[имя] = [None]
     return значения
+
+
+def _sets_unseen_names(argv: list[str]) -> bool:
+    """Даёт ли звено значения именам, которых в нём не видно: source, eval, getopts, `export $(cat .env)`."""
+    return argv[:1] in ([["."], ["source"], ["eval"], ["getopts"]]) or argv[:1] != [] and argv[0] in _ОБЪЯВЛЕНИЯ and any(
+        re.search(r"[$`]", word) and not _ПРИСВАИВАНИЕ.match(word) for word in argv[1:])
 
 
 class nested_values:
     """Пока судится вложенная команда, переменные внешней видны ей: "$B" раскроет ещё внешняя оболочка."""
 
     def __init__(self, cmd: str):
+        cmd = _plain_text(cmd)
         self.values = _значения_в_команде(cmd, _звенья(cmd))
 
     def __enter__(self):
@@ -1062,7 +1077,7 @@ def _readings(words: list[str], values: dict[str, list]) -> list[dict]:
     while queue:
         for m in _EXPANSION.finditer(queue.pop() or ""):
             name, known = m["braced"] or m["plain"], values.get(m["braced"] or m["plain"])
-            if known is None and name not in os.environ and re.fullmatch(":?[-=+]", m["op"] or ""):
+            if (known or [None]) == [None] and name not in os.environ and re.fullmatch(":?[-=+]", m["op"] or ""):
                 choices[name] = [None, _UNSET]
             elif known and name not in choices:
                 choices[name] = known
@@ -1095,7 +1110,8 @@ def _подставить(токен: str, значения: dict) -> str:
 
     for _ in range(5):
         новый = _EXPANSION.sub(value, токен)
-        if новый == токен:
+        # Значение, которое называет само себя («T=$T/a:$T/b»), растёт в разы за проход: путь такой длины — не путь.
+        if новый == токен or len(новый) > _MAX_WORD:
             break
         токен = новый
     return токен

@@ -359,6 +359,51 @@
     пинок да  0   "пинок только что (0с) — давит"
     пинок нет 120 "граница принадлежит разрешению: ровно 120с не давит"
 
+    # ── метки с выдержкой и загрузка машины ──────────────────────────────────
+    # БОЛЬНОЙ СЛУЧАЙ (находка копии сети): смена получила пинок, машина ушла в
+    # перезагрузку, и метка прошлой загрузки погасила первый пинок после подъёма —
+    # новая смена осталась у пустого приглашения. Зовутся боевые функции; время
+    # работы машины подставное, иначе исход решала бы сама машина.
+    boot_case() {  # $1=ждём $2=возраст метки, с $3=машина работает, с $4=действие $5=имя случая
+        local dir got pane=claude
+        # Для вести «агента нет» в панели оболочка дольше порога и живой человек за клиентом.
+        [ "$4" != panel_watch ] || pane=bash
+        dir=$(mktemp -d)
+        got=$(
+            # shellcheck disable=SC1091
+            source "$HARNESS_SCRIPTS/lib/warden_channel.sh"
+            LOG_DIR="$dir" KICK_STAMP="$dir/kick.stamp" ROTATION_FLAG="$dir/flag" WARDEN_UPTIME_FILE="$dir/uptime"
+            HARNESS_SCRIPTS="$dir" AGENT_WAKE_DELAY=0 AGENT_DEAD_COOLDOWN_MIN=120 TMUX_SESSION=проба AGENT_USER=проба
+            OWNER_WAITING=0 AGENT_DEAD_MIN=15 AGENT_DEAD_RESPECT_ATTACHED=1 AGENT_ATTACHED_IDLE_MIN=10
+            echo $(( $(date +%s) - 3600 )) > "$dir/agent-pane.since"
+            [ "$3" = нет ] || printf '%s.00 1.00\n' "$3" > "$dir/uptime"
+            touch -d "@$(( $(date +%s) - $2 ))" "$dir/kick.stamp" "$dir/agent-pane.told"
+            pane_cmd() { echo "$pane"; }
+            pane_command() { : > "$dir/acted"; }
+            tg_send() { : > "$dir/acted"; }
+            tmux() { case "$1" in list-clients) echo клиент ;; display-message) date +%s ;; esac; }
+            early_exit_alarm() { :; }
+            pane_log_trim() { :; }
+            rotation_flag_read() { :; }
+            rotation_flag_clear() { :; }
+            shift_report_words() { :; }
+            jlog() { :; }
+            "$4" >/dev/null 2>&1 || true
+            [ -e "$dir/acted" ] && echo да || echo нет
+        ) || true
+        rm -rf "$dir"
+        hold_case "$1" "$got" "$5"
+    }
+    hold_case() {  # $1=ждём $2=вышло $3=имя случая
+        if [ "$2" = "$1" ]; then printf '  ок    %s\n' "$3"
+        else printf '  ПЛОХО %s: ждали «%s», получили «%s»\n' "$3" "$1" "$2"; ok_flag=0; fi
+    }
+    boot_case да  60 30   подхватить_работу "БОЛЬНОЙ СЛУЧАЙ: пинок 60с назад, машина поднялась 30с назад — новой смене пинок подан"
+    boot_case нет 60 3600 подхватить_работу "пинок 60с назад в этой же загрузке — повтор не подаём"
+    boot_case нет 60 нет  подхватить_работу "время работы машины не прочлось — судим по одному возрасту"
+    boot_case да  600 300   panel_watch "весть «агента нет» сказана до загрузки — после неё говорим снова"
+    boot_case нет 600 86400 panel_watch "весть «агента нет» сказана 10 мин назад в этой же загрузке — не повторяем"
+
     # ── что именно говорит пинок поднятой сессии ─────────────────────────────
     # БОЛЬНОЙ СЛУЧАЙ 13.09.2026: текст ставил входящие ПЕРЕД работой, и сессия
     # после подъёма бралась за последнее сообщение владельца вместо своего

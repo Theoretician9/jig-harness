@@ -20,7 +20,7 @@ LIB = "scripts/lib/"
 # Прежние точки входа идут в этом порядке, новая встаёт следом по имени: дописывать её сюда не нужно.
 ORDER = ("harness/demons/session-warden.sh", "scripts/tg-dispatcher.sh", "scripts/publish.sh",
          "scripts/update.py", "scripts/merge-queue.py", "scripts/hooks/guard_bash.py", "scripts/acceptance.py")
-ENTRY_DIRS = ("harness/demons", "scripts", "scripts/hooks")
+ENTRY_DIRS = ("harness/demons", "scripts", "scripts/hooks", "scripts/lib")   # в lib — библиотеки двери выката
 # Раскладчик живёт только в пакете, а его части — в scripts/lib проекта и пакета. Корень для него — каталог
 # harness пакета; в проекте файла нет, поэтому гейты, обходящие PARTS, его точку входа не ищут,
 # а пробы его частей названы в release-train.yaml, «входы_проб».

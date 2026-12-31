@@ -85,6 +85,9 @@ lines_in() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 send() {  # $1 = держится ли лимит (0/1), $2 = режим curl, дальше доводы двери; печатает код
     local limit="$1" mode="$2" rc=0; shift 2
     : > "$CURL_LOG"
+    # Без файла метки дверь судью не зовёт: лимит стенда — это и файл, и ответ судьи.
+    rm -f "$LOG/лимит-подписки.состояние"
+    [ "$limit" != 1 ] || : > "$LOG/лимит-подписки.состояние"
     env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
         PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" STAND_TEXT_LOG="$TEXT_LOG" STAND_CURL_MODE="$mode" \
         STAND_LIMIT="$limit" HARNESS_HOME="$STAND" LOG_DIR="$LOG" PROJECT_DIR="$STAND_PROJECT" \

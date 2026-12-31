@@ -2,7 +2,8 @@
 # Исполняется в пространстве имён update.py (exec), а не импортом: имена частей и точки
 # входа общие, и подмена update.<имя> в пробе видна каждой части.
 
-LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure")
+# left — положено укладкой мимо описи (настройки, скилы), но дверь хука копии этого не признаёт.
+LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure left", defaults=((),))
 # Замок обёртки ждёт до 300 с, остальное — хуки копии.
 LAYOUT_COMMIT_TIMEOUT_SEC = 900
 # Чужой index.lock (git status сессии копии, её коммит) ждём, но не снимаем; срок общий на заготовки
@@ -96,6 +97,75 @@ def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env:
                    if p in dirty and blob == layout_manifest.project_blob(str(project), real, p)}
     edited = sorted(p for p in {**parsed.body, **parsed.kept} if p in dirty and p not in chosen)
     return sorted(chosen), edited
+
+
+def _laid_beside_manifest(path: str) -> bool:
+    """Живая настройка или собранный скил: укладка их пишет, а в описи их нет. Записи установки
+    (живая проверка, карантин) ведут свои механизмы, у карантина свой коммит."""
+    return (path.startswith(("harness/config/", "harness/skills/")) and not path.endswith(".layout-tmp")
+            and layout_manifest.forbidden_tier(path) == 1
+            and path not in ("harness/config/live-check-state.yaml", "harness/config/gates-quarantine.yaml"))
+
+
+def _laid_steps(archive: Path, paths: list) -> dict:
+    """Путь → {(было, стало)}, записанные укладками этого проекта; «-» — файла не было."""
+    named = re.match(layout_journal.ARCHIVE_NAME % ".+", Path(archive).name)
+    journals = [layout_journal.read_journal(archive)[0]]
+    if named:
+        journals += [journal for _, journal, _ in
+                     layout_journal._journals(str(Path(archive).parent), named.group(1))]
+    steps = {path: set() for path in paths}
+    for action in (action for journal in journals if journal for action in journal.actions):
+        if action.done and action.path in steps and action.kind in ("перекрыт", "положен-новый"):
+            steps[action.path].add((action.was, action.now))
+    return steps
+
+
+def _setting_step_is_layout(project: Path, path: str, was: str, now: str, env: dict) -> bool:
+    """Журнал пишет разницу «до → после» и ловит правку, сделанную копией во время укладки. Сама
+    укладка либо кладёт версию выпуска, либо дописывает ключи выпуска: шаг повторяется и сверяется
+    целиком. Выпуски — новые первыми: догоняемый шаг сделал прежний."""
+    import live_settings
+    source = пакет() / path
+    releases = list(dict.fromkeys(blob for blob, _ in live_settings.versions(source)))
+    if now in releases:
+        return True
+
+    def text(folder: Path, blob: str) -> str:
+        shown = subprocess.run(["git", "cat-file", "blob", blob], cwd=str(folder), env=env,
+                               capture_output=True, timeout=120)
+        return shown.stdout.decode("utf-8", errors="replace")
+    file = project / path
+    before = text(project, was)
+    after = (file.read_text(encoding="utf-8", errors="replace")
+             if layout_manifest.git_blob(str(file)) == now else text(project, now))
+    return any(live_settings.appended_from(before, after, text(source.parent, blob)) for blob in releases)
+
+
+def _settings_and_skills(project: Path, archive: Path, dirty: dict, env: dict) -> tuple:
+    """Грязные настройки и скилы → (положенное укладкой, правленное копией).
+
+    Своё укладки — путь от HEAD до диска из одних её шагов: правка копии, бывшая до укладки, этот
+    путь рвёт, а оставленное прошлой укладкой догоняется."""
+    real = os.path.realpath(str(project))
+    paths = sorted(path for path in dirty if _laid_beside_manifest(path))
+    head, steps, laid = _head_blobs(project, paths, env), _laid_steps(archive, paths), []
+    for path in paths:
+        disk = layout_manifest.project_blob(str(project), real, path)
+        reached = [head.get(path, "-")]
+        for blob in reached:
+            reached += [now for was, now in sorted(steps[path]) if was == blob and now not in reached and (
+                path.startswith("harness/skills/") or _setting_step_is_layout(project, path, was, now, env))]
+        if disk is not None and disk in reached:
+            laid.append(path)
+    return laid, [path for path in paths if path not in laid]
+
+
+def _door_accepts(project: Path, archive: Path, path: str) -> bool:
+    """Признаёт ли хук этот путь укладкой: один непризнанный гонит полными гейтами весь коммит, а они
+    дольше LAYOUT_COMMIT_TIMEOUT_SEC."""
+    blob = layout_manifest.git_blob(str(project / path))
+    return not layout_journal.layout_commit_refusal(str(archive), {}, [("M", blob, path)])
 
 
 def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, env: dict):
@@ -206,18 +276,24 @@ def commit_layout(project, manifest, archive, message, rollback=False, only=None
         if refused:
             return LayoutCommit(False, [], [], refused)
         paths, edited = _layout_commit_paths(project, parsed, archive, dirty, env)
+        laid, own = _settings_and_skills(project, archive, dirty, env)
+        # Откат возвращает настройки по журналу, их отобрал _returned_as_committed.
+        accepted = [] if rollback else [path for path in laid if _door_accepts(project, archive, path)]
+        paths = sorted({*paths, *accepted})
+        edited = sorted({*edited, *own} - {*paths})
+        left = sorted({*laid} - {*paths})
         if only is not None:
             paths = [path for path in paths if only(path)]
         if not paths:
-            return LayoutCommit(True, [], edited, "")
+            return LayoutCommit(True, [], edited, "", left)
         with _systemctl_without_units(env) if rollback else contextlib.nullcontext(env) as commit_env:
             done = _run_layout_commit(project, paths, dirty, message, commit_env)
     except (OSError, subprocess.SubprocessError) as trouble:
         return LayoutCommit(False, [], [], f"коммит не запущен: {trouble}")
     if done.returncode in (0, 3):   # 3 — коммит в истории, сообщение не то: историю не правим
-        return LayoutCommit(True, paths, edited, "" if done.returncode == 0 else done.stderr.strip())
+        return LayoutCommit(True, paths, edited, "" if done.returncode == 0 else done.stderr.strip(), left)
     tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-20:])
-    return LayoutCommit(False, paths, edited, f"код {done.returncode}: {tail}")
+    return LayoutCommit(False, paths, edited, f"код {done.returncode}: {tail}", left)
 
 
 def _git_env() -> dict:
@@ -296,6 +372,8 @@ def _layout_commit_words(commit, new_commit: str, archive: Path) -> str:
     if commit is None:
         return ""
     words = _edited_words(commit.edited)
+    if commit.left:
+        words += f" Положены обновлением и не закоммичены: {_named(commit.left)}."
     if commit.ok:
         return words
     count = len(commit.paths)
@@ -311,7 +389,7 @@ def _layout_commit_summary(commit) -> dict:
         return {"ок": False, "закоммичено": [], "незакоммичено": 0, "правлены копией": [],
                 "беда": "коммит укладки не запускался"}
     return {"ок": commit.ok, "закоммичено": commit.paths if commit.ok else [],
-            "незакоммичено": 0 if commit.ok else len(commit.paths),
+            "незакоммичено": len(commit.left) + (0 if commit.ok else len(commit.paths)),
             "правлены копией": commit.edited, "беда": commit.failure}
 
 

@@ -576,13 +576,36 @@ fi
     done < <(db_entries "$BACKUP_DBS")
 }
 
+# Архив шага в $DEST; отказ шага — в FAILURES. Имя архива получает только целый: собранный не весь
+# лежит рядом как .НЕПОЛНЫЙ, прежний целый под этим именем не тронут.
+# Код 1 у tar — «файл изменился во время чтения»: журналы и память пишутся и ночью, такой архив годен.
+# Код 2 даёт и один нечитаемый файл, и кончившийся диск: различает их листинг.
+pack_archive() { # $1 = подпись шага, $2 = имя архива, дальше — доводы tar
+    local title="$1" archive="$DEST/$2" draft="$DEST/$2.НЕПОЛНЫЙ" rc=0 errors skipped
+    shift 2
+    errors=$(LC_ALL=C.UTF-8 LANGUAGE='' tar -czf "$draft" "$@" 2>&1 >/dev/null) || rc=$?
+    if ! tar -tzf "$draft" >/dev/null 2>&1; then
+        say "$title — архив НЕ собрался (код tar $rc) или не листается"
+        rm -f "$draft"
+    elif [ "$rc" -gt 1 ]; then
+        # Имена в журнал не идут: имя файла само бывает ключом доступа (И-3).
+        skipped=$(grep -cE ': (Cannot |Read error)' <<< "$errors" || true)
+        say "$title — собрано НЕ ВСЁ (код tar $rc): пропущено $skipped; остальное — $2.НЕПОЛНЫЙ, целой копией не считается. Искать: find <каталог> ! -readable"
+    elif mv "$draft" "$archive"; then
+        say "$title → $(du -h "$archive" | cut -f1) (tar -tzf — OK)"
+        return 0
+    fi
+    FAILURES=$((FAILURES + 1))
+}
+
 # База продукта по данным установки, когда BACKUP_DBS пуст. Продукт с базой
 # работает и тогда, когда этот список забыт: команду дампа уже называет ключ
 # STACK_DB_DUMP_CMD (дамп двери выката перед миграциями), а без него — служба
 # postgres в compose каталога PRODUCT_PATH, по той же заготовке
 # scripts/stack-template.py, что предлагает этот ключ при установке.
 # Ставит PRODUCT_DB_ENTRY («product=команда», пусто — базы не найдено) и
-# PRODUCT_DB_SOURCE (откуда команда или почему её нет).
+# PRODUCT_DB_SOURCE (откуда команда или почему её нет). Код ≠ 0 — compose не прочитан:
+# есть ли в нём база, неизвестно, и «базы нет» говорить нельзя.
 STACK_TEMPLATE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/stack-template.py"
 база_продукта() {
     PRODUCT_DB_ENTRY=""
@@ -593,14 +616,19 @@ STACK_TEMPLATE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/st
     if [ -z "${PRODUCT_PATH:-}" ]; then
         PRODUCT_DB_SOURCE="BACKUP_DBS, STACK_DB_DUMP_CMD и PRODUCT_PATH пусты"; return
     fi
-    local cmd
-    cmd=$(python3 "$STACK_TEMPLATE" "$PRODUCT_PATH" 2>/dev/null | python3 -c '
+    local cmd blank
+    # Текст ошибки разбора в журнал не идёт: он цитирует compose, а там бывают пароли.
+    if ! blank=$(python3 "$STACK_TEMPLATE" "$PRODUCT_PATH" 2>/dev/null); then
+        PRODUCT_DB_SOURCE="compose $PRODUCT_PATH не прочитан, причину назовёт python3 $STACK_TEMPLATE $PRODUCT_PATH"
+        return 1
+    fi
+    cmd=$(python3 -c '
 import re, sys
 for line in sys.stdin:
     m = re.match(r"# STACK_DB_DUMP_CMD=\"((?:[^\"\\]|\\.)*)\"", line)
     if m:
         print(re.sub(r"\\(.)", r"\1", m.group(1)))
-' || true)
+' <<< "$blank" || true)
     if [ -n "$cmd" ]; then
         PRODUCT_DB_ENTRY="product=$cmd"; PRODUCT_DB_SOURCE="служба postgres в compose $PRODUCT_PATH"
     else
@@ -654,14 +682,17 @@ FAILURES=0
 if git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
     # Целостность — фактом, не заявлением: bundle verify стоит секунду, а
     # битый бэкап, найденный в момент восстановления, стоит всего.
-    if git -C "$PROJECT_DIR" bundle create "$DEST/project.bundle" --all 2>/dev/null \
-       && git -C "$PROJECT_DIR" bundle verify "$DEST/project.bundle" >/dev/null 2>&1; then
+    # Имя даёт mv после проверки: повтор в ту же минуту пишет в каталог, где уже лежит целый bundle.
+    BUNDLE_DRAFT="$DEST/project.bundle.НЕПОЛНЫЙ"
+    if git -C "$PROJECT_DIR" bundle create "$BUNDLE_DRAFT" --all 2>/dev/null \
+       && git -C "$PROJECT_DIR" bundle verify "$BUNDLE_DRAFT" >/dev/null 2>&1 \
+       && mv "$BUNDLE_DRAFT" "$DEST/project.bundle"; then
         say "1. git bundle: $(du -h "$DEST/project.bundle" | cut -f1) (bundle verify — OK)"
     else
         # Пустой репозиторий (ни одного коммита) тоже сюда попадает — bundle
         # нечего паковать; след обязателен, падение не нужно.
         say "1. git bundle НЕ создан или не прошёл verify (репо пустое или битое) — смотрите git -C $PROJECT_DIR log"
-        rm -f "$DEST/project.bundle"
+        rm -f "$BUNDLE_DRAFT"
         FAILURES=$((FAILURES + 1))
     fi
 else
@@ -674,15 +705,7 @@ for p in "память" "docs/handover" "STATE.md" "dev-map.yaml" "MEMORY.md" "C
     [ -e "$PROJECT_DIR/$p" ] && TAR_LIST+=("$p")
 done
 if [ "${#TAR_LIST[@]}" -gt 0 ]; then
-    # tar -tzf после сборки: архив обязан листаться, иначе это не бэкап.
-    if tar -C "$PROJECT_DIR" -czf "$DEST/state.tar.gz" "${TAR_LIST[@]}" 2>/dev/null \
-       && tar -tzf "$DEST/state.tar.gz" >/dev/null 2>&1; then
-        say "2. состояние: ${TAR_LIST[*]} → $(du -h "$DEST/state.tar.gz" | cut -f1) (tar -tzf — OK)"
-    else
-        say "2. tar состояния НЕ собрался или не листается"
-        rm -f "$DEST/state.tar.gz"
-        FAILURES=$((FAILURES + 1))
-    fi
+    pack_archive "2. состояние: ${TAR_LIST[*]}" state.tar.gz -C "$PROJECT_DIR" "${TAR_LIST[@]}"
 else
     say "2. состояния ещё нет (ни памяти, ни handover) — нормально до первой сессии"
 fi
@@ -693,15 +716,8 @@ fi
 # в пустоту. Корень — тот же, что у приборов (live_check_trace_root в config.py).
 TRACE_ROOT="${LIVE_CHECK_TRACE_ROOT:-$LOG_DIR/живая-проверка}"
 if [ -d "$TRACE_ROOT" ]; then
-    if tar -C "$(dirname "$TRACE_ROOT")" -czf "$DEST/live-check-traces.tar.gz" \
-            "$(basename "$TRACE_ROOT")" 2>/dev/null \
-       && tar -tzf "$DEST/live-check-traces.tar.gz" >/dev/null 2>&1; then
-        say "2б. следы живой проверки: $TRACE_ROOT → $(du -h "$DEST/live-check-traces.tar.gz" | cut -f1) (tar -tzf — OK)"
-    else
-        say "2б. tar следов живой проверки ($TRACE_ROOT) НЕ собрался или не листается"
-        rm -f "$DEST/live-check-traces.tar.gz"
-        FAILURES=$((FAILURES + 1))
-    fi
+    pack_archive "2б. следы живой проверки: $TRACE_ROOT" live-check-traces.tar.gz \
+        -C "$(dirname "$TRACE_ROOT")" "$(basename "$TRACE_ROOT")"
 else
     say "2б. следов живой проверки нет ($TRACE_ROOT) — нормально до первой проверки"
 fi
@@ -726,27 +742,21 @@ if [ "${#MESSAGE_LIST[@]}" -gt 0 ]; then
         MESSAGE_SKIP+=(--exclude=inbox/файлы)
         MESSAGE_NOTE="$MESSAGE_NOTE; inbox/файлы НЕ в копии: входящие ${INBOX_MB} МБ больше предела $INBOX_MAX_MB МБ"
     fi
-    # Код 1 у tar — «файл изменился во время чтения»: журналы пишутся и ночью,
-    # годность такого архива решает листинг. Отказ — код 2 и выше.
-    MESSAGE_RC=0
-    tar -C "$LOG_DIR" --anchored "${MESSAGE_SKIP[@]}" -czf "$DEST/owner-messages.tar.gz" \
-        "${MESSAGE_LIST[@]}" 2>/dev/null || MESSAGE_RC=$?
-    if [ "$MESSAGE_RC" -le 1 ] && tar -tzf "$DEST/owner-messages.tar.gz" >/dev/null 2>&1; then
-        say "2в. сообщения владельца: ${MESSAGE_LIST[*]} → $(du -h "$DEST/owner-messages.tar.gz" | cut -f1) (tar -tzf — OK; $MESSAGE_NOTE)"
-    else
-        say "2в. tar сообщений владельца НЕ собрался (код $MESSAGE_RC) или не листается"
-        rm -f "$DEST/owner-messages.tar.gz"
-        FAILURES=$((FAILURES + 1))
-    fi
+    # Агент переносит прочитанное из inbox в inbox/обработано и во время чтения. Порядок по имени
+    # ставит кириллический каталог после новых сообщений (имена — цифры): перенесённое читается там.
+    pack_archive "2в. сообщения владельца: ${MESSAGE_LIST[*]} ($MESSAGE_NOTE)" owner-messages.tar.gz \
+        -C "$LOG_DIR" --sort=name --anchored "${MESSAGE_SKIP[@]}" "${MESSAGE_LIST[@]}"
 else
     say "2в. сообщений владельца нет ($LOG_DIR/inbox) — нормально до первого сообщения"
 fi
 
 # ── 3. crontab агента ───────────────────────────────────────────────────────
-if crontab -l > "$DEST/crontab.txt" 2>/dev/null; then
+CRONTAB_DRAFT="$DEST/crontab.txt.НЕПОЛНЫЙ"
+if crontab -l > "$CRONTAB_DRAFT" 2>/dev/null && mv "$CRONTAB_DRAFT" "$DEST/crontab.txt"; then
     say "3. crontab: $(wc -l < "$DEST/crontab.txt") строк"
 else
     say "3. crontab пуст или недоступен — расписание демонов не сохранено (01-SPEC §9 ещё не выполнен?)"
+    rm -f "$CRONTAB_DRAFT"
     FAILURES=$((FAILURES + 1))
 fi
 
@@ -754,15 +764,8 @@ fi
 # Путь берётся от КОРНЯ: зашитое «/etc/harness» на чужой машине сохраняло бы
 # пустоту и отчитывалось «сохранено» (владелец 21.09: «ставить на любую машину»).
 KOREN_UST="$(konf_koren)"
-if tar -czf "$DEST/etc-harness.tar.gz" -C "$(dirname "$KOREN_UST")" \
-        "$(basename "$KOREN_UST")" 2>/dev/null \
-   && tar -tzf "$DEST/etc-harness.tar.gz" >/dev/null 2>&1; then
-    say "4. $KOREN_UST сохранён (tar -tzf — OK)"
-else
-    say "4. $KOREN_UST НЕ сохранён или архив не листается"
-    rm -f "$DEST/etc-harness.tar.gz"
-    FAILURES=$((FAILURES + 1))
-fi
+pack_archive "4. корень установки: $KOREN_UST" etc-harness.tar.gz \
+    -C "$(dirname "$KOREN_UST")" "$(basename "$KOREN_UST")"
 
 # ── 5. базы продукта — по списку из harness.conf ────────────────────────────
 # Формат BACKUP_DBS: одна СТРОКА = один дамп «имя=команда» (разделитель
@@ -796,9 +799,13 @@ except Exception:
     say "   Включить обратно: bash scripts/product-power.sh on"
 else
     if [ -z "${BACKUP_DBS:-}" ]; then
-        база_продукта
+        PRODUCT_DB_KNOWN=1
+        база_продукта || PRODUCT_DB_KNOWN=0
         BACKUP_DBS="$PRODUCT_DB_ENTRY"
-        if [ -n "$BACKUP_DBS" ]; then
+        if [ "$PRODUCT_DB_KNOWN" = 0 ]; then
+            say "5. база продукта НЕ снята: $PRODUCT_DB_SOURCE"
+            FAILURES=$((FAILURES + 1))
+        elif [ -n "$BACKUP_DBS" ]; then
             say "5. BACKUP_DBS пуст — база продукта найдена: $PRODUCT_DB_SOURCE"
         else
             say "5. базы продукта не найдено ($PRODUCT_DB_SOURCE) — копии базы нет"

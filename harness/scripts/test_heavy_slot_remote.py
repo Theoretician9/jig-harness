@@ -66,7 +66,7 @@ while step.get("до_знака") and not (stand / "go").exists(): time.sleep(0.
 if step["код"] in (0, 11):
     out = Path(args["--итог-в"]); out.mkdir()
     (out / "вывод-пробы.log").write_text("вывод оттуда\n")
-    (out / "ступени.jsonl").write_text(json.dumps({"имя": "пробы", "код": step.get("код_пробы", 0)}) + "\n")
+    (out / "ступени.jsonl").write_text(json.dumps({"имя": "пробы", "код": step.get("код_пробы", 0), "секунд": 7.5}) + "\n")
 sys.exit(step["код"])
 '''
 # Проба стенда: строка в here, если она шла на этой машине.
@@ -339,6 +339,8 @@ def variable_cases(check, st: Stand) -> None:
 def run_cases(check, st: Stand) -> None:
     st.plan({"код": 0, "код_пробы": 7})
     check("(итог) код и вывод пробы — вызывающему", (7, "вывод оттуда\n"), st.run(*PROBE))
+    check("(итог) секунды пробы там — в замере пула, без дороги туда и обратно", [("runner", "7.5", "7")],
+          [(row["где"], row["секунд"], row["код"]) for row in st.events("heavy.slot-done")])
     check("(итог) здесь проба не шла", [], st.lines("here"))
     check("(итог) событие: где=runner", ["runner"], [row["где"] for row in st.events("heavy.slot-place")])
     st.plan({"код": 0})

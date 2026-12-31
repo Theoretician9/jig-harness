@@ -20,7 +20,7 @@
 #   4. Откат на digest называет дамп перед миграциями, как и прежний откат.
 #   5. guard_bash отказывает docker rmi / image rm, задевающим образ «был живым» (id полный,
 #      без префикса, короткий; тег :<sha12> живого выката), и пропускает чужие образы.
-#   6. Пишущих файл, кроме deploy.sh/door_stages.sh, нет; вызов записи один и стоит в ветке
+#   6. Пишущих файл, кроме deploy.sh/door_stages_rollback.sh, нет; вызов записи один и стоит в ветке
 #      зелёного health.
 #
 # Стенд свой: паспорт, харнес и продукт в tmp; docker — заглушка с памятью «образ:тег → id»
@@ -365,7 +365,7 @@ chmod 755 "$GS/state"
 itog "2" "$(guard_rc "docker rmi sha256:$OTHER_ID")" "6 STATE_DIR агенту открыт — сторож судит прежний файл"
 
 echo "── 7. писатель один: только deploy.sh после зелёного health ──"
-# Кто упоминает файл «был живым»: носитель (deploy.sh, lib/door_stages.sh), читатели — сторож и уборка docker,
+# Кто упоминает файл «был живым»: носитель (deploy.sh, lib/door_stages_rollback.sh), читатели — сторож и уборка docker,
 # паспорт; пробы, документы и карточки — не код. Пустой список — провал: нечего судить.
 # Судятся файлы кода: реестры проб и механизмов называют имена законно, __pycache__ — не исходник.
 not_code='(^|/)test_[^/]*$|\.md$|^harness/config/(probe-mutations|mechanisms)\.yaml$'
@@ -375,14 +375,14 @@ itog "да" "$([ "${#mentions[@]}" -gt 0 ] && echo да || echo нет)" "7 но
 stray=()
 for f in ${mentions[@]+"${mentions[@]}"}; do
     case "$f" in
-        scripts/deploy.sh|scripts/lib/door_stages.sh|scripts/hooks/guard_bash.py|scripts/docker-sweep.py|harness/config/harness.conf) ;;
+        scripts/deploy.sh|scripts/lib/door_stages_rollback.sh|scripts/hooks/guard_bash.py|scripts/docker-sweep.py|harness/config/harness.conf) ;;
         *) stray+=("$f") ;;
     esac
 done
 itog "" "${stray[*]:-}" "7 других файлов с «был живым» нет"
-# Запись — функция mark_live_images: определена в lib/door_stages.sh, зовётся только из deploy.sh, один раз.
-calls_lib=$(grep -cE '^[[:space:]]*[^#]*\bmark_live_images\b' "$ROOT/scripts/lib/door_stages.sh" 2>/dev/null || true)
-itog "1" "${calls_lib:-0}" "7 lib/door_stages.sh: mark_live_images только определена (одно упоминание)"
+# Запись — функция mark_live_images: определена в lib/door_stages_rollback.sh, зовётся только из deploy.sh, один раз.
+calls_lib=$(grep -cE '^[[:space:]]*[^#]*\bmark_live_images\b' "$ROOT/scripts/lib/door_stages_rollback.sh" 2>/dev/null || true)
+itog "1" "${calls_lib:-0}" "7 lib/door_stages_rollback.sh: mark_live_images только определена (одно упоминание)"
 calls_deploy=$(grep -cE '^[[:space:]]*mark_live_images\b' "$ROOT/scripts/deploy.sh" || true)
 itog "1" "${calls_deploy:-0}" "7 deploy.sh зовёт mark_live_images ровно один раз"
 # Запись — после смоука (последний шаг, что может откатить), перед итогом ok: «был живым» — выкат, прошедший всё.
@@ -390,7 +390,7 @@ in_green=$(awk '/^prod_smoke$/ { g = 1; next } g && /^[[:space:]]*mark_live_imag
                m && /^record_result ok/ { print "да"; exit }' "$ROOT/scripts/deploy.sh")
 itog "да" "${in_green:-нет}" "7 вызов стоит после смоука и перед итогом ok"
 other_writers=$(grep -rlE --exclude-dir=__pycache__ '\bmark_live_images\b' "$ROOT/scripts" "$ROOT/harness" 2>/dev/null | sed "s|^$ROOT/||" \
-    | grep -vE "$not_code|^scripts/deploy\.sh$|^scripts/lib/door_stages\.sh$" | tr '\n' ' ')
+    | grep -vE "$not_code|^scripts/deploy\.sh$|^scripts/lib/door_stages_rollback\.sh$" | tr '\n' ' ')
 itog "" "${other_writers% }" "7 mark_live_images не зовёт никто, кроме deploy.sh"
 
 printf '\nБЫЛ-ЖИВЫМ: путей %d, неудач %d\n' "$paths" "$fails"

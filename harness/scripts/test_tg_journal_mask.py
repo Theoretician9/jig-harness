@@ -254,6 +254,11 @@ class Stand:
                 f"Склад {self.token[:18]}, база {self.password}, прислан {self.from_owner}. Проверь вход.")
 
     def send(self, *args: str, **env: str) -> tuple[int, str]:
+        # Без файла метки дверь судью не зовёт: лимит стенда — это и файл, и ответ судьи.
+        mark = self.logs / "лимит-подписки.состояние"
+        mark.unlink(missing_ok=True)
+        if env.get("STAND_LIMIT") == "1":
+            mark.touch()
         return self.run("scripts/tg_send.sh", *args, **env)
 
     def sentinel(self) -> tuple[int, str]:

@@ -32,11 +32,13 @@
   7. F едет в пакет (compare-with-package.py) — берётся весь список `сходимость:`
      (copy-subject-checks.yaml), и тяжёлые его проверки, и в `--прямые`: тем же списком замок 6г
      судит выпуск, и красную иначе находил бы поезд. При `--поезд` молчит — список гонит сам замок.
-  8. файл проверки называет F умолчанием двери подмены — `${ПЕРЕМЕННАЯ:-$DEMONS/имя.sh}`: дверь
+  8. файл проверки называет F умолчанием двери подмены — `${ПЕРЕМЕННАЯ:-$DEMONS/имя.sh}` или
+     `os.environ.get("ПЕРЕМЕННАЯ") or HERE / "имя.py"`: дверь
      заводят ради мутаций предмета, поэтому F — предмет пробы. Комментарий не считается; тёзок
      различает путь. Правило входит и в `--прямые`. Тяжёлую пробу (раздел `--всё`) оно берёт, если
      медиана её замеров не больше `выбор: тяжёлая_до_с` (release-train.yaml); дольше или без
      замера — называет в stderr строкой `не прогнано, тяжёлые…`: её гонит постоянный прогон master.
+     Так же берётся тяжёлая проба, которая кладёт F в свой стенд поимённо: «кто зовёт» тяжёлых не берёт.
      При `--поезд` правило молчит; `--поезд --тяжёлые-предметы` — только тяжёлые пробы правила,
      отдельная ступень прогона master. Файлы `читатели_по_ключу:` правило не судит — их судят читатели ключа.
   9. диапазон добавил в F импорт (import, source) файла дерева, а проба кладёт в свой стенд поимённо
@@ -45,6 +47,9 @@
      замеров не больше `выбор: стенд_до_с` (release-train.yaml). Дольше или без замера — строка
      `не прогнано, долгие…` в stderr: цена неизвестна, а новую пробу и так берёт правило 1. С `--всё`
      порога нет; при `--поезд` и без диапазона (`--файлы`, `--наборы`) правило молчит.
+ 10. проба на Python сама обходит каталог F по шаблону с расширением кода (`(HERE / "lib").glob("*.py")`)
+     и судит найденное: F она по имени не называет. Обход, чьи файлы уходят в копию, — раскладка стенда.
+     Входит и в `--прямые`; порог, строка `не прогнано, долгие…` и молчание при `--поезд` — как у правила 9.
 Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
 объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
 судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
@@ -346,6 +351,10 @@ def rule_stand(check: Check, f: str, inputs: dict) -> bool:
     return f in inputs["stands"].get(check.name, ())
 
 
+def rule_scan(check: Check, f: str, inputs: dict) -> bool:
+    return f in inputs["scans"].get(check.name, ())
+
+
 DECLARED_LABEL, READS_LABEL = "объявление ворот", "читает объявления"
 CONVERGE_RULE = ("сходимость", rule_converge)
 
@@ -378,15 +387,16 @@ RULES = (
     ("читает файл", rule_reads),
     ("предмет двери", rule_door),
     ("кладёт в стенд", rule_stand),
+    ("судит обходом", rule_scan),
     CONVERGE_RULE,
 )
 
 
 # Правила, где проверка названа самой правкой: файл пробы, её самотест, входы проб, новый файл
-# (сверщики реестров судят его дёшево), предмет двери подмены, новый импорт файла стенда. «Кто зовёт» и входы механизма сюда не входят — они дают
+# (сверщики реестров судят его дёшево), предмет двери подмены, новый импорт файла стенда, обход каталога. «Кто зовёт» и входы механизма сюда не входят — они дают
 # основную массу выбора.
 DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "предмет двери", "кладёт в стенд",
-                                                   "входы проб", "новый файл")) + (CONVERGE_RULE,)
+                                                   "судит обходом", "входы проб", "новый файл")) + (CONVERGE_RULE,)
 
 # Правила без графа вызовов, переписи читателей и дверей — одна секунда на всё дерево. Ими предпроверка
 # очереди (merge-queue.py) решает, какие из `предпроверка_по_входам:` звать: сверка реестра, чей вход
@@ -427,7 +437,8 @@ def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):
 def select(checks: list, files: list, always_all: list, inputs: dict, heavy: bool, direct: bool = False) -> list:
     """Строки (проверка, правило, файл) в порядке gates.sh."""
     regular = [c for c in checks if heavy or not c.heavy or c.name in inputs["converge"]]
-    regular += [c for c in checks if c.name in inputs["heavy_doors"] or c.name in inputs["stands"]]
+    regular += [c for c in checks if c.name in inputs["heavy_doors"] or c.name in inputs["stands"]
+                or c.name in inputs["scans"]]
     # Пробу, названную в данных судьёй узла, выбрал человек, а не догадка правил: тяжесть её не
     # снимает, иначе правку двери согласия в поезде не судил бы никто.
     pool = [c for c in checks if c in regular or check_file(c.words) in inputs["probes"]]
@@ -536,16 +547,6 @@ def declaration_marks(names: list, checks: list, list_readers: list) -> dict:
 DEFAULT_CALL_DEPTH = 2
 
 
-def index_lines(text: str) -> dict:
-    """Слово → строки, где оно стоит: форма вызова без имени файла не бывает, поэтому регулярки
-    считаются только по строкам с именем, а не по всем парам файлов (минуты на живом дереве)."""
-    index = {}
-    for line in text.splitlines():
-        for word in set(re.findall(r"[\w-]+", line)):
-            index.setdefault(word, []).append(line)
-    return index
-
-
 @functools.cache
 def who_module():
     spec = importlib.util.spec_from_file_location("check_who_calls", Path(__file__).resolve().parent / "check-who-calls.py")
@@ -569,7 +570,7 @@ def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset(), tex
     """
     who = who_module()
     texts = texts or code_texts(root)
-    lines_by_word = {rel: index_lines(text) for rel, text in texts.items()}
+    lines_by_word = {rel: stand_copies.index_lines(text) for rel, text in texts.items()}
     by_word = {}
     for rel in texts:
         by_word.setdefault(Path(rel).name.split(".")[0], []).append(rel)
@@ -603,39 +604,23 @@ def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset(), tex
 
 # Без ключа в данных — восемь читателей: больше — файл общий, его судит полный прогон.
 DEFAULT_READERS_CEILING = 8
-STRING_LITERAL = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
-NOT_SIMPLE = re.compile(r"[\s{}$*<>%]")
-
-
-def literal_tails(text: str) -> set:
-    """Хвост каждого строкового литерала: самый длинный суффикс из простых сегментов пути.
-
-    Обрыв на пустом сегменте, `.`, `..` и сегменте с `{ } $ * < > %` или пробелом: за ним
-    путь не буквальный. Путь сегментами `"harness" / "config" / "x.yaml"` даёт голое `x.yaml`.
-    """
-    tails = set()
-    for match in STRING_LITERAL.finditer(text):
-        literal = match.group(1) if match.group(1) is not None else match.group(2)
-        simple = []
-        for segment in reversed(literal.split("/")):
-            if segment in ("", ".", "..") or NOT_SIMPLE.search(segment):
-                break
-            simple.append(segment)
-        if simple:
-            tails.add("/".join(reversed(simple)))
-    return tails
-
+literal_tails, STRING_LITERAL = stand_copies.literal_tails, stand_copies.STRING_LITERAL
 
 # Умолчание двери подмены; внутри допустима одна вложенная `${…}`: `${X:-${DEMONS}/имя.sh}`.
 DOOR_DEFAULT = re.compile(r"\$\{\w+:-((?:[^{}\n]|\{[^{}\n]*\})+)\}")
 # Хвост пути из простых сегментов и переменная перед ним: `$DEMONS/имя.sh`, `$HERE/../lib/имя.py`.
 DOOR_PATH = re.compile(r"(?:\$\{?(\w+)\}?/)?(?:[^\s$]*?\.\./)?((?:[\w-][\w.-]*/)*[\w-][\w.-]*\.\w+)$")
+# Дверь записи Python: `os.environ.get("X") or HERE / "lib" / "имя.py"` — сегменты пути в кавычках.
+PY_DOOR = re.compile(r"""environ\.get\(\s*["']\w+["']\s*(?:,|\)\s*or\b)[^#\n]*?"""
+                     r"""((?:["'][\w./-]+["']\s*/\s*)*["'][\w./-]+\.\w+["'])""")
 TRAILING_COMMENT = re.compile(r"(?m)(?:^|\s)#\s.*$")
 
 
 def door_paths(text: str) -> set:
     """(переменная каталога, хвост пути) каждого умолчания двери в тексте вне комментариев."""
     defaults = DOOR_DEFAULT.findall(TRAILING_COMMENT.sub("", text))
+    defaults += ["/".join(re.findall(r"[\w.-]+", path))
+                 for path in PY_DOOR.findall(TRAILING_COMMENT.sub("", text))]
     return {found.groups() for found in (DOOR_PATH.search(d.strip("\"' ")) for d in defaults) if found}
 
 
@@ -673,14 +658,29 @@ def door_subjects(root: Path, owns: set, files: list) -> dict:
     return result
 
 
-def stands_of(root: Path, checks: list, files: list, texts: dict | None = None) -> dict:
-    """Имя проверки → файлы из files, которые её проба кладёт в стенд (разбор — stand_copies.py)."""
+def subjects_of(root: Path, checks: list, files: list, texts: dict | None, parse) -> dict:
+    """Имя проверки → файлы из files, которые назвал разбор её пробы parse (stand_copies.py)."""
     texts = texts or code_texts(root)
     owns = {check_file(c.words) for c in checks} - {None}
-    texts = texts | {own: who_module().без_слов((root / own).read_text(encoding="utf-8", errors="replace"), Path(own).suffix)
+
+    def source(path: str) -> str:
+        return (root / path).read_text(encoding="utf-8", errors="replace")
+
+    texts = texts | {own: who_module().без_слов(source(own), Path(own).suffix)
                      for own in owns - set(texts) if (root / own).is_file()}
-    subjects = stand_copies.stand_subjects(texts, owns, files, tree_paths(root))
+    subjects = parse(texts, owns, files, tree_paths(root), source)
     return {c.name: subjects[check_file(c.words)] for c in checks if check_file(c.words) in subjects}
+
+
+def stands_of(root: Path, checks: list, files: list, texts: dict | None = None) -> dict:
+    """Имя проверки → файлы из files, которые её проба кладёт в стенд."""
+    return subjects_of(root, checks, files, texts, stand_copies.stand_subjects)
+
+
+def placed_by_heavy(root: Path, checks: list, files: list, texts: dict) -> dict:
+    """Тяжёлая проверка → файлы из files, которые её проба сама кладёт в стенд поимённо."""
+    parse = functools.partial(stand_copies.stand_subjects, imports_too=False)
+    return subjects_of(root, [c for c in checks if c.heavy], files, texts, parse)
 
 
 def tree_paths(root: Path) -> list:
@@ -883,7 +883,7 @@ class Gathered:
     train_data: dict
     inputs: dict
     doored: list      # тяжёлые пробы, чья дверь называет один из файлов
-    stood: list       # пробы, которые кладут в стенд файл с новым импортом, при любой цене
+    stood: list       # пробы, которые кладут в стенд файл с новым импортом или обходят каталог файла, при любой цене
     seconds: dict     # медианы тех и других; пусто, когда берутся и без замера
 
 
@@ -947,17 +947,27 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
     subjects = [f for f in files if f not in key_files and not (f == GATES and inputs["gates_narrow"])]
     inputs["doors"] = ({} if train and not heavy_subjects
                        else door_subjects(root, files_of_checks - {None}, subjects))
-    doored = [c.name for c in checks if c.heavy and check_file(c.words) in inputs["doors"]]
+    code = [f for f in subjects if f in texts and f not in always_all]
+    placed = placed_by_heavy(root, checks, code, texts) if code and (heavy_subjects or not train) else {}
+    doored = [c.name for c in checks if c.heavy and (check_file(c.words) in inputs["doors"] or c.name in placed)]
     importing = files_with_new_import(root, spans) if spans and not train else []
     stands = stands_of(root, checks, importing, texts) if importing else {}
+    scanning = [c for c in checks if check_file(c.words) not in inputs["outside"]]
+    scans = subjects_of(root, scanning, code, texts, stand_copies.scan_subjects) if code and not train else {}
     # С --всё проба двери и стенда берётся при любой медиане: журналы замеров читать незачем.
-    seconds = median_seconds(root, [*doored, *stands]) if (doored or stands) and not train and not heavy else {}
+    seconds = median_seconds(root, [*doored, *stands, *scans]) if (doored or stands or scans) and not train and not heavy else {}
     limits = train_data.get("выбор") or {}
     limit = limits.get("тяжёлая_до_с", 0)
     inputs["heavy_doors"] = {n for n in doored if (heavy_subjects if train else seconds.get(n, limit + 1) <= limit)}
-    inputs["stands"] = {n: put for n, put in stands.items()
-                        if heavy or (n in seconds and seconds[n] <= limits.get("стенд_до_с", 0))}
-    return Gathered(checks, train_data, inputs, doored, list(stands), seconds)
+    # Положенный файл — такой же предмет, как файл двери, но только в пределах порога: пробу из `входы_проб:`
+    # выбор держит при любой цене, и иначе она шла бы от каждого файла своего стенда.
+    for check in checks:
+        if check.name in placed and (heavy or check.name in inputs["heavy_doors"]):
+            inputs["doors"].setdefault(check_file(check.words), set()).update(placed[check.name])
+    inputs["stands"], inputs["scans"] = (
+        {n: put for n, put in found.items()
+         if heavy or (n in seconds and seconds[n] <= limits.get("стенд_до_с", 0))} for found in (stands, scans))
+    return Gathered(checks, train_data, inputs, doored, list({**stands, **scans}), seconds)
 
 
 def run_sets(root: Path, sets: list) -> list:

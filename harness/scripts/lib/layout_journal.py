@@ -21,6 +21,7 @@ SEED_PREFIX = "# по истории пакета: "
 # Перед действием, которое снимает удержание правки копии. После «итог» пишут и шаги мимо двери (layout_after.py).
 RELEASED_PREFIX = "# снято удержание\t"
 NOT_A_FILE = "не файл"
+LAID_SETTINGS = tuple(f"harness/config/{name}.yaml" for name in ("pipeline", "queue", "models", "audit"))
 
 _BLOB = re.compile(r"[0-9a-f]{40}\Z")
 _HEADER = re.compile(r"# прогон ([0-9]+) (обновление|раскладка|откат) план=([0-9]+) "
@@ -364,12 +365,26 @@ def rollback_commit_refusal(archive: str, staged: list) -> str:
     return ""
 
 
+def _laid_settings(archive: str) -> dict:
+    """Путь → blob, который оставила последняя укладка этого проекта, — живые настройки и скилы: в описи
+    их нет. Архив не из каталога копий не признан: журнал, написанный руками, снимал бы гейты."""
+    folder, name = os.path.split(os.path.realpath(archive))
+    named = re.fullmatch(ARCHIVE_NAME % ".+", name)
+    if folder != _archives_root() or not named:
+        return {}
+    last = {action.path: action for _, journal, _ in _journals(folder, named.group(1)) if journal
+            for action in journal.actions if action.done}
+    return {path: action.now for path, action in last.items() if action.kind in ("перекрыт", "положен-новый")
+            and (path in LAID_SETTINGS or path.startswith("harness/skills/"))}
+
+
 def layout_commit_refusal(archive: str, body: dict, staged: list) -> str:
     """Пусто — коммит целиком из укладки прогона `archive`; иначе — почему не он.
 
     staged — (статус, blob индекса, путь); body — путь → blob тела описи копии. Путь с
-    содержимым несёт ровно blob описи, удалённый — «снят» журнала архива: правленный
-    копией или чужой путь судят полные гейты, голое имя переменной их не выключает."""
+    содержимым несёт ровно blob описи (настройка и скил — blob последней укладки), удалённый —
+    «снят» журнала архива: правленный копией или чужой путь судят полные гейты, голое имя
+    переменной их не выключает."""
     name = os.path.basename(archive.rstrip("/"))
     if not re.fullmatch(ARCHIVE_NAME % ".+", name) or name.endswith("-откат"):
         return f"{archive!r} — не архив раскладки"
@@ -377,6 +392,7 @@ def layout_commit_refusal(archive: str, body: dict, staged: list) -> str:
     if journal is None or journal.mode == "откат":
         return f"журнал укладки в {archive} не прочитан: {reason or 'нет журнала укладки'}"
     removed = {action.path for action in journal.actions if action.kind == "снят" and action.done}
+    body = {**_laid_settings(archive), **body}
     outside = sorted(path for status, blob, path in staged
                      if not (path in removed if status == "D" else body.get(path) == blob))
     if not staged or outside:
@@ -409,9 +425,11 @@ def _git(*args: str) -> str:
 
 
 def _staged() -> list:
-    """(статус, blob индекса, путь) коммита; `--raw -z` — «:режимы blob-ы статус\\0путь\\0»."""
+    """(статус, blob индекса, путь) коммита; `--raw -z` — «:режимы blob-ы статус\\0путь\\0».
+    Blob ссылки — хеш её цели и совпадает с файлом того же текста: ссылка файлом укладки не бывает."""
     fields = _git("diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z").split("\0")
-    return [(meta.split()[4], meta.split()[3], path) for meta, path in zip(fields[::2], fields[1::2])]
+    return [(meta.split()[4], NOT_A_FILE if meta.split()[1] == "120000" else meta.split()[3], path)
+            for meta, path in zip(fields[::2], fields[1::2])]
 
 
 def _staged_cards(staged: list) -> dict:

@@ -22,6 +22,7 @@
     python3 scripts/test_demon_parts.py
 """
 import contextlib
+import functools
 import importlib.util
 import io
 import os
@@ -47,10 +48,14 @@ SOURCE = re.compile(r'^(\s*)source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/(lib/[\w.
 SAYS_ON_HALF = dict.fromkeys(("scripts/tg-dispatcher.sh", "scripts/publish.sh", "scripts/mutation-probe.sh"), "раскладка не закончена")
 
 GUARD = "scripts/hooks/guard_bash.py"
-# Двери этих точек входа в пробах — на Python, их образец судьи дверей не видит; у update_impact их нет.
-PY_DOORED = ("scripts/merge-queue.py", "scripts/update_impact.py", "scripts/evolution-net.py")
-# Код «сети здесь нет» обновление бедой не считает: пропавшая часть под ним потеряла бы отчёт молча.
-CALM_CODE = {"scripts/evolution-net.py": 4}
+# Дверей подмены в пробах у неё нет: суду «чья дверь называет точку входа» судить нечего.
+DOORLESS = ("scripts/update_impact.py",)
+# Спокойный ответ точки входа, под которым пропавшая часть прошла бы молча: «сети здесь нет» у evolution-net,
+# «текущий не в лимите» у двери аккаунтов.
+CALM_CODE = {"scripts/evolution-net.py": 4, "scripts/account-switch.py": 1}
+DOOR_LIBS = ("scripts/lib/door_checks.sh", "scripts/lib/door_stages.sh")   # их подключает deploy.sh под set -euo pipefail
+# Соседи из scripts/, которых точки входа берут импортом: первый — у разбора обновлений, прочие — у гейта пайплайна.
+NEIGHBOURS = ("stack_freshness.py", "spec_approval.py", "hackathon.py")
 cases = Cases()
 
 
@@ -60,6 +65,47 @@ def load(name: str, file: str):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def once_per_tree(function):
+    """Ответ по доводам, один на прогон. Годится только чтению дерева: проба его не меняет, а ответ не правят."""
+    answers = {}
+
+    def key_of(value):
+        if isinstance(value, (set, frozenset)):
+            return frozenset(value)
+        try:
+            hash(value)
+        except TypeError:
+            return id(value)   # тексты и граф приходят из этой же памяти: тот же предмет — тот же номер
+        return value
+
+    @functools.wraps(function)
+    def remembered(*args, **named):
+        key = (tuple(map(key_of, args)), tuple((name, key_of(value)) for name, value in sorted(named.items())))
+        if key not in answers:
+            answers[key] = (function(*args, **named), args, named)   # доводы держим живыми: номер не займёт другой
+        return answers[key][0]
+    return remembered
+
+
+# Чтение дерева внутри выбора: от файлов правки не зависит, а стоит почти всю цену каждого вызова.
+TREE_READERS = ("parse_checks", "load_yaml", "mechanism_inputs", "registry_targets", "convergence_names",
+                "code_texts", "call_graph", "tree_paths", "door_paths")
+
+
+@functools.cache
+def selector():
+    """Выбор проверок, который читает дерево один раз на все точки входа; правила судят каждую правку заново."""
+    select = load("select_checks", "select-checks.py")
+    for name in TREE_READERS:
+        setattr(select, name, once_per_tree(getattr(select, name)))
+    import gates_cache  # noqa: PLC0415 — нужен только здесь, выбор берёт тот же модуль
+    gates_cache.expand_inputs = once_per_tree(gates_cache.expand_inputs)
+    who = select.who_module()
+    who.без_слов = once_per_tree(who.без_слов)
+    who.файлы_населения = once_per_tree(who.файлы_населения)
+    return select
 
 
 def sourced_parts(entry: str, text: str) -> dict:
@@ -72,7 +118,11 @@ def judge_sources(entry: str) -> None:
     on_disk = {f"lib/{p.name}" for p in demon_parts.parts_of(ROOT, entry)}
     found = sourced_parts(entry, text)
     cases.check(f"{entry}: части на диске и в точке входа одни и те же", sorted(on_disk), sorted(found))
-    config = re.search(r'^source .*/lib/config\.sh"$', text, re.M).start()
+    config = re.search(r'^source .*/lib/config\.sh"$', text, re.M)
+    if entry in DOOR_LIBS:   # настройки грузит deploy.sh, раньше библиотек двери
+        cases.check(f"{entry}: настройки грузит не она", None, config)
+        return
+    config = config.start()
     late = [name for name, m in found.items() if m.start() > config]
     cases.check(f"{entry}: части подключены раньше настроек и любых ожиданий", [], late)
 
@@ -91,12 +141,35 @@ def judge_missing_part(entry: str) -> None:
         for name in always:
             part = stand / "scripts" / name
             part.rename(part.with_suffix(".снят"))
-            done = subprocess.run(["bash", str(stand / entry)], env=env, capture_output=True, text=True, timeout=60)
+            shell = ["bash", "-euo", "pipefail"] if entry in DOOR_LIBS else ["bash"]
+            done = subprocess.run([*shell, str(stand / entry)], env=env, capture_output=True, text=True, timeout=60)
             if done.returncode == 0 or part.name not in done.stderr or SAYS_ON_HALF.get(entry, "") not in done.stderr:
                 silent.append(f"{name}: код {done.returncode}, {done.stderr[-160:]!r}")
             part.with_suffix(".снят").rename(part)
     cases.check(f"{entry}: части подключаются без условия (пусто — судить нечего)", True, len(always) > 0)
     cases.check(f"{entry}: без части — отказ, и часть названа", [], silent)
+
+
+def judge_cut_part(library: str) -> None:
+    """Пустую и оборванную между функциями часть source принимает с кодом 0: отказать обязана сама библиотека."""
+    text = (ROOT / library).read_text(encoding="utf-8")
+    silent = []
+    with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+        stand = Path(tmp)
+        shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shell = ["bash", "-euo", "pipefail", str(stand / library)]
+        whole = subprocess.run(shell, capture_output=True, text=True, timeout=60)
+        cases.check(f"{library}: целые части подключаются", (0, ""), (whole.returncode, whole.stderr))
+        for name in sourced_parts(library, text):
+            part = stand / "scripts" / name
+            body = part.read_text(encoding="utf-8")
+            for damage, left in (("пуста", ""), ("оборвана", body[:body.rindex("\n}\n") + 3])):
+                part.write_text(left, encoding="utf-8")
+                done = subprocess.run(shell, capture_output=True, text=True, timeout=60)
+                if done.returncode == 0 or part.name not in done.stderr:
+                    silent.append(f"{name} {damage}: код {done.returncode}, {done.stderr[-160:]!r}")
+            part.write_text(body, encoding="utf-8")
+    cases.check(f"{library}: пустая или оборванная часть — отказ, и часть названа", [], silent)
 
 
 def judge_fold(entry: str) -> None:
@@ -130,7 +203,7 @@ def judge_order(entry: str) -> None:
 
 
 def judge_selection(entry: str) -> None:
-    select = load("select_checks", "select-checks.py")
+    select = selector()
     names = lambda path, **how: {row[0].name for row in select.run(ROOT, [path], not how, **how)}  # noqa: E731
     whole = names(entry)
     part = str(demon_parts.parts_of(ROOT, entry)[0].relative_to(ROOT))
@@ -139,7 +212,7 @@ def judge_selection(entry: str) -> None:
                 [p for p in parts if demon_parts.entries_of([p]) != [entry]])
     cases.check(f"{entry}: точка входа выбирает проверки (пусто — судить нечего)", True, len(whole) > 0)
     cases.check(f"{entry}: правка {part} выбирает всё то же", [], sorted(whole - names(part)))
-    if entry not in PY_DOORED:
+    if entry not in DOORLESS:
         judge_doors(entry, part, select)
     if entry in demon_parts.PY_PARTS:
         cases.check(f"{entry}: и при --прямые правка {part} выбирает всё то же", [],
@@ -147,7 +220,10 @@ def judge_selection(entry: str) -> None:
 
 
 def judge_doors(entry: str, part: str, select) -> None:
-    door = re.compile(r"^[^#\n]*\$\{\w+:-[^}\n]*/" + re.escape(Path(entry).name) + r"[\"']?\}", re.M)
+    name = re.escape(Path(entry).name)
+    # Две записи двери: `${ПЕРЕМЕННАЯ:-…/имя}` и `os.environ.get("ПЕРЕМЕННАЯ") or … "имя"`.
+    door = re.compile(r"^[^#\n]*(?:\$\{\w+:-[^}\n]*/" + name + r"[\"']?\}|environ\.get\(\s*[\"']\w+[\"']\s*"
+                      r"(?:,|\)\s*or\b)[^#\n]*[\"'/]" + name + r"[\"'])", re.M)
     doored = set()
     for check in select.parse_checks((ROOT / select.GATES).read_text(encoding="utf-8")):
         own = select.check_file(check.words)
@@ -182,7 +258,8 @@ def judge_py_missing_part(entry: str) -> None:
         stand = Path(tmp)
         shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(ROOT / entry, stand / entry)
-        shutil.copy(HERE / "stack_freshness.py", stand / "scripts")   # сосед, которого разбор обновлений берёт импортом
+        for neighbour in NEIGHBOURS:
+            shutil.copy(HERE / neighbour, stand / "scripts")
         env = {**os.environ, "HARNESS_INSTALL_CONF": str(stand / "нет.conf"), "LOG_DIR": str(stand)}
         for part in parts:
             moved = stand / "scripts/lib" / part.name
@@ -300,5 +377,8 @@ for demon in demon_parts.PARTS:
     judge_selection(demon)
 judge_public_build("scripts/publish.sh")
 judge_public_build(GUARD)
+for library in DOOR_LIBS:
+    judge_cut_part(library)
+    judge_public_build(library)
 print(f"ЧАСТИ ДЕМОНОВ: путей {cases.paths}, неудач {cases.failures}")
 sys.exit(0 if cases.ok else 1)

@@ -31,11 +31,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
+import door_launch  # noqa: E402
 from stand import git_with  # noqa: E402
 
 DOOR = (Path(__file__).parent / "layout-door.py").absolute()
 DOOR_PRESENT = DOOR.is_file()
 MARKER = "РАСКЛАДКА НЕ НАЧАТА: "
+RUN_LIMIT_S = 120
 # Keys a caller's environment could leak into a case; each case sets its own.
 DOOR_KEYS = ("HARNESS_LAYOUT_ARCHIVE", "HARNESS_LAYOUT_KILL_AFTER_WRITE",
              "HARNESS_LAYOUT_PLAN_OUT", "HARNESS_SELFTEST", "LAYOUT_REMOVE_MAX_PERCENT")
@@ -149,6 +151,7 @@ class Stand:
 
     def __init__(self, laid: bool = True) -> None:
         self.t = Path(tempfile.mkdtemp(prefix="layout-door-probe-"))
+        self.kept = self.t.with_name(self.t.name + "-начало")
         self.pkg = self.t / "пакет"
         self.proj = self.t / "проект"
         self.backups = self.t / "копии"
@@ -177,6 +180,16 @@ class Stand:
 
     def __exit__(self, *_exc) -> None:
         shutil.rmtree(self.t, ignore_errors=True)
+        shutil.rmtree(self.kept, ignore_errors=True)
+
+    def keep(self) -> None:
+        """Запомнить стенд как есть: общую подготовку случаев делают один раз."""
+        shutil.copytree(self.t, self.kept, symlinks=True)
+
+    def rewind(self) -> None:
+        """Вернуть запомненное на прежний путь: следов прошлого случая не остаётся."""
+        shutil.rmtree(self.t)
+        shutil.copytree(self.kept, self.t, symlinks=True)
 
     def set_backup_dir(self, path) -> None:
         self.backup_value = str(path)
@@ -240,11 +253,12 @@ class Stand:
 
 
 def execute(argv: list, env: dict) -> Result:
+    if DOOR_PRESENT and argv[:2] == [sys.executable, str(DOOR)]:
+        return Result(*door_launch.run_door(DOOR, argv[2:], env, RUN_LIMIT_S))
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120,
-                              check=False)
+        done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=RUN_LIMIT_S, check=False)
     except subprocess.TimeoutExpired as late:
-        return Result(None, str(late.stdout or ""), str(late.stderr or "") + "\nТАЙМАУТ 120 с")
+        return Result(None, str(late.stdout or ""), str(late.stderr or "") + f"\nТАЙМАУТ {RUN_LIMIT_S} с")
     return Result(done.returncode, done.stdout, done.stderr)
 
 
@@ -3542,9 +3556,14 @@ def case_d68() -> None:
         b = updater_release_b(a, entry_changes)
         writes = sum(a[rel] != b[rel] for rel in b)
         name = "меняется и точка входа" if entry_changes else "меняются только части"
-        for kill in range(1, writes + 1):
-            for back in (True, False):
-                interrupted_updater(a, b, kill, back, f"{name}, обрыв после записи {kill} из {writes}")
+        with Stand() as s:
+            plan_a = updater_plan(s, "а", a)
+            s.run(plan_a)
+            s.keep()
+            for kill in range(1, writes + 1):
+                for back in (True, False):
+                    s.rewind()
+                    interrupted_updater(s, plan_a, a, b, kill, back, f"{name}, обрыв после записи {kill} из {writes}")
 
 
 GUARD = "scripts/hooks/guard_bash.py"
@@ -3584,9 +3603,11 @@ def case_d69() -> None:
         for path in neighbours:
             put_file(s, f"scripts/lib/{path.name}", path.read_text(encoding="utf-8"))
         return s.run(guard_plan(s, "а", release))
-    for kill in range(1, len(split) + 1):
-        with Stand() as s:
-            first = stand_with(s, whole)
+    with Stand() as s:
+        first = stand_with(s, whole)
+        s.keep()
+        for kill in range(1, len(split) + 1):
+            s.rewind()
             r = s.run(guard_plan(s, "б", split), HARNESS_LAYOUT_ARCHIVE=fwd_path(s), HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
             PROBE.check("D69", f"обрыв после записи {kill} из {len(split)}: сторож судит",
                         first.rc == 0 and r.rc == -9 and guard_judges(s), f"{r.rc}; {r.brief()}")
@@ -3649,13 +3670,15 @@ def case_d71() -> None:
             ("прежний без запаса", build(shelterless(source), "a", "a"), build(source, "b", "b"), "b b b b"),
             ("меняются только части", build(source, "a", "a"), build(source, "b", "a"), "a b b b")):
         writes = sum(a[rel] != b[rel] for rel in b)
-        for kill, back in itertools.product(range(1, writes + 1), (False, True)):
-            with Stand() as s:
-                for path in neighbours:
-                    put_file(s, f"scripts/lib/{path.name}", path.read_text(encoding="utf-8"))
-                plan_a, archive = guard_plan(s, "а", a), fwd_path(s)
-                laid = s.run(plan_a)
-                before = guard_build(s)
+        with Stand() as s:
+            for path in neighbours:
+                put_file(s, f"scripts/lib/{path.name}", path.read_text(encoding="utf-8"))
+            plan_a, archive = guard_plan(s, "а", a), fwd_path(s)
+            laid = s.run(plan_a)
+            before = guard_build(s)
+            s.keep()
+            for kill, back in itertools.product(range(1, writes + 1), (False, True)):
+                s.rewind()
                 r = s.run(guard_plan(s, "б", b), HARNESS_LAYOUT_ARCHIVE=archive, HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
                 torn = guard_build(s)
                 PROBE.check("D71", f"{label}, обрыв после записи {kill} из {writes}: сторож одной сборки",
@@ -3678,9 +3701,11 @@ def case_d72() -> None:
     names = {"черновик": ".updater-draft", "запас нового сторожа": f".updater-{blob_of_text(b[GUARD])}",
              "чужой запас": ".updater-" + "0" * 40}
     targets = {"на каталог": "чужое", "на файл": "чужое/guard_syntax.py", "в никуда": "нет такого", "внутри запаса": ""}
-    for (place, name), (kind, target) in itertools.product(names.items(), targets.items()):
-        with Stand() as s:
-            laid = s.run(guard_plan(s, "а", a))
+    with Stand() as s:
+        laid = s.run(guard_plan(s, "а", a))
+        s.keep()
+        for (place, name), (kind, target) in itertools.product(names.items(), targets.items()):
+            s.rewind()
             foreign = s.t / "чужое"
             (foreign / "глубже").mkdir(parents=True)
             for rel in ("guard_syntax.py", "глубже/данные"):
@@ -3745,9 +3770,11 @@ def case_d70() -> None:
                     put_file(s, rel, path.read_text(encoding="utf-8"))
             return s.run(updater_plan(s, "а", whole)).rc == 0
 
-        for kill in range(1, len(split) + 1):
-            with Stand() as s:
-                first = copy_with_whole(s)
+        with Stand() as s:
+            first = copy_with_whole(s)
+            s.keep()
+            for kill in range(1, len(split) + 1):
+                s.rewind()
                 r = s.run(updater_plan(s, "б", split), HARNESS_LAYOUT_ARCHIVE=fwd_path(s), HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
                 alive, said = starts(s)
                 PROBE.check("D70", f"{entry}: обрыв после записи {kill} из {len(split)} — запускается",
@@ -3773,21 +3800,17 @@ def guard_plan(s: Stand, name: str, release: dict) -> list:
     return [("hooks" if rel == GUARD else group, src, rel) for group, src, rel in updater_plan(s, name, release)]
 
 
-def interrupted_updater(a: dict, b: dict, kill: int, back: bool, label: str) -> None:
-    with Stand() as s:
-        plan_a, archive = updater_plan(s, "а", a), fwd_path(s)
-        s.run(plan_a)
-        r = s.run(updater_plan(s, "б", b), HARNESS_LAYOUT_ARCHIVE=archive, HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
-        run = updater_starts(s)
-        PROBE.check("D68", f"{label}: обновлятор запускается", r.rc == -9 and started(run), f"{r.rc}; {run.brief()}")
-        if back:
-            r = s.run(plan_a, ["--rollback-of", str(archive)], HARNESS_LAYOUT_ARCHIVE=rb_path(s))
-        else:
-            r = s.run(updater_plan(s, "б", b))
-        run = updater_starts(s)
-        PROBE.check("D68", f"{label}: {'откат вернул прежний' if back else 'повтор положил новый'}, запаса нет",
-                    r.rc == 0 and laid_release(s, a if back else b) and started(run) and not shelters(s),
-                    f"{shelters(s)}; {r.brief()}; {run.brief()}")
+def interrupted_updater(s: Stand, plan_a: list, a: dict, b: dict, kill: int, back: bool, label: str) -> None:
+    r = s.run(updater_plan(s, "б", b), HARNESS_LAYOUT_ARCHIVE=fwd_path(s), HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
+    run = updater_starts(s)
+    PROBE.check("D68", f"{label}: обновлятор запускается", r.rc == -9 and started(run), f"{r.rc}; {run.brief()}")
+    if back:
+        r = s.run(plan_a, ["--rollback-of", str(fwd_path(s))], HARNESS_LAYOUT_ARCHIVE=rb_path(s))
+    else:
+        r = s.run(updater_plan(s, "б", b))
+    run = updater_starts(s)
+    PROBE.check("D68", f"{label}: {'откат вернул прежний' if back else 'повтор положил новый'}, запаса нет",
+                r.rc == 0 and laid_release(s, a if back else b) and started(run) and not shelters(s), f"{shelters(s)}; {r.brief()}; {run.brief()}")
 
 
 def summary_line_of(r: Result) -> str:

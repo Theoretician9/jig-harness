@@ -22,11 +22,12 @@ import branch_flow_facts as facts
 import branch_flow_plan
 import events
 import layout_lock
+import queue_lock
 from release_draft import RAW_LETTER
 import server_turn
 
 PACK_MARK = "пачка-идёт.json"
-QUEUE_LOCK = "merge-queue.lock"
+QUEUE_LOCK = queue_lock.LOCK_NAME
 # Ход выпуска держит один из двух: заход поезда или сам publish.sh.
 RELEASE_LOCKS = ("release-train-day.lock", "release-train.lock")
 # Кому нужны описания — пишет сборщик карты; сами описания — branch-descriptions.py.
@@ -500,7 +501,7 @@ class Flow:
 
     # ── выпуск ───────────────────────────────────────────────────────────────────
 
-    def release_steps(self, current: str | None, tone: str) -> list:
+    def stage_track(self, current: str | None, tone: str) -> list:
         steps = self.words.table.get("этапы_выпуска") or []
         at = next((n for n, step in enumerate(steps) if step["ключ"] == current), -1)
         mark = lambda n: "будет" if n > at else tone if n == at else "прошёл"  # noqa: E731
@@ -515,12 +516,12 @@ class Flow:
         current = max((w["этап"] for w in known if w["этап"] in order), key=order.index, default=placed[-1] if placed else None)
         if not any(self.held(lock) for lock in RELEASE_LOCKS):
             return {"идёт": False, "тон": "беда", "сейчас": "Выпуск оборвался без итога на этом этапе", "с": run["с"],
-                    "этап_с": None, "шаги": self.release_steps(current, "беда")}
+                    "этап_с": None, "шаги": self.stage_track(current, "беда")}
         waits = any(s["имя"] in ("ждёт пачку", "очередь") for s in stages)
         texts = list(dict.fromkeys(w["слова"] for w in known)) or ["Выпуск начинается"]
         return {"идёт": True, "тон": "ждёт" if waits else "работа", "сейчас": ". ".join(texts), "с": run["с"],
                 "этап_с": min((s["с"] for s in stages), default=run["с"]),
-                "шаги": self.release_steps(current, "ждёт" if waits else "идёт")}
+                "шаги": self.stage_track(current, "ждёт" if waits else "идёт")}
 
     def next_release(self, cargo: bool, queue_busy: bool) -> tuple:
         """(когда возможен следующий выпуск, крайний срок или None) — теми же условиями, что release-train.py."""
@@ -556,7 +557,7 @@ class Flow:
         else:
             view = {"идёт": False, "тон": "беда" if refusal else "тихо", "с": None, "этап_с": None,
                     "сейчас": "Прошлая попытка не удалась" if refusal else "Сейчас выпуск не идёт",
-                    "шаги": self.release_steps((refusal or {}).get("этап"), "беда")}
+                    "шаги": self.stage_track((refusal or {}).get("этап"), "беда")}
         titles = self.contents(cargo)
         when, latest = self.next_release(bool(titles), self.held(QUEUE_LOCK))
         return {**view, "войдёт": titles[:MAX_CARGO], "войдёт_ещё": max(0, len(titles) - MAX_CARGO), "отказ": refusal,
@@ -598,7 +599,7 @@ class Flow:
             where = self.words.stage(item["стадия"])["слова"] if item["стадия"] else None
             return {"ts": item["ts"], "вид": kind, "заголовок": "Выпуск не вышел", "с": item["с"],
                     "текст": self.words.refusal(item["причина"], item["состояние"]), "где": where, **self.words.checks({"что": item["что"].split(", ") if item["что"] else []})}
-        return {"ts": item["ts"], "вид": kind, "заголовок": "Установка прошла" if item["успех"] else "Установка не прошла",
+        return {"ts": item["ts"], "вид": kind, "успех": item["успех"], "заголовок": "Установка прошла" if item["успех"] else "Установка не прошла",
                 "текст": item["итог"], "что": [item["тег"]] if item["тег"] else []}
 
     def history_views(self) -> dict:

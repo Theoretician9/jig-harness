@@ -10,6 +10,7 @@
 # — blob описи копии (.layout-manifest) или «снят» журнала архива. Чужой путь, правленный
 # путь описи или голое имя переменной режим снимают: полные гейты идут. Так же судится коммит
 # отката (HARNESS_LAYOUT_ROLLBACK): каждый путь — ровно то, что вернул журнал отката.
+# Живых настроек и скилов в описи нет: их судит журнал последней укладки из каталога копий.
 #
 # Стенд — свой каталог: репозиторий с одним хуком, его библиотекой и дверью секретов;
 # первый гейт полного пути (гигиена контекста) подменён медленной заглушкой с меткой.
@@ -182,6 +183,46 @@ commit_paths old.txt "${LAID_PATHS[@]}"
 case_check "коммит отката удался (код 0, не 124)" "$([ "$RC" = 0 ]; echo $?)"
 case_check "коммит отката: полные гейты не званы" "$(! full_gates_called; echo $?)"
 case_check "история вернулась к виду до укладки" "$(g diff --quiet "$BASE" HEAD; echo $?)"
+
+echo "── 8. живые настройки и скилы: только содержимое последней укладки из каталога копий"
+unset HARNESS_LAYOUT_ROLLBACK
+echo 0 > "$T/slow"
+SETTINGS_REV="$(g rev-parse HEAD)"
+PIPE=harness/config/pipeline.yaml SKILL=harness/skills/built/SKILL.md
+mkdir -p "$S/harness/skills/built"
+lay() {  # архив путь содержимое — строка журнала; архива нет — с шапкой
+    mkdir -p "$1"
+    [ -f "$1/journal.tsv" ] || echo "# прогон 1 обновление план=1 перекрыть=0" > "$1/journal.tsv"
+    printf 'положен-новый\t-\t%s\t%s\nготово\t-\t-\t%s\n' \
+        "$(printf '%s' "$3" | git hash-object --stdin)" "$2" "$2" >> "$1/journal.tsv"
+}
+OLDER="$T/копии/раскладка/стенд-20261218-111111-1"
+LAST="$T/копии/раскладка/стенд-20261218-121212-1"
+lay "$OLDER" "$PIPE" "прежняя: 1"
+lay "$LAST" "$PIPE" "новая: 1"
+lay "$LAST" "$SKILL" "скил"
+lay "$LAST" "$PIPE.sh" "рядом"
+lay "$LAST" harness/config/gates-quarantine.yaml "карантин: []"
+settings_judged() {  # имя, ждём (укладка|полные), путь, содержимое (ссылка:<цель> — ссылкой)
+    rm -f "$S/$3"
+    case "$4" in ссылка:*) ln -s "${4#ссылка:}" "$S/$3" ;; *) printf '%s' "$4" > "$S/$3" ;; esac
+    commit_paths "$3"
+    local got=полные
+    grep -qF "[pre-commit] коммит укладки $HARNESS_LAYOUT_COMMIT" <<< "$OUT" && ! full_gates_called && got=укладка
+    case_check "$1 — $2" "$([ "$got" = "$2" ]; echo $?)"
+    g reset -q --soft "$SETTINGS_REV"; g reset -q; rm -f "$S/$3"
+}
+export HARNESS_LAYOUT_COMMIT="$LAST"
+settings_judged "настройка, как её положила укладка" укладка "$PIPE" "новая: 1"
+settings_judged "скил, как его положила укладка" укладка "$SKILL" "скил"
+settings_judged "настройка правлена между записью и коммитом" полные "$PIPE" "новая: 2"
+settings_judged "содержимое прежней укладки поверх последней" полные "$PIPE" "прежняя: 1"
+settings_judged "ссылка с целью, равной содержимому" полные "$PIPE" "ссылка:новая: 1"
+settings_judged "имя, начатое именем настройки" полные "$PIPE.sh" "рядом"
+settings_judged "настройка вне четырёх" полные harness/config/gates-quarantine.yaml "карантин: []"
+HARNESS_LAYOUT_COMMIT="$T/чужое/${LAST##*/}"
+cp -r "$LAST" "$T/чужое/"
+settings_judged "журнал вне каталога копий" полные "$PIPE" "новая: 1"
 
 echo "ИТОГ: путей $total, неудач $fails"
 [ "$fails" = 0 ]

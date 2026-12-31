@@ -1436,6 +1436,30 @@ def case_s4_bare_word_prefix_unknown():
     expect_intact(entry, before)
 
 
+def case_s5_unknown_named_by_prefix():
+    """Неизвестное не удаляется, но итог хода называет, чьих имён больше всего."""
+    _, root, journal = stand_root()
+    entries = [make_tree(root / f"tmp.Ab3dE9fG{i}h") for i in range(3)]
+    entries.append(make_tree(root / "чужое"))
+    _, out = run_sweep(root, journal=journal, now=time.time() + 365 * DAY)
+    assert all(e.exists() for e in entries), "неизвестное удалено"
+    line = next((s for s in out.splitlines() if s.startswith("tmp: неизвестное")), "")
+    assert "tmp. 3, чужое 1" in line, f"итог не называет неизвестное по префиксам: «{line}»"
+    # Имя не в UTF-8 или с переводом строки — чужое и законное: ход не падает, строка журнала одна.
+    os.mkdir(os.fsencode(root) + b"/a\xff\nb")
+    _, out = run_sweep(root, journal=journal, now=time.time() + 365 * DAY)
+    assert "a??b 1" in out, f"непечатное имя не обезврежено: {out!r}"
+
+
+def case_st_g_publish_stand_term():
+    """Сборка выпуска: старше срока отходов при давлении (2 ч) — цела, старше суток — убрана."""
+    for hours, gone in ((3, False), (30, True)):
+        _, root, journal = stand_root()
+        entry = make_tree(root / "publish-scratch-build-Ab3dE9")
+        run_sweep(root, "давление", journal=journal, cfg=stand_cfg(), now=time.time() + hours * HOUR)
+        assert os.path.lexists(entry) != gone, f"возраст {hours} ч: убрана {not os.path.lexists(entry)}, ждали {gone}"
+
+
 DEEP = 1200
 
 
@@ -1772,6 +1796,7 @@ CASES = [
     ("S2-проба-молодая", case_s2_probe_prefix_young_kept),
     ("S3-tmp-точка", case_s3_mktemp_default_name_unknown),
     ("S4-слово-след", case_s4_bare_word_prefix_unknown),
+    ("S5-неизвестное-по-именам", case_s5_unknown_named_by_prefix),
     ("M3-глубина-1200", case_m3_depth_1200),
     ("M4-неизвестное", case_m4_unknown_never_removed),
     ("m1-exe-mmap", case_m1_exe_and_mmap_holders),
@@ -1783,6 +1808,7 @@ CASES = [
     ("СТ-г-без-префикса", case_st_d_no_prefix_untouched),
     ("СТ-д-симлинк", case_st_e_symlink_not_followed),
     ("СТ-е-ключ-срока", case_st_f_term_from_conf),
+    ("СТ-ж-сборка-выпуска", case_st_g_publish_stand_term),
 ]
 
 

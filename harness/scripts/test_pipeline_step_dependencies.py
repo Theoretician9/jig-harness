@@ -25,6 +25,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import demon_parts  # noqa: E402
+
 _YARD = Path(tempfile.mkdtemp(prefix="proba-zavisimosti-shagov-"))
 
 
@@ -111,7 +114,7 @@ check("живой pipeline.yaml: зависимости_шагов.мутаци�
 # Частного случая в коде нет: слово «мутации» не стоит в коде тел судей.
 for rel in ("scripts/pipeline.py", "scripts/check-pipeline.py"):
     # ast.unparse теряет комментарии; строку документации снимаем сами — судим только код.
-    found = [node for node in ast.walk(ast.parse((ROOT / rel).read_text(encoding="utf-8")))
+    found = [node for node in ast.walk(ast.parse(demon_parts.text_at(ROOT / rel)))
              if isinstance(node, ast.FunctionDef) and node.name == "шаги_уровня"]
     body = found[0].body if found else []
     if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):

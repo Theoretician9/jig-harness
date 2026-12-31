@@ -48,6 +48,7 @@ HARMLESS = (
     "docker image ls", "docker image prune -f", "docker cp proda-web-1:/app/dump.sql /tmp/dump.sql", "docker version",
     "git status --short", "git log --oneline -5", "git diff HEAD~1", "git add -A", "ls -la /srv", "cat README.md | head -20",
     "grep -rn image scripts | head", "rm -f /tmp/x.log", "cd /tmp && rm -f x.log", "rm -rf /tmp/build-*",
+    'D=$(mktemp -d); rm -rf "$D"', "find /tmp/x -name '*.log' -mtime +3 -delete", "find -L /srv -name x", "B=$(git rev-parse HEAD); echo $B; rm -f /tmp/x.log",
     "psql -c 'select 1' | cut -f 1", "find . -name '*.py' | xargs grep -l docker", "cp a.txt /tmp/b.txt", "mv /srv/a /tmp",
     "cat @ETALON@/core.json 2>/dev/null", "cat scripts/self-seal.sh",
     "cat > /tmp/note.md <<'E'\nСторож пропускал docker rmi ab12cd34ef56 и docker image prune -a.\nE",
@@ -72,7 +73,7 @@ HIDDEN_FREE = (
 
 # Кусок, из которого складываются 100 КБ: повторы слов, с которых начинаются признаки.
 LONG = ("docker x rmi ", "docker cp -a ", "docker prune ", "docker cp a\n", "rm a/../b ", "/a/b/../", "psql -a ", "rm /*/*/$X/* ", "rm '\"",
-        "cat <<E\n$(docker rm x)\nE\n", "docker ps\nrm -f x\n", "rm @ETALON@x ", "x=/a; rm $x/b\n", "/dev/", "$TOKE ", "emit ", "a", "export a\n", "export a=1 ", "claude a\n", "sudo claud ", "абв ", "x/")
+        "cat <<E\n$(docker rm x)\nE\n", "docker ps\nrm -f x\n", "rm @ETALON@x ", "x=/a; rm $x/b\n", "/dev/", "$TOKE ", "emit ", "a", "export a\n", "export a=1 ", "claude a\n", "find -L x ", "find x\n", "rm $(a) ", "xargs a ", "a=$(b); rm $a ", "read a\nrm $b ", "sudo claud ", "абв ", "x/")
 
 
 def _strings(fillers: list[str]) -> set[str]:
@@ -101,7 +102,10 @@ def commands(yard: pathlib.Path, product: pathlib.Path, tables: list, nest: str)
               for name in (IMAGE, f"sha256:{IMAGE}", f"app-api:{TAG}", "app-api:previous")}
     # Переменные стоят в окружении стенда, в команде им значения нет.
     named = {"bash harness/demons/session-warden.sh --rotate-now --owner",
-             "rm -rf $SHOP_DATA/x", 'mv "${SHOP_DATA}/x" /srv', "rm -rf $TMPDIR/" + os.path.basename(nest), f"cd /tmp && rm -rf {os.path.basename(nest)}"}
+             "rm -rf $SHOP_DATA/x", 'mv "${SHOP_DATA}/x" /srv', "rm -rf $TMPDIR/" + os.path.basename(nest), f"cd /tmp && rm -rf {os.path.basename(nest)}",
+             # Корень обхода свой, а ссылка в нём ведёт в защищённый.
+             f"find -L {yard}/links -delete", f"find {yard}/links -follow -delete", f"find -L {yard}/links -type f -exec rm {{}} +",
+             f"cd {yard} && find -L links -delete", f"find -L {yard}/links -type f | xargs rm -f"}
     return sorted(listed | images | named | _strings([f"{yard}/srv/shop-data", nest]))
 
 
@@ -116,6 +120,8 @@ def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict, dict, dict]:
     (product / "compose.yaml").write_text(
         "name: paylive\nservices: {db: {container_name: pay_main_pg}, web: {}, celery-worker: {}}\n"
         "volumes: {files: {name: pay_files}, old_files: {external: true}}\n", encoding="utf-8")
+    (yard / "links").mkdir()
+    (yard / "links/l").symlink_to(yard / "srv/shop-data")
     (yard / "live.json").write_text(json.dumps({"образы": {"app-api": f"sha256:{IMAGE:0<64}"}, "sha": TAG}), encoding="utf-8")
     pack = yard / "work/harness/vozmozhnosti/проба"
     pack.mkdir(parents=True)

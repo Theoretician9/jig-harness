@@ -52,6 +52,8 @@ import settings  # noqa: E402
 import login  # noqa: E402
 import tg_web_app  # noqa: E402
 import harness_modes  # noqa: E402
+import new_view  # noqa: E402
+import view_data  # noqa: E402
 import release_key_copy  # noqa: E402
 import release_key_pin  # noqa: E402
 import mcp_connector  # noqa: E402
@@ -350,10 +352,13 @@ class Панель(BaseHTTPRequestHandler):
 
     @property
     def пропуск(self) -> str | None:
+        return self.cookie(ИМЯ_ПРОПУСКА)
+
+    def cookie(self, wanted: str) -> str | None:
         печенье = self.headers.get("Cookie") or ""
         for кусок in печенье.split(";"):
             имя, _, значение = кусок.strip().partition("=")
-            if имя == ИМЯ_ПРОПУСКА:
+            if имя == wanted:
                 return значение
         return None
 
@@ -429,6 +434,13 @@ class Панель(BaseHTTPRequestHandler):
             return self.ответить(429, {"беда": "слишком часто"})
         if путь == "/mcp" or путь.startswith("/mcp/"):
             return self._mcp(путь)
+        if new_view.serve(self, путь, lambda: вход().проверить(self.пропуск)):
+            return None
+        if view_data.asked(self.headers.get("Accept")) and (нашлось := view_data.find(путь)):
+            if not вход().проверить(self.пропуск):
+                return self.ответить(401, {"беда": "нужен пропуск"})
+            код, данные = view_data.answer(нашлось, self.path.partition("?")[2])
+            return self.ответить(код, данные, extra=view_data.HEADERS)
         if путь == "/vhod":
             токен = self.path.partition("t=")[2].split("&")[0]
             # Предпросмотру — страница, человеку — сама панель. Владелец
@@ -447,7 +459,7 @@ class Панель(BaseHTTPRequestHandler):
             self.send_response(303)
             запрос = urllib.parse.parse_qs(self.path.partition("?")[2])
             куда = (запрос.get("dalee") or [""])[0]
-            self.send_header("Location", куда if куда in КУДА_ПОСЛЕ_ВХОДА else "/")
+            self._send_after_login(куда)
             # Lax, а не Strict: переход приходит СО СТОРОНЫ — из клиента
             # Telegram, — и строгая кука на нём не отправится. Тот же довод,
             # что у запасного входа.
@@ -460,7 +472,7 @@ class Панель(BaseHTTPRequestHandler):
         if путь == "/sostoyanie":
             if not вход().проверить(self.пропуск):
                 return self.ответить(401, {"беда": "нужен пропуск"})
-            return self.ответить(200, state.снять())
+            return self.ответить(200, view_data.live(state.снять()), extra=view_data.HEADERS)
         if путь == "/pamyat":
             if not вход().проверить(self.пропуск):
                 return self.ответить(401, {"беда": "нужен пропуск"})
@@ -496,8 +508,8 @@ class Панель(BaseHTTPRequestHandler):
             if not вход().проверить(self.пропуск):
                 return self.ответить(401, {"беда": "нужен пропуск"})
             вход().продлить(self.пропуск)
-            return self.ответить(200, {"переключатели": переключатели(),
-                                       "csrf": знак(self.пропуск)})
+            return self.ответить(200, view_data.live({"переключатели": переключатели(), "csrf": знак(self.пропуск)}),
+                                 extra=view_data.HEADERS)
         if путь == release_key_copy.PAGE:
             stage = self._key_copy_stage()
             return self._key_copy_page(stage) if stage else self._not_found()
@@ -555,6 +567,14 @@ class Панель(BaseHTTPRequestHandler):
         return self.ответить(404, {"беда": "нет такой страницы"})
 
     def _telegram_refusal(self) -> str | None:
+        """Право смотреть без входа в панель: пропуск зрителя (new_view.py) или сама подпись."""
+        return "" if new_view.is_viewer(self) else self.signature_refusal()
+
+    def note(self, event: str, **data) -> None:
+        """Запись модулей панели в её журнал: событие и откуда пришли."""
+        записать_в_журнал({"событие": event, **data, "адрес": self.адрес})
+
+    def signature_refusal(self) -> str | None:
         """Вход мини-приложения по «Authorization: tma <initData>»: None — заголовка нет,
         "" — принят, иначе причина отказа."""
         схема, _, данные = (self.headers.get("Authorization") or "").partition(" ")
@@ -669,6 +689,7 @@ class Панель(BaseHTTPRequestHandler):
         единой формы обработчика: таблица зовёт всех одинаково."""
         вход().отозвать_всё()
         ЗНАКИ.clear()
+        new_view.forget()
         записать_в_журнал({"событие": "выход", "адрес": self.адрес})
         if self._из_браузера():
             return self.ответить(200, vid.гость(), "text/html")
@@ -722,6 +743,8 @@ class Панель(BaseHTTPRequestHandler):
             input=текст, capture_output=True, text=True, timeout=60)
         записать_в_журнал({"событие": "правка памяти", "имя": имя,
                            "код": готово.returncode, "адрес": self.адрес})
+        if not self._из_браузера():
+            return self._writer_answer(готово)
         if готово.returncode != 0:
             беда = (готово.stderr or готово.stdout).strip()
             return self.ответить(422, vid.правка_записи(
@@ -742,9 +765,18 @@ class Панель(BaseHTTPRequestHandler):
         сообщение = ((готово.stderr or готово.stdout).strip()
                      if готово.returncode else
                      f"«{имя}»: {действие} в набор новой установки.")
+        if not self._из_браузера():
+            return self._writer_answer(готово)
         return self.ответить(200 if not готово.returncode else 422,
                              vid.память(state.память(), знак(self.пропуск),
                                         "", сообщение), "text/html")
+
+    def _writer_answer(self, done: subprocess.CompletedProcess):
+        """Итог писателя для нового вида. Отказ судится по коду возврата: писатель мог упасть и молча."""
+        if done.returncode == 0:
+            return self.ответить(200, {"готово": True})
+        words = (done.stderr or done.stdout).strip()
+        return self.ответить(422, {"беда": words or f"запись не удалась, код {done.returncode}"})
 
     def _comment(self, body: dict):
         """Комментарий владельца к задаче доски: запись в каталог панели.
@@ -796,6 +828,12 @@ class Панель(BaseHTTPRequestHandler):
                                                  знак(self.пропуск), f"Не принят: {reason}"),
                              "text/html")
 
+    def _send_after_login(self, asked: str = "") -> None:
+        """Куда ведёт удачный вход: названное в ссылке, иначе страница, на которую человек шёл, иначе главная."""
+        self.send_header("Location", asked if asked in КУДА_ПОСЛЕ_ВХОДА else new_view.after_login(self) or "/")
+        if self.cookie(new_view.RETURN_COOKIE):
+            self.send_header("Set-Cookie", f"{new_view.RETURN_COOKIE}=; Path=/; Max-Age=0")
+
     def _выдать_пропуск(self, пропуск: str, соседство: str = "Strict"):
         """Единственное место, где собирается cookie пропуска.
 
@@ -841,6 +879,7 @@ class Панель(BaseHTTPRequestHandler):
                 return self.ответить(403, {"беда": "выйти может только владелец"})
             вход().отозвать_всё()
             ЗНАКИ.clear()
+            new_view.forget()
             return self.ответить(200, {"готово": True})
         if путь == "/vnutr/otvet":
             итог = confirmation.ответ(str(тело.get("текст", "")))
@@ -879,7 +918,7 @@ class Панель(BaseHTTPRequestHandler):
             self.headers.get("Content-Type") or "")
         self.send_response(303 if браузер else 200)
         if браузер:
-            self.send_header("Location", "/")
+            self._send_after_login()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self._выдать_пропуск(пропуск)
         # Пропуск живёт только в cookie HttpOnly: в теле его прочёл бы любой
@@ -920,7 +959,7 @@ class Панель(BaseHTTPRequestHandler):
         сказать_владельцу(f"Панель: выполнен вход запасным кодом с {self.адрес}. "
                           f"Опасные переключатели этой сессии недоступны.")
         self.send_response(303)
-        self.send_header("Location", "/")
+        self._send_after_login()
         self._выдать_пропуск(ответ["пропуск"], соседство="Lax")
         self.end_headers()
 

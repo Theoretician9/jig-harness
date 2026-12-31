@@ -197,6 +197,8 @@ grep -q '^PRODUCT_ALIASES="probeprodukt"$' "$T/harness.conf" || { echo "ПЛОХ
 # Архив отката дверь берёт только из каталога копий.
 echo "BACKUP_DIR=\"$T/копии\"" >> "$T/harness.conf"
 export HARNESS_CONF="$T/harness.conf"
+# Свой слой процессов копии пробу не судит: крона для его записей в стенде нет — гейт красил бы каждый коммит.
+export HARNESS_PROCESS_LIBRARY_LOCAL="$T/нет-слоя.json"
 cp "$GATE" "$S/scripts/pre-commit-gate.sh"
 cp "$WRITERS" "$S/scripts/check-event-writers.py"
 cp "$CALLERS" "$S/scripts/check-external-callers.py"

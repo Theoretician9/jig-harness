@@ -6,6 +6,7 @@
 # Двери мутаций: HEAVY_SLOT_SH — обёртка; HEAVY_SLOT_GATES, HEAVY_SLOT_PRECOMMIT,
 # HEAVY_SLOT_ACCEPTANCE — вызывающие, которые обязаны идти через пул; HEAVY_SLOT_PUBLISH —
 # выпуск, который ставит метку (и), HEAVY_SLOT_RELEASE_LIB — её библиотека.
+# --только-память — один случай (ц); --только-короткие — (ч) и (ш).
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
@@ -31,7 +32,7 @@ trap cleanup EXIT
 mkdir -p "$T/log"
 printf 'LOG_DIR="%s"\n' "$T/log" > "$T/install.conf"
 printf 'HEAVY_SLOTS=2\n' > "$T/harness.conf"
-unset HEAVY_SLOT_HELD HARNESS_IN_CHECKS_SLICE HEAVY_SLOTS HARNESS_LOG_DIR HARNESS_EVENTS_STATE HARNESS_RELEASE_PID HEAVY_SLOT_KEEP_CPU
+unset HEAVY_SLOT_HELD HARNESS_IN_CHECKS_SLICE HEAVY_SLOTS HARNESS_LOG_DIR HARNESS_EVENTS_STATE HARNESS_RELEASE_PID HEAVY_SLOT_KEEP_CPU HEAVY_SLOT_MEM_MB HEAVY_SLOT_MEM_WAIT_S
 export HARNESS_RELEASE_MARK="$T/release.mark"
 export HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" LOG_DIR="$T/log"
 export HARNESS_TASK=hr.proba-heavy-slot
@@ -75,14 +76,8 @@ free_slot_1() {  # гасит держателя и ждёт, пока мест�
     for _ in $(seq 1 40); do flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && return; sleep 0.1; done
 }
 
-echo "(а) HEAVY_SLOTS=2, пять команд по 3 с"
-start=$(date +%s.%N)
-for n in 1 2 3 4 5; do
-    slot bash -c 'printf "s %s\n" "$(date +%s.%N)" >> "$1"; sleep 3; printf "e %s\n" "$(date +%s.%N)" >> "$1"' _ "$T/trace" &
-done
-wait
-wall=$(python3 -c 'import sys; print(float(sys.argv[2]) - float(sys.argv[1]))' "$start" "$(date +%s.%N)")
-peak=$(python3 - "$T/trace" <<'PY'
+peak_of() {  # сколько команд шло разом по следу $1 (строки «s время» и «e время»)
+    python3 - "$1" <<'PY'
 import sys
 moves = sorted((float(t), 1 if k == "s" else -1) for k, t in (l.split() for l in open(sys.argv[1])))
 now = peak = 0
@@ -91,7 +86,243 @@ for _, d in sorted(moves, key=lambda m: (m[0], m[1])):
     peak = max(peak, now)
 print(peak)
 PY
-)
+}
+
+memory() { printf 'MemTotal: 64000000 kB\nMemAvailable: %s kB\n' "$(( $1 * 1024 ))" > "$HEAVY_SLOT_MEMINFO"; }
+
+finish() { echo "heavy-slot: путей $CASES_PATHS, неудач $CASES_FAILED"; [ "$CASES_FAILED" = 0 ]; exit; }
+
+# Обёртка стенда с подменёнными сроками: $1 = имя копии, дальше — выражения sed; ставит SLOT_COPY.
+slot_copy() {
+    local home="$T/$1/scripts"; shift
+    mkdir -p "$home"
+    ln -sfn "$HERE/lib" "$home/lib"
+    sed "$@" "$SLOT" > "$home/heavy-slot.sh"
+    SLOT_COPY="$home/heavy-slot.sh"
+}
+
+past() {  # $1 = команда, $2 = секунд: замер, который пул пишет в конце прогона
+    printf '{"event": "heavy.slot-done", "data": {"секунд": "%s", "команда": "%s "}}\n' "$2" "$1" >> "$EVENTS"
+}
+queued() {  # $1 = проба стенда, дальше — ключи обёртки; ждёт, пока заявка встанет в очередь
+    local script="$T/cmd/scripts/test_$1.sh" n; shift
+    n=$(live_tickets)
+    HEAVY_SLOTS=1 setsid bash "$SLOT_COPY" "$@" -- bash "$script" </dev/null >/dev/null 2>&1 &
+    PIDS+=("$!")
+    wait_tickets "$((n + 1))"
+}
+taken_order() {  # ждёт $1 строк и отдаёт порядок
+    local _
+    for _ in $(seq 1 300); do [ "$(cat "$T/short-order" 2>/dev/null | wc -l)" -ge "$1" ] && break; sleep 0.2; done
+    paste -sd' ' "$T/short-order" 2>/dev/null
+    rm -f "$T/short-order"
+}
+length_of() { LOG_DIR="$T/log" python3 -I "$HERE/lib/run_length.py" -- "$@"; echo "$?"; }
+
+short_first_cases() {
+    echo "(ч) короткие прогоны — раньше долгих"
+    # БОЛЬНОЙ СЛУЧАЙ: проба одного случая на полминуты стояла в общем ряду с часовыми больше часа.
+    local name gate command
+    mkdir -p "$T/cmd/scripts"
+    for name in long short fresh; do echo "echo $name >> '$T/short-order'" > "$T/cmd/scripts/test_$name.sh"; done
+    rm -f "$EVENTS"
+    # Замер сделан в другом дереве: команда та же.
+    past "bash /repo/worktrees/agent-1/scripts/test_long.sh" 3000
+    past "bash scripts/test_short.sh" 20
+    slot_copy yields "s/^LONG_YIELD_S=.*/LONG_YIELD_S=600/"
+    hold_one 600; wait_tickets 0
+    queued long; queued short; queued fresh
+    free_slot_1
+    case_check "(ч) БОЛЬНОЙ СЛУЧАЙ: долгая пришла первой — короткая и без замера идут раньше" \
+        "short fresh long" "$(taken_order 3)"
+    wait_tickets 0
+    hold_one 600; wait_tickets 0
+    queued long; queued short; queued fresh --не-дольше 300; queued long --вне-очереди "стенд"
+    free_slot_1
+    case_check "(ч) вне очереди и коммит — впереди коротких, как прежде" "long fresh short long" "$(taken_order 4)"
+    wait_tickets 0
+    slot_copy impatient "s/^LONG_YIELD_S=.*/LONG_YIELD_S=3/"
+    hold_one 600; wait_tickets 0
+    queued long; sleep 4; queued short
+    free_slot_1
+    case_check "(ч) голодания нет: долгую, прождавшую предел обхода, короткая не обходит" "long short" "$(taken_order 2)"
+    wait_tickets 0
+
+    HEAVY_SLOTS=1 bash "$SLOT" -- bash -c 'sleep 2; exit 7' 2>/dev/null
+    case_check "(ч) прогон кончился — его длительность в журнале" 1 \
+        "$(grep '"heavy.slot-done"' "$EVENTS" | grep 'exit 7' | grep '"где": "1"' | grep '"код": "7"' | grep -c '"секунд": "[2-9]"')"
+    case_check "(ч) без замера — короткая" 1 "$(length_of bash scripts/test_fresh.sh)"
+    past "bash scripts/test_fresh.sh" 500
+    case_check "(ч) превысила срок — дальше долгая" 0 "$(length_of bash scripts/test_fresh.sh)"
+    case_check "(ч) другой случай той же пробы — другая команда" 1 "$(length_of bash scripts/test_fresh.sh --случай a)"
+    past "bash scripts/test_fresh.sh" 1
+    case_check "(ч) один быстрый провал долгую короткой не делает" 0 "$(length_of bash scripts/test_fresh.sh)"
+    IFS=$'\t' read -r gate command < <(sed -nE 's/^ *проверка "([^"$]+)" +((bash|python3) scripts\/[a-z_]+\.(sh|py))$/\1\t\2/p' "$HERE/gates.sh" | head -1)
+    printf '{"event": "gate.check", "data": {"name": "%s", "secs": 900.5}}\n' "$gate" > "$T/log/gates-timing.jsonl"
+    # shellcheck disable=SC2086
+    case_check "(ч) пул не мерил — берётся замер ворот («$gate»)" 0 "$(length_of $command)"
+    rm -f "$T/log/gates-timing.jsonl"
+}
+
+new_owner() { sleep 900 >/dev/null 2>&1 & OWNER=$!; PIDS+=("$OWNER"); }
+end_owner() { kill -KILL "$OWNER"; wait "$OWNER" 2>/dev/null; }
+# Запускающая оболочка сразу выходит: родителя у прогона нет, как у setsid nohup помощника.
+detached() {  # $1 = каталог, $2 = секунд, дальше — ключи обёртки; ставит RUN и ждёт, пока прогон взял место
+    local dir="$1" secs="$2" _; shift 2
+    rm -f "$T/run.pid"
+    (cd "$dir" && CLAUDE_PID=$OWNER HEAVY_SLOTS=1 setsid nohup bash -c 'echo $$ > "$1"; shift; exec bash "$@"' _ \
+        "$T/run.pid" "$SLOT_COPY" "$@" -- sleep "$secs" </dev/null >/dev/null 2>&1 &)
+    until [ -s "$T/run.pid" ]; do sleep 0.1; done
+    RUN=$(cat "$T/run.pid"); PIDS+=("$RUN")
+    for _ in $(seq 1 300); do grep -q "^$RUN " "$T/log/heavy-slots/1.who" 2>/dev/null && return; sleep 0.1; done
+    echo "  ПЛОХО стенд: прогон не взял место" >&2
+}
+gone() {  # ждёт до 30 с, пока pid $1 кончится
+    local _
+    for _ in $(seq 1 150); do kill -0 "$1" 2>/dev/null || { echo снят; return; }; sleep 0.2; done
+    echo жив
+}
+stays() { sleep 5; kill -0 "$1" 2>/dev/null && echo жив || echo снят; }
+drop_run() { kill -TERM "$RUN" 2>/dev/null; gone "$RUN" >/dev/null; }
+
+owner_gone_cases() {
+    echo "(ш) хозяина нет — место возвращается"
+    # БОЛЬНОЙ СЛУЧАЙ: прогон помощника закончившейся сессии держал место три часа.
+    local tree="$T/repo/worktrees/agent-gone" waiter nap="900.$$"  # дольше всех ожиданий случая: сам прогон кончиться не успеет
+    mkdir -p "$tree" "$T/repo/worktrees/agent-removed"
+    rm -f "$EVENTS"
+    slot_copy watch "s/^OWNER_CHECK_S=.*/OWNER_CHECK_S=1/"
+
+    new_owner; detached "$tree" "$nap"
+    case_check "(ш) фоновый прогон (setsid nohup, родителя нет) при живом хозяине идёт" "жив" "$(stays "$RUN")"
+    (cd "$tree" && CLAUDE_PID=$OWNER HEAVY_SLOTS=1 exec setsid bash "$SLOT_COPY" -- true) </dev/null >/dev/null 2>&1 &
+    waiter=$!; PIDS+=("$waiter"); wait_tickets 1
+    end_owner
+    case_check "(ш) БОЛЬНОЙ СЛУЧАЙ: сессия хозяина кончилась — прогон снят, его команды нет, место свободно" "снят 0 0" \
+        "$(gone "$RUN") $(pgrep -fxc "sleep $nap") $(flock -w 5 "$T/log/heavy-slots/1.lock" true; echo $?)"
+    gone "$waiter" >/dev/null
+    case_check "(ш) его заявки в очереди нет" 0 "$(live_tickets)"
+    case_check "(ш) причина в журнале" 1 \
+        "$(grep '"heavy.slot-orphan"' "$EVENTS" 2>/dev/null | grep "sleep $nap" | grep -c 'сессия кончилась')"
+    drop_run
+
+    # Двойник cat не читает сессию, пока лежит метка: так выглядит нехватка процессов на занятой машине.
+    mkdir -p "$T/failing-cat"
+    printf '#!/bin/sh\n[ -e "%s/unreadable" ] && case "$1" in /proc/[0-9]*/stat) exit 1 ;; esac\nexec %s "$@"\n' \
+        "$T" "$(command -v cat)" > "$T/failing-cat/cat"
+    chmod +x "$T/failing-cat/cat"
+    new_owner; PATH="$T/failing-cat:$PATH" detached "$tree" "$nap"
+    touch "$T/unreadable"
+    case_check "(ш) сессия жива, но не прочиталась — прогон идёт" "жив" "$(stays "$RUN")"
+    rm -f "$T/unreadable"
+    drop_run
+
+    new_owner; detached "$T/repo/worktrees/agent-removed" "$nap"
+    rmdir "$T/repo/worktrees/agent-removed"
+    case_check "(ш) дерево помощника убрано — снят" "снят" "$(gone "$RUN")"
+    drop_run
+    detached "$T/repo" "$nap"
+    end_owner
+    case_check "(ш) прогон основного дерева переживает смену сессии" "жив" "$(stays "$RUN")"
+    drop_run
+    new_owner; detached "$tree" "$nap" --не-дольше 300
+    end_owner
+    case_check "(ш) коммит (--не-дольше) не снимается" "жив" "$(stays "$RUN")"
+    drop_run
+    rm -f "$EVENTS"
+}
+
+if [ "${1:-}" = --только-короткие ]; then
+    export HEAVY_SLOT_MEMINFO="$T/meminfo"
+    memory 64000
+    short_first_cases
+    owner_gone_cases
+    finish
+fi
+
+echo "(ц) место даётся, если хватает и памяти"
+# БОЛЬНОЙ СЛУЧАЙ: четыре прогона по 2,5 ГБ на машине с 8 ГБ — рабочие службы перезапускаются.
+# Объём подставляет проба: память машины на итог не влияет.
+export HEAVY_SLOT_MEMINFO="$T/meminfo"
+together() {  # $1 = заявок, $2 = мест, $3 = сколько должно идти разом; ещё одна заявка — на место очереди
+    # Команды стоят до отмашки, а не по секундам: на занятой машине заявка идёт к месту десятки секунд.
+    # Отмашка — когда нужные пошли, а лишняя (если она есть) получила отказ по памяти.
+    local n key pids=() total=$(( $1 + 1 ))
+    rm -f "$T/mem-trace" "$T/mem.err" "$T/go"
+    for n in $(seq 0 "$1"); do
+        key=(); [ "$n" != 0 ] || key=(--место-очереди)
+        HEAVY_SLOTS="$2" timeout 400 bash "$SLOT" ${key[@]+"${key[@]}"} -- bash -c \
+            'printf "s %s\n" "$(date +%s.%N)" >> "$1"; until [ -e "$2" ]; do sleep 0.2; done; sleep 2; printf "e %s\n" "$(date +%s.%N)" >> "$1"' \
+            _ "$T/mem-trace" "$T/go" 2>>"$T/mem.err" &
+        pids+=("$!")
+    done
+    for _ in $(seq 1 600); do
+        [ "$(grep -c '^s' "$T/mem-trace" 2>/dev/null)" -ge "$3" ] 2>/dev/null \
+            && { [ "$3" = "$total" ] || grep -q 'мало памяти' "$T/mem.err"; } && break
+        sleep 0.2
+    done
+    touch "$T/go"
+    wait "${pids[@]}"
+    echo "$(peak_of "$T/mem-trace") из $(grep -c '^e' "$T/mem-trace")"
+}
+export HEAVY_SLOT_MEM_MB=2500
+memory 3000
+case_check "(ц) БОЛЬНОЙ СЛУЧАЙ: три заявки по 2500 МБ при 3000 доступных — по одной, прошли все" "1 из 3" "$(together 2 2 1)"
+case_check "(ц) ждущая называет причину — память и числа" 1 "$(grep -c 'памяти.*3000 МБ.*2500' "$T/mem.err" | sed 's/^[1-9][0-9]*$/1/')"
+memory 5500
+case_check "(ц) при 5500 доступных те же заявки идут по две" "2 из 3" "$(together 2 2 2)"
+memory 17000
+case_check "(ц) машина с запасом (17000 МБ, 4 места и место очереди) — все пять разом" "5 из 5" "$(together 4 4 5)"
+memory 500
+HEAVY_SLOTS=2 timeout 120 bash "$SLOT" -- true 2>/dev/null
+case_check "(ц) памяти меньше заявки, мест никто не держит — заявка идёт" 0 "$?"
+rm -f "$HEAVY_SLOT_MEMINFO"
+case_check "(ц) память не читается — судят только места" "3 из 3" "$(together 2 2 3)"
+memory 3000
+case_check "(ц) HEAVY_SLOT_MEM_MB=0 — судят только места" "3 из 3" "$(HEAVY_SLOT_MEM_MB=0 together 2 2 3)"
+
+wait_who() {  # ждёт до 2 мин, пока pid $1 возьмёт место; какое — всё равно: замок бывает ещё за прошлой командой
+    local _
+    for _ in $(seq 1 600); do grep -q "^$1 " "$T"/log/heavy-slots/*.who 2>/dev/null && return; sleep 0.2; done
+    echo "  ПЛОХО стенд: pid $1 места не взял" >&2
+}
+rm -f "$EVENTS" "$T/eaten"
+HEAVY_SLOTS=2 setsid bash "$SLOT" -- python3 -c '
+import sys, time
+eaten = bytearray(b"x") * (300 << 20)
+open(sys.argv[1], "w").close()
+time.sleep(900)' "$T/eaten" </dev/null >/dev/null 2>&1 &
+EATER=$!
+PIDS+=("$EATER")
+wait_who "$EATER"
+for _ in $(seq 1 600); do [ -e "$T/eaten" ] && break; sleep 0.2; done
+memory 250
+HEAVY_SLOTS=2 HEAVY_SLOT_MEM_MB=200 timeout 120 bash "$SLOT" -- true 2>/dev/null
+case_check "(ц) держатель своё уже занял (300 МБ из 200) — второй раз не вычитается" 0 "$?"
+memory 3000
+s0=$(date +%s)
+HEAVY_SLOTS=2 HEAVY_SLOT_MEM_WAIT_S=3 HEAVY_SLOT_WAIT_EVENT_S=1 timeout 120 bash "$SLOT" -- true 2>"$T/mem.err"
+case_check "(ц) памяти нет дольше предела 3 с — заявка идёт, код 0" 0 "$?"
+case_check "(ц) и не раньше предела" 1 "$(( $(date +%s) - s0 >= 3 ))"
+case_check "(ц) событие heavy.slot-memory: предел, доступно, нужно" 1 \
+    "$(grep '"heavy.slot-memory"' "$EVENTS" 2>/dev/null | grep '"секунд": "3"' | grep '"доступно_мб": "3000"' | grep -c '"нужно_мб": "2500"')"
+case_check "(ц) heavy.slot-wait называет причину" 1 "$(grep '"heavy.slot-wait"' "$EVENTS" 2>/dev/null | grep -c '"причина": "память"')"
+kill -KILL -- "-$EATER" 2>/dev/null
+kill -KILL "$EATER" 2>/dev/null
+wait "$EATER" 2>/dev/null
+rm -f "$EVENTS"
+unset HEAVY_SLOT_MEM_MB
+memory 64000  # прочие случаи судят места, а не память
+[ "${1:-}" != --только-память ] || finish
+
+echo "(а) HEAVY_SLOTS=2, пять команд по 3 с"
+start=$(date +%s.%N)
+for n in 1 2 3 4 5; do
+    slot bash -c 'printf "s %s\n" "$(date +%s.%N)" >> "$1"; sleep 3; printf "e %s\n" "$(date +%s.%N)" >> "$1"' _ "$T/trace" &
+done
+wait
+wall=$(python3 -c 'import sys; print(float(sys.argv[2]) - float(sys.argv[1]))' "$start" "$(date +%s.%N)")
+peak=$(peak_of "$T/trace")
 case_check "(а) одновременно не больше 2 и места оба в деле" 2 "$peak"
 case_check "(а) пять команд по 3 с в 2 места — не быстрее 9 с" 1 "$(python3 -c 'import sys; print(int(float(sys.argv[1]) >= 9))' "$wall")"
 case_check "(а) строк хода 10 (все пять прошли)" 10 "$(wc -l < "$T/trace")"
@@ -720,5 +951,7 @@ case_check "(х) ждущий помощника тоже под nice 19" 19 "$(
 free_slot_1
 wait_tickets 0
 
-echo "heavy-slot: путей $CASES_PATHS, неудач $CASES_FAILED"
-[ "$CASES_FAILED" = 0 ]
+short_first_cases
+owner_gone_cases
+
+finish

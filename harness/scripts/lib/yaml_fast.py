@@ -74,7 +74,9 @@ def _dated(found: dict):
 def remembered_cards(memory: Path) -> dict:
     """{отпечаток текста: карточка}; нет памяти или она испорчена — пусто."""
     try:
-        found = json.loads(memory.read_text(encoding="utf-8"), object_hook=_dated)
+        text = memory.read_text(encoding="utf-8")
+        # Вызов на каждый словарь удваивает цену чтения, а даты есть не в каждой памяти.
+        found = json.loads(text, object_hook=_dated if DATE_KEY in text else None)
     except (OSError, ValueError, TypeError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -90,13 +92,16 @@ def remember_cards(memory: Path, cards: dict) -> None:
             continue
         if json.loads(text, object_hook=_dated) == card:
             kept[key] = text
+    path = None
     try:
         memory.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=memory.parent, delete=False, encoding="utf-8") as draft:
+            path = Path(draft.name)
             draft.write("{" + ",\n".join(f'"{key}": {text}' for key, text in kept.items()) + "}")
-        Path(draft.name).replace(memory)
+        path.replace(memory)
     except OSError:
-        pass
+        if path:
+            path.unlink(missing_ok=True)
 
 
 def load_map(text: str, memory: Path | None = None) -> dict:
@@ -123,3 +128,52 @@ def load_map(text: str, memory: Path | None = None) -> dict:
     if memory and new:
         remember_cards(memory, {key: known[key] for key in keys})
     return frame
+
+
+# Мельче этого (в байтах) вход дешевле разобрать, чем помнить.
+SMALL_INPUT = 20_000
+# Мест на имя: деревья очереди чередуют содержимое одного реестра, а память не растёт.
+FILE_SLOTS = 8
+
+
+def fingerprint(*parts: bytes) -> str:
+    """Отпечаток частей; длина каждой входит в него, поэтому граница между ними не сдвигается."""
+    state = hashlib.blake2b(digest_size=16)
+    for part in parts:
+        state.update(b"%d:" % len(part))
+        state.update(part)
+    return state.hexdigest()
+
+
+def memory_home() -> Path | None:
+    """Каталог памяти разобранного; установка не назвала каталог журналов — None."""
+    try:
+        from config import log_dir
+        return Path(log_dir()) / "parsed-memory"
+    except (ImportError, OSError, KeyError):
+        return None
+
+
+def remembered(name: str, inputs: list, compute, code: tuple = (), home: Path | None = None):
+    """compute() или его прежний ответ на те же байты inputs; ответ — то, что JSON возвращает тем же.
+
+    code — файлы, чей текст решает ответ. Они и этот файл входят в ключ: испорченная копия (мутация)
+    чужую память не читает и не портит.
+    """
+    home = (home or memory_home()) if sum(map(len, inputs)) >= SMALL_INPUT else None
+    if not home:
+        return compute()
+    sources = [Path(source).read_bytes() for source in (__file__, *code)]
+    key = fingerprint(yaml.__version__.encode(), LOADER.__name__.encode(), *sources, *inputs)
+    memory = home / f"{name}.{int(key, 16) % FILE_SLOTS}.json"
+    known = remembered_cards(memory)
+    if key not in known:
+        known = {key: compute()}
+        remember_cards(memory, known)
+    return known[key]
+
+
+def load_file(path: Path, home: Path | None = None):
+    """Данные файла, то же, что load(текст). Большой файл с уже виденным содержимым не разбирается."""
+    raw = path.read_bytes()
+    return remembered(path.name, [raw], lambda: load(raw), home=home)

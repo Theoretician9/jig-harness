@@ -405,12 +405,13 @@ def die_with_parent() -> None:
     ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
 
 
-def stage_code(folder: Path) -> int | None:
+def stage_result(folder: Path) -> dict:
+    """Код и секунды пробы там; пусто — итога нет."""
     path = folder / "ступени.jsonl"
     if not path.is_file():
-        return None
+        return {}
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return next((row["код"] for row in rows if row.get("имя") == STAGE), None)
+    return next((row for row in rows if row.get("имя") == STAGE), {})
 
 
 def run(argv: list[str], mark: Path, limit: int, place: list[str]) -> int:
@@ -443,13 +444,15 @@ def run(argv: list[str], mark: Path, limit: int, place: list[str]) -> int:
         if log.is_file():
             sys.stdout.buffer.write(log.read_bytes())
             sys.stdout.buffer.flush()
-        own = stage_code(out)
+        result = stage_result(out)
+        own, seconds = result.get("код"), result.get("секунд", "")
         if code == CLIENT_LIMIT:
             print(f"heavy-slot: проба на runner дольше {ceiling} с — снята", file=sys.stderr)
             own = LIMIT_CODE
+            seconds = ceiling
         if own is None:
             return 1  # итог без кода пробы — не итог
-        mark.write_text("итог", encoding="utf-8")
+        mark.write_text(f"итог {seconds}", encoding="utf-8")
         return own if own >= 0 else 128 - own
 
 

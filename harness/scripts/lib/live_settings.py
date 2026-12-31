@@ -182,6 +182,19 @@ def with_keys(text: str, source_text: str, paths: list) -> tuple:
     return text, added, refused
 
 
+def appended_from(before: str, after: str, release: str) -> bool:
+    """`after` — ровно то, что досылка этого выпуска делает из `before`: чужая строка рядом с
+    дописанным ключом — уже правка владельца, даже если прежние строки целы."""
+    try:
+        old, new, source = (yaml.load(text, Loader=LOADER) for text in (before, after, release))
+    except yaml.YAMLError:
+        return False
+    if not all(isinstance(data, dict) for data in (old, new, source)):
+        return False
+    added = [path for path in missing_paths(source, old) if holds(new, path)]
+    return bool(added) and with_keys(before, release, added)[0] == after
+
+
 def load_judge():
     """Замок публичной сборки, чьими образцами судится ключ хозяина; None — рядом его нет.
 

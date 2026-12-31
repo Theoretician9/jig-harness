@@ -132,7 +132,7 @@ def загрузить_признаки() -> tuple[list, dict]:
         raise ValueError(f"файл {ПРИЗНАКИ_СОГЛАСИЯ} не найден рядом со сторожем")
     try:
         import yaml
-        данные = yaml.safe_load(путь.read_text(encoding="utf-8"))
+        данные = yaml.load(путь.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
         просьбы = [re.compile(п, re.I) for п in данные["просьба"]]
         виды = {вид: (описание["отказ"], [re.compile(п, re.I) for п in описание["признаки"]],
                       описание.get("подсказка") or "")

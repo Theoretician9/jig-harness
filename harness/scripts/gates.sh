@@ -674,6 +674,8 @@ done
 проверка "вход панели"    python3 harness/panel/test_login.py
 проверка "служба панели"  python3 harness/panel/test_server.py
 проверка "безопасность панели" python3 harness/panel/test_panel_security.py
+проверка "новый вид панели" python3 harness/panel/test_new_view.py
+проверка "данные и кнопки нового вида" python3 harness/panel/test_view_data.py
 проверка "запасная копия ключа" python3 harness/panel/test_release_key_copy.py
 проверка "подтверждение панели" python3 harness/panel/test_confirmation.py
 проверка "витрина панели"  python3 harness/panel/test_state.py
@@ -840,6 +842,7 @@ done
 проверка "дверь отправки: самотест" bash scripts/tg_send.sh --selftest
 проверка "коды двери отправки" bash scripts/test_tg_send_door_codes.sh
 проверка "маршрут двери канала" bash scripts/test_tg_send_route.sh
+проверка "цена отправки владельцу" python3 scripts/test_tg_send_price.py
 проверка "статус словами с картой" bash scripts/test_tg_send_status_text.sh
 проверка "разборщик отчётов" bash scripts/test_report_digest.sh
 проверка "сводка картинкой" python3 scripts/test_digest_picture.py

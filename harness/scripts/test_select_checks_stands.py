@@ -10,6 +10,10 @@
 Правка без нового импорта пробу не берёт: соседи в стенде прежние. Дольше порога `выбор: стенд_до_с`
 и без замера проба не берётся, а называется в stderr. Последний случай — настоящее дерево.
 
+Правило «судит обходом»: проба, которая сама обходит каталог по шаблону с расширением кода, судит в нём
+каждый файл, хотя по имени не называет ни одного. «Один источник среза» краснел на master от
+branch_flow.py: список входов пробы был короче её обхода.
+
 Дверь мутаций: SELECT_CHECKS — путь судимого select-checks.py, STAND_COPIES — его разбора копий.
 Код возврата: 0 — зелёная, 1 — красная.
 """
@@ -32,8 +36,11 @@ ROOT = HERE.parent
 git = git_with(config=("user.name=t", "user.email=t@t"))
 SUBJECT = Path(os.environ.get("SELECT_CHECKS") or HERE / "select-checks.py")
 PARSER = Path(os.environ.get("STAND_COPIES") or HERE / "lib/stand_copies.py")
-LIVE_CHECK = "хеш-деревья"
-LIVE_FILES = ("scripts/check-secret-in-logs.py", "scripts/lib/yaml_fast.py")
+LIVE_STANDS = {
+    "хеш-деревья": {"scripts/check-secret-in-logs.py", "scripts/lib/yaml_fast.py"},
+    "общий кэш ворот": {"scripts/select-checks.py", "scripts/lib/stand_copies.py"},     # список — импортом
+}
+LIVE_SCAN, LIVE_SCAN_CHECK = "scripts/lib/branch_flow.py", "один источник среза поезда и прошлого выпуска"
 LIMIT = 60
 
 GATES = """\
@@ -49,6 +56,21 @@ GATES = """\
 проверка "тёзка-близкий" bash scripts/test_near.sh
 проверка "тёзка-дальний" bash scripts/test_far.sh
 проверка "питон-подкаталог" python3 scripts/test_py_far.py
+проверка "список импортом" python3 scripts/test_list_from.py
+проверка "список модуля" python3 scripts/test_list_module.py
+проверка "список через третий" python3 scripts/test_list_chain.py
+проверка "чужой список мимо" python3 scripts/test_list_unused.py
+проверка "свой текст в тройных кавычках" python3 scripts/test_text_own.py
+проверка "список рядом с текстом" python3 scripts/test_text_list.py
+проверка "битый модуль списка" python3 scripts/test_list_broken.py
+проверка "модуль-тёзка рядом" python3 scripts/test_module_near.py
+проверка "модули-тёзки в стороне" python3 scripts/test_module_far.py
+проверка "имя из двух модулей" python3 scripts/test_module_either.py
+проверка "обход каталога" python3 scripts/test_scan_folder.py
+проверка "обход вглубь" python3 scripts/test_scan_deep.py
+проверка "обход раскладкой" python3 scripts/test_scan_copy.py
+проверка "обход стенда" python3 scripts/test_scan_stand.py
+проверка "обход без расширения" python3 scripts/test_scan_any.py
 """
 STAND = {
     "scripts/gates.sh": GATES,
@@ -68,6 +90,44 @@ STAND = {
     "scripts/test_near.sh": 'cp "$HERE/twin.py" "$T/"\n',
     "scripts/test_far.sh": 'cp "$HERE/lib/twin.py" "$T/"\n',
     "scripts/test_py_far.py": 'import shutil\nshutil.copy(HERE / "lib" / "twin.py", STAND)\n',
+    "scripts/test_names.py": 'from pathlib import Path\nCOPIED = ("judge.py",)\nOTHER = ("none.txt",)\n',
+    "scripts/test_list_from.py": 'import shutil\nfrom test_names import (OTHER,\n                        COPIED as PUT)\n'
+                                 'for rel in PUT:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/test_list_module.py": 'import shutil\nimport test_names as base\n'
+                                   'for rel in base.COPIED:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/test_list_chain.py": 'import shutil\nfrom test_list_from import PUT\n'
+                                  'for rel in PUT:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/test_list_unused.py": 'import shutil\nfrom test_names import COPIED, OTHER\nprint(COPIED)\n'
+                                   'for rel in OTHER:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/test_text_own.py": 'import shutil\nHELP = """справка"""\nshutil.copy(HERE / "judge.py", STAND)\n',
+    "scripts/texts.py": 'HELP = """справка"""\nCOPIED = ("judge.py",)\n',
+    "scripts/test_text_list.py": 'import shutil\nfrom texts import COPIED\n'
+                                 'for rel in COPIED:\n    shutil.copy(HERE / rel, STAND)\n',
+    # Битый модуль и относительный импорт не роняют выбор: свою копию проба называет сама.
+    "scripts/broken.py": 'COPIED = ("none.txt",\n',
+    "scripts/test_list_broken.py": 'import shutil\nfrom broken import COPIED\nfrom . import EXTRA\n'
+                                   'for rel in (*COPIED, *EXTRA, "judge.py"):\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/near_names.py": 'COPIED = ("none.txt",)\n',
+    "scripts/lib/near_names.py": 'COPIED = ("judge.py",)\n',
+    "scripts/test_module_near.py": 'import shutil\nfrom near_names import COPIED\n'
+                                   'for rel in COPIED:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/hooks/far_names.py": 'COPIED = ("none.txt",)\n',
+    "scripts/lib/far_names.py": 'COPIED = ("judge.py",)\n',
+    "scripts/test_module_far.py": 'import shutil\nfrom far_names import COPIED\n'
+                                  'for rel in COPIED:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/test_module_either.py": 'import shutil\ntry:\n    from test_names import COPIED as PUT\n'
+                                     'except ImportError:\n    from test_names import OTHER as PUT\n'
+                                     'for rel in PUT:\n    shutil.copy(HERE / rel, STAND)\n',
+    "scripts/test_scan_folder.py": 'ROOT = Path(os.environ.get("X") or Path(__file__).resolve().parents[1])\n'
+                                'SCRIPTS = ROOT / "scripts"\nfound = [*(SCRIPTS / "hooks").glob("*.py")]\n',
+    "scripts/test_scan_deep.py": 'HERE = Path(__file__).resolve().parent\nfor kind in ("*.py", "*.sh"):\n'
+                                 '    judge((HERE.parent / "harness").rglob(kind))\n',
+    "scripts/test_scan_copy.py": 'import shutil\nHERE = Path(__file__).parent\n'
+                                 'for path in [*(HERE / "hooks").glob("*.py")]:\n    shutil.copy(path, STAND)\n',
+    "scripts/test_scan_stand.py": 'T = Path(tempfile.mkdtemp())\nfound = list((T / "scripts/hooks").glob("*.py"))\n',
+    "scripts/test_scan_any.py": 'found = list((Path(__file__).parent / "hooks").glob("*"))   # не "*.py"\n',
+    "scripts/hooks/scanned.py": "A = 1\n",
+    "harness/demons/tool.sh": "true\n",
     "scripts/judge.py": "A = 1\n",
     "scripts/other.sh": "true\n",
     "scripts/lib/neighbor.py": "A = 1\n",
@@ -76,7 +136,10 @@ STAND = {
     "scripts/twin.py": "A = 1\n",
     "scripts/lib/twin.py": "A = 2\n",
 }
-PUTS_JUDGE = ["цикл", "путём", "переменной", "питон-цикл", "питон-функция", "питон-текстом"]
+PUTS_JUDGE = ["цикл", "путём", "переменной", "питон-цикл", "питон-функция", "питон-текстом",
+              "список импортом", "список модуля", "список через третий",
+              "свой текст в тройных кавычках", "список рядом с текстом", "битый модуль списка",
+              "модули-тёзки в стороне", "имя из двух модулей"]
 FAR_TWIN = ["тёзка-дальний", "питон-подкаталог"]
 ALL = [line.split('"')[1] for line in GATES.splitlines()]
 
@@ -170,7 +233,7 @@ def main() -> int:
 
         commit({"scripts/judge.py": "import neighbor\nimport deeper\n"})
         check("8 обычный выбор берёт те же пробы", True, set(PUTS_JUDGE) <= set(chosen()[0]))
-        check("8а пачка из двух диапазонов: судится импорт каждого", (PUTS_JUDGE + FAR_TWIN, []),
+        check("8а пачка из двух диапазонов: судится импорт каждого", ([n for n in ALL if n in PUTS_JUDGE + FAR_TWIN], []),
               pick(subject, root, logs, "--диапазон", "HEAD~2..HEAD~1", "--диапазон", "HEAD~1..HEAD", "--прямые"))
         check("9 --поезд: правило молчит", ([], []), chosen("--поезд"))
         check("10 --файлы: диапазона нет, импорт не с чем сравнить", ([], []),
@@ -183,10 +246,27 @@ def main() -> int:
                ["не прогнано, долгие: путём|переменной (без замера)"]), chosen("--прямые"))
         check("12 --всё берёт и долгие, строки нет", (PUTS_JUDGE, []), chosen("--прямые", "--всё"))
 
+        def scanning(file: str, *extra: str) -> tuple[list, list]:
+            return pick(subject, root, logs, "--файлы", file, *extra)
+
+        timing(logs, dict.fromkeys(ALL, 5))
+        check("14 БОЛЬНОЙ: файл обойдённого каталога берёт пробы, что судят обходом", (["обход каталога"], []),
+              scanning("scripts/hooks/scanned.py", "--прямые"))
+        check("15 обход вглубь: второй шаблон цикла", (["обход вглубь"], []), scanning("harness/demons/tool.sh", "--прямые"))
+        check("16 --поезд: правило молчит", ([], []), scanning("scripts/hooks/scanned.py", "--поезд"))
+        timing(logs, {"обход каталога": LIMIT, "обход вглубь": LIMIT + 1})
+        check("17 на пороге — взята, дольше — названа",
+              [(["обход каталога"], []), ([], ["не прогнано, долгие: обход вглубь"])],
+              [scanning(file, "--прямые") for file in ("scripts/hooks/scanned.py", "harness/demons/tool.sh")])
+        check("18 настоящее дерево: правка branch_flow.py берёт «один источник среза»", True,
+              LIVE_SCAN_CHECK in pick(subject, ROOT, logs, "--файлы", LIVE_SCAN, "--прямые", "--всё")[0])
+
         select = load(subject)
         checks = select.parse_checks((ROOT / select.GATES).read_text(encoding="utf-8"))
-        check(f"13 настоящее дерево: стенд «{LIVE_CHECK}» несёт {' и '.join(LIVE_FILES)}", set(LIVE_FILES),
-              select.stands_of(ROOT, checks, list(LIVE_FILES)).get(LIVE_CHECK))
+        stands = select.stands_of(ROOT, checks, sorted(set().union(*LIVE_STANDS.values())))
+        for name, files in LIVE_STANDS.items():
+            check(f"13 настоящее дерево: стенд «{name}» несёт {' и '.join(sorted(files))}", files,
+                  files & stands.get(name, set()))
 
     print(f"проверено {checked}, плохих {failed}")
     return 1 if failed else 0

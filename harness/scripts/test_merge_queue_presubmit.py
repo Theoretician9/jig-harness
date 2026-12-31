@@ -1048,7 +1048,7 @@ def case_judge_files(tmp: Path) -> None:
 
 DEBT_MARKS = "docs/code-debt.yaml"
 DEBT_FILES = ("scripts/check-code-debt.py", "scripts/build-code-debt.py", "scripts/check-file-names.py",
-              *(f"scripts/lib/{name}.py" for name in ("code_debt", "stand", "layout_manifest", "patterns", "config")))
+              *(f"scripts/lib/{name}.py" for name in ("code_debt", "stand", "layout_manifest", "patterns", "config", "yaml_fast")))
 
 
 def long_function(name: str, lines: int) -> str:

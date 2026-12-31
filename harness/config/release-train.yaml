@@ -21,7 +21,8 @@
 # Дольше потолка выбор считается «не дошёл», а не «зелёный»: молчание ворот нельзя читать как успех.
 # тяжёлая_до_с — тяжёлую пробу задетого предмета (select-checks.py, правило 8) очередь гонит, если медиана
 # её замеров не больше; дольше и без замера — постоянный прогон master.
-# стенд_до_с — пробу, которая кладёт в свой стенд файл с новым импортом (правило 9), выбор берёт, если медиана
+# стенд_до_с — пробу, которая кладёт в свой стенд файл с новым импортом (правило 9) или сама обходит
+# каталог правленого файла (правило 10), выбор берёт, если медиана
 # не больше; дольше и без замера — только называет.
 выбор: { потолок_мин: 120, тяжёлая_до_с: 60, стенд_до_с: 60 }   # 21.11: при нагрузке 8/8 ядер ≈34 с на проверку, широкий выбор (165) не влезал в 30
 
@@ -289,13 +290,13 @@
   scripts/hooks/test_package_write_guard.py: [scripts/compare-with-package.py]
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
-  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/mutation_probe_*.sh", scripts/lib/demon_parts.py]
+  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/door_*.sh", "scripts/lib/mutation_probe_*.sh", scripts/lib/demon_parts.py]
   # Судит прямые вызовы docker во всех сценариях обходом. Идёт около 5 с.
   scripts/check-docker-calls.py: [harness/config/docker-calls.yaml, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py", "scripts/hooks/*.sh", "harness/demons/*.py", "harness/demons/*.sh", "harness/panel/*.py", "harness/panel/*.sh", "harness/runner/*.sh"]
   # Судит создателей временных каталогов во всём коде харнеса: список собирает обходом. Идёт 2 с.
   scripts/test_tmp_registry.py: [harness/config/tmp-sweep.yaml, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py", "scripts/hooks/*.sh", "harness/panel/*.py", "harness/panel/*.sh"]
   # Обе судят вызовы модели во всех демонах и их частях: список собирают обходом, путей в коде нет.
-  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/mutation_probe_*.sh"]
+  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", "scripts/lib/door_*.sh", "scripts/lib/mutation_probe_*.sh"]
   scripts/test_carrier_exit79.sh: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
   # Части пробы обновления стоят в `вне_выбора`: без строк правка установщика или стенда их не взяла бы.
   scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]
@@ -350,10 +351,10 @@
   scripts/test_tg_send_door_codes.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_route.sh: [scripts/tg_send.sh]
   scripts/test_tg_send_status_text.sh: [scripts/tg_send.sh]
-  # Стенд — копии этих файлов; yaml_fast.py грузит маска журнала. Полноту списка судит test_select_checks_registry_inputs.py.
+  # Стенд — копии этих файлов; yaml_fast.py и neighbor.py грузит маска журнала. Полноту списка судит test_select_checks_registry_inputs.py.
   scripts/test_tg_send_commit_trees.sh: [scripts/tg_send.sh, scripts/check-secret-in-logs.py, scripts/limit_mark.py,
     scripts/check-channel-messages.py, scripts/language-level.py, scripts/lib/config.sh, scripts/lib/config.py,
-    scripts/lib/patterns.py, scripts/lib/yaml_fast.py]
+    scripts/lib/patterns.py, scripts/lib/yaml_fast.py, scripts/lib/neighbor.py]
   # Стенды и списки отстают от соседа, которого грузит судимый файл: хакатон (`--прямые`) без этих строк
   # пробу не берёт, и красную находит поезд. Первые две судят весь код, идут секунды.
   scripts/test_judge_files.py: [scripts/pre-commit-gate.sh, "scripts/*.py", "scripts/*.sh", "scripts/lib/*.py", "scripts/lib/*.sh", "scripts/hooks/*.py"]

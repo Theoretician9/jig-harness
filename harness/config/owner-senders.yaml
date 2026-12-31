@@ -94,6 +94,7 @@ model_task:
     - {kind: card, key: "check-builder:map-damaged", why: "порча карты строителем — срочная работа модели; волна 3", vid: [служебное]}
   harness/demons/disk-cleanup.sh:
     - {kind: card, key: "disk-cleanup:full", why: "диск занят после уборки — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "disk-cleanup:pressure", why: "уборка по давлению давления не сняла, порог тревоги не достигнут — работа модели, владельцу не пишем"}
   harness/demons/dispatcher-stall-watch.sh:
     - {kind: owner-only, why: "сообщение владельца осталось без ответа — весть, чтобы он не ждал молча; тракт приёма чинит этот же сторож", vid: [авария]}
   harness/demons/extensions-watch.sh:
@@ -226,6 +227,7 @@ not_senders:
   scripts/select-checks.py: tg_send.sh в комментарии о глубине графа зависимостей (узел-хаб); дверь не зовёт
   scripts/stack_freshness.py: пишет отметки после отправки; сам дверь не зовёт
   scripts/status-report.py: собирает текст и JSON статуса; tg_send.sh — в докстроке и комментарии о том, кто его зовёт; шлёт дверь, не он
+  scripts/lib/status_report_report.py: комментарии о том, что tg_send.sh зовёт сборщика и не глушит его stderr; сама не шлёт
   scripts/verify-mechanisms.py: проверяет механизмы, зовёт дверь только в стенде
 
 # Долг только убывает: на включении 15 записей debt, волны 1–3 переведены в card (0 осталось).

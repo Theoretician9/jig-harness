@@ -1864,7 +1864,8 @@ def case_claude_md_builder() -> None:
                       "config/mechanisms.yaml"):
             (корень_md / часть).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(КОРЕНЬ / "harness" / часть, корень_md / часть)
-        (корень_md / "scripts").mkdir()
+        (корень_md / "scripts" / "lib").mkdir(parents=True)
+        shutil.copy2(КОРЕНЬ / "scripts" / "lib" / "yaml_fast.py", корень_md / "scripts" / "lib")
         сборщик_md = корень_md / "scripts" / "build-claude-md.py"
         shutil.copy2(os.environ.get("BUILD_CLAUDE_MD_UNDER_TEST") or КОРЕНЬ / "scripts" / "build-claude-md.py",
                      сборщик_md)

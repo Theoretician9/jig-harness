@@ -78,6 +78,7 @@ export LC_ALL=C.UTF-8
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 LIB="${HARNESS_DOOR_CHECKS_LIB:-$HERE/lib/door_checks.sh}"
+LIB_FILES=("$LIB" "${LIB%.sh}"_*.sh)   # точка входа и её части: текст библиотеки судится целиком
 source "$HERE/lib/selftest_cases.sh"
 
 T=$(mktemp -d -t door-api-proba.XXXXXX)
@@ -655,7 +656,7 @@ case_check "у: чужой каталог не тронут" 2020 "$(date -r "$T
 # «KEY=». Закомментированный ключ пустил бы клиента из окружения, а он печатает маркеры «зелено».
 echo "── ф. ключи библиотеки описаны в образце; окружение их двери не даёт; наборы без клиента — отказ"
 SAMPLE="$HERE/../harness/config/harness.conf"; [ -r "$SAMPLE" ] || SAMPLE="$HERE/../config/harness.conf"
-KEYS_USED=$(grep -oE '\b(STACK_(CHECK|REMOTE_API)_[A-Z_]+|DEPLOY_CHECK_CEILING_[A-Z_]+)\b' "$LIB" | grep -v '_$' | sort -u)
+KEYS_USED=$(grep -ohE '\b(STACK_(CHECK|REMOTE_API)_[A-Z_]+|DEPLOY_CHECK_CEILING_[A-Z_]+)\b' "${LIB_FILES[@]}" | grep -v '_$' | sort -u)
 case_check "ф: ключи в библиотеке найдены (проба не пуста)" да "$([ "$(wc -l <<<"$KEYS_USED")" -ge 12 ] && echo да || echo нет)"
 case_check "ф: каждый — строкой KEY= в образце" "" "$(for k in $KEYS_USED; do grep -q "^$k=" "$SAMPLE" || printf '%s ' "$k"; done)"
 mkdir -p "$T/conf"; printf 'LOG_DIR="%s"\n' "$T/conf" > "$T/conf/install.conf"; printf 'PROJECT_NAME="proba"\n' > "$T/conf/harness.conf"
@@ -736,9 +737,9 @@ case_check "ц: docker ничего не запускал и не менял" 0 
 # Почему: ко второму серверу только через API; DOCKER_HOST=ssh и ssh в коде
 # двери завели бы второй транспорт мимо судьи задания.
 echo "── л. в библиотеке нет DOCKER_HOST и ssh"
-case_check "л: DOCKER_HOST в $LIB" 0 "$(grep -c 'DOCKER_HOST' "$LIB")"
-case_check "л: ssh в $LIB" 0 "$(grep -cP '\bssh\b' "$LIB")"
-case_check "л: ключ STACK_REMOTE_API_SUITES в библиотеке есть" да "$(yn grep -q 'STACK_REMOTE_API_SUITES' "$LIB")"
+case_check "л: DOCKER_HOST в $LIB" 0 "$(cat "${LIB_FILES[@]}" | grep -c 'DOCKER_HOST')"
+case_check "л: ssh в $LIB" 0 "$(cat "${LIB_FILES[@]}" | grep -cP '\bssh\b')"
+case_check "л: ключ STACK_REMOTE_API_SUITES в библиотеке есть" да "$(yn grep -q 'STACK_REMOTE_API_SUITES' "${LIB_FILES[@]}")"
 
 echo "DOOR-CHECKS-REMOTE-API: случаев $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]

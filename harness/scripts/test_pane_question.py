@@ -8,7 +8,7 @@
 Стенд: свой TMUX_TMPDIR и LOG_DIR. В окне — поддельный claude (python под именем node): показывает
 экран из файла и пишет каждый ввод в журнал клавиш. Шаг сторожа — живая функция из его частей.
 
-    python3 scripts/test_pane_question.py [--случай прежняя]   случай — без окна работающей смены
+    python3 scripts/test_pane_question.py [--случай прежняя|смена|лимит]   случай — одно окно вместо всех
 Код возврата: 0 — зелёная, 1 — красная.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import pty
+import shlex
 import shutil
 import struct
 import subprocess
@@ -91,6 +92,8 @@ KINDS = {
     "dialog-tall-write-80x24": ("разрешение", None),
     "dialog-rule-inside-80x24": ("разрешение", None),
     "dialog-ask-80x24": ("вопрос", None),
+    "dialog-limit-80x24": ("лимит", ("Stop and wait for limit to reset", "Wait here, then continue automatically at Jan 2, 2027, 12am",
+                                     "Switch to usage credits")),
     "dialog-model-80x24": ("вопрос", ("Default (recommended)", "Opus", "Fable", "Sonnet", "Haiku")),
 }
 
@@ -446,6 +449,40 @@ def own_window(s: Stand) -> None:
     check("смена: вопрос ушёл — метки не остаётся", False, (s.log / "main-question.told").exists())
 
 
+def limit_menu(s: Stand) -> None:
+    """Меню лимита — не вопрос смены: переход на другой аккаунт идёт сам, а весть о лимите шлёт лимитная ветка."""
+    import pane_question as pq
+    menu, ask = screen("dialog-limit-80x24"), screen("dialog-ask-80x24")
+    rule = "▔" * 80
+    above, dialog = menu.split(rule)
+    quoted = above + dialog.replace("❯", " ") + ask[ask.index("─" * 80):]
+    check("лимит и пункты его меню в ответе выше живого вопроса — всё ещё вопрос", ("вопрос", "Первый"),
+          (pq.recognize(quoted).kind, pq.recognize(quoted).options[0]))
+    other = menu.replace("Stop and wait for limit to reset", "Stop and wait")
+    check("тот же заголовок с другими пунктами — вопрос", "вопрос", pq.recognize(other).kind)
+    owner, mark = s.log / "owner", s.log / "main-question.told"
+    for path in (owner, s.log / "events"):
+        path.unlink(missing_ok=True)
+    s.show(MAIN, "dialog-limit-80x24", size=(80, 24))
+    mark.write_text("прежний вопрос\n", encoding="utf-8")
+    said = s.warden_step(step='alert_task() { echo "тревога $*"; }; main_question_step; echo "вопрос $MAIN_QUESTION"')
+    check("смена в меню лимита: ни клавиши, ни тревоги, ни события", ("", False, []), (s.keys(MAIN), owner.exists(), s.events()))
+    check("смена в меню лимита: ввод закрыт — помнится, тревога о прежнем вопросе снята", (True, True, False),
+          ("вопрос 1" in said, "тревога --resolve session-warden:main-question" in said, mark.exists()))
+    s.show(FINISHING, "dialog-limit-80x24", size=(80, 24))
+    s.show(MAIN, "calm-idle")
+    s.warden_step()
+    check("прежняя в меню лимита: новой смене ни слова, ей ни клавиши", ("", "", []), (s.keys(MAIN), s.keys(FINISHING), s.events()))
+    s.show(MAIN, "dialog-ask")
+    s.warden_step(step="main_question_step")
+    check("настоящий вопрос после меню лимита — тревога", 1, len(owner.read_text(encoding="utf-8").splitlines()))
+    # Переходить не на что: весть шлёт лимитная ветка сторожа. Лимит она видит по самому меню, даже когда
+    # строка «hit your limit» ушла за верх экрана, и порог немоты кончается вестью о лимите.
+    verdict = s.warden_step(step=f"""source "$HARNESS_SCRIPTS/lib/warden_signs.sh"; source "$HARNESS_SCRIPTS/lib/warden_verdicts.sh"
+        seen=0; признак_лимита_в {shlex.quote(dialog)} && seen=1; решение_лимита 20 0 "$seen" 0 0; решение_лимита 3 1 "$seen" 0 1""")
+    check("перехода нет: меню само — признак лимита, владельцу уходит весть о лимите", ["объявить-лимит"] * 2, verdict.split())
+
+
 def wiring() -> None:
     warden = WARDEN.read_text(encoding="utf-8")
     check("шаг сторожа стоит до ветки доработки", True,
@@ -469,9 +506,10 @@ def main() -> int:
     one_rule()
     stand = Stand(root)
     try:
-        signal(stand)
-        if sys.argv[1:] != ["--случай", "прежняя"]:
-            own_window(stand)
+        only = sys.argv[2] if sys.argv[1:2] == ["--случай"] else ""
+        for name, case in (("прежняя", signal), ("смена", own_window), ("лимит", limit_menu)):
+            if only in ("", name):
+                case(stand)
     finally:
         stand.tmux("kill-server")
         shutil.rmtree(root, ignore_errors=True)

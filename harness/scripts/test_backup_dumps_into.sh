@@ -598,13 +598,19 @@ messages_in_copy() { # $1 = стенд, $2 = ещё пропущенный по�
         "$(comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$got") | grep -c .)"
 }
 said() { if [[ "$OUT" == *"$1"* ]]; then echo да; else echo нет; fi; }
-# Подставной tar: архив сообщений собирает настоящий, а код возврата — $1.
-# Так выглядит журнал, дописанный во время чтения (1), и настоящий сбой (2).
+# Подставной tar: архив $2 собирает настоящий, а код возврата — $1.
+# Так выглядит файл, дописанный во время чтения (1), и настоящий сбой (2).
+# $3 = «обрыв» — от архива остаётся половина: диск кончился посреди записи.
 fake_tar() {
     cat > "$T/bin/tar" <<TAR
 #!/usr/bin/env bash
 "$(command -v tar)" "\$@"; rc=\$?
-case "\$*" in *-czf*owner-messages*) exit $1 ;; esac
+case "\$*" in *-czf*$2*)
+    [ "${3:-}" = обрыв ] && for a in "\$@"; do
+        case "\$a" in *$2*) truncate -s "\$((\$(stat -c %s "\$a") / 2))" "\$a" ;; esac
+    done
+    exit $1 ;;
+esac
 exit \$rc
 TAR
     chmod +x "$T/bin/tar"
@@ -630,17 +636,17 @@ case_check "(е): inbox больше 200 МБ — тексты в копии, in
 
 # 21. Журнал дописан во время чтения (tar код 1) — копия годна.
 S=$(message_stand e21)
-fake_tar 1; run_bs "$S"; rm -f "$T/bin/tar"
+fake_tar 1 owner-messages; run_bs "$S"; rm -f "$T/bin/tar"
 case_check "БОЛЬНОЙ (е): tar код 1 «файл изменился» — не отказ, архив на месте" \
     "совпало: 8 из 8; лишних: 0; отказов шагов: 0" \
     "$(messages_in_copy "$S"); отказов шагов: $(failures_of)"
 
-# 22. Настоящий сбой tar — отказ шага, видимая строка, архива нет.
+# 22. Диск кончился посреди архива: листать нечего — отказ шага, архива нет ни под каким именем.
 S=$(message_stand e22)
-fake_tar 2; run_bs "$S"; rm -f "$T/bin/tar"
-case_check "БОЛЬНОЙ (е): tar код 2 — отказов 1, строка есть, негодный архив убран" \
-    "отказов шагов: 1; строка: да; архив: нет" \
-    "отказов шагов: $(failures_of); строка: $(said "сообщений владельца НЕ собрался"); архив: $(est '[ -e "$(night_dir "$S")/owner-messages.tar.gz" ]')"
+fake_tar 2 owner-messages обрыв; run_bs "$S"; rm -f "$T/bin/tar"
+case_check "БОЛЬНОЙ (е): tar код 2, архив оборван — отказов 1, строка есть, негодный архив убран" \
+    "отказов шагов: 1; строка: да; архивов: 0" \
+    "отказов шагов: $(failures_of); строка: $(said "архив НЕ собрался"); архивов: $(find "$(night_dir "$S")" -name 'owner-messages*' | wc -l)"
 
 # 23. Сообщений ещё нет (свежая установка) — не отказ, но строка в журнале.
 S=$(stand e23)
@@ -648,6 +654,79 @@ run_bs "$S"
 case_check "(е): сообщений нет — отказов 0, журнал называет это словами" \
     "отказов шагов: 0; названо: да" \
     "отказов шагов: $(failures_of); названо: $(said "сообщений владельца нет")"
+
+# ── (ж) нечитаемый файл не уносит остальные ────────────────────────────────
+# Строка: архив | каталог стенда, который он несёт.
+ARCHIVE_ROWS="state|proekt/память
+live-check-traces|log/живая-проверка
+owner-messages|log/inbox
+etc-harness|home"
+case_check "(ж): таблица несёт каждый архив механизма" \
+    "$(grep -oE '[a-z-]+\.tar\.gz' "$MECHANISM" | sort -u | tr '\n' ' ')" \
+    "$(sed 's/|.*/.tar.gz/' <<< "$ARCHIVE_ROWS" | sort -u | tr '\n' ' ')"
+archive_stand() { # $1 = имя, $2 = каталог архива → стенд, где в каталоге лежит сосед.txt
+    local s; s=$(message_stand "$1")
+    mkdir -p "$s/log/живая-проверка" "$s/$2"
+    echo цел > "$s/$2/сосед.txt"
+    printf '%s' "$s"
+}
+holds() { if grep -q 'сосед.txt' <<< "$(tar -tzf "$1" 2>/dev/null)"; then echo да; else echo нет; fi; } # $1 = архив
+NIGHT=2026-11-20_0400
+cp "$T/bin/date" "$T/date.saved"
+# Стенд зовётся номером строки: имя архива в его пути подставной tar принял бы за сам архив.
+ROW=0
+while IFS='|' read -r ARCHIVE PLACE; do
+    ROW=$((ROW + 1))
+    # Права root читают и 000: больной случай от root не строится, пропуск назван.
+    if [ "$(id -u)" = 0 ]; then
+        echo "  ПРОПУСК (ж): $ARCHIVE с нечитаемыми файлами — прогон от root"
+    else
+        # Оба прогона — в одну минуту: повтор пишет в каталог, где уже лежит целый архив.
+        S=$(archive_stand "zh-closed-$ROW" "$PLACE")
+        printf '#!/usr/bin/env bash\n[ "$*" = "+%%Y-%%m-%%d_%%H%%M" ] && { echo %s; exit; }\nexec /usr/bin/date "$@"\n' "$NIGHT" > "$T/bin/date"
+        run_bs "$S"; WHOLE="$S/backup/$NIGHT/$ARCHIVE.tar.gz"
+        BEFORE=$(sha256sum "$WHOLE" 2>&1); touch -d '2 days ago' "$S/hb/backup"
+        for N in 1 2; do echo x > "$S/$PLACE/закрыт-$N"; chmod 000 "$S/$PLACE/закрыт-$N"; done
+        run_bs "$S"; cp "$T/date.saved" "$T/bin/date"
+        case_check "БОЛЬНОЙ И-1 (ж): $ARCHIVE — два файла не читаются: остальное в .НЕПОЛНЫЙ, прежний целый архив цел" \
+            "сосед: да; прежний цел: да" \
+            "сосед: $(holds "$WHOLE.НЕПОЛНЫЙ"); прежний цел: $(est '[ -s "$WHOLE" ] && [ "$(sha256sum "$WHOLE")" = "$BEFORE" ]')"
+        case_check "БОЛЬНОЙ И-4 (ж): $ARCHIVE — пропуск назван числом, шаг в отказе, копия не целая, метка не обновлена" \
+            "пропущено 2: да; отказов шагов: 1; код ≠0; копия начата: да; метка свежая: нет" \
+            "пропущено 2: $(said "пропущено 2"); отказов шагов: $(failures_of); код $(kod); копия начата: $(est '[ -e "$S/backup/$NIGHT/.copy-started" ]'); метка свежая: $(est '[ -n "$(find "$S/hb/backup" -mmin -60)" ]')"
+    fi
+    S=$(archive_stand "zh-grown-$ROW" "$PLACE")
+    fake_tar 1 "$ARCHIVE"; run_bs "$S"; rm -f "$T/bin/tar"
+    case_check "БОЛЬНОЙ (ж): $ARCHIVE — файл изменился во время чтения (код 1): архив на месте, отказов 0" \
+        "сосед: да; отказов шагов: 0" \
+        "сосед: $(holds "$(night_dir "$S")/$ARCHIVE.tar.gz"); отказов шагов: $(failures_of)"
+done <<< "$ARCHIVE_ROWS"
+
+# 24. БОЛЬНОЙ И-1: повтор в ту же минуту, bundle и crontab отказали — прежние целые на месте.
+S=$(stand zh-again)
+printf '#!/usr/bin/env bash\n[ "$*" = "+%%Y-%%m-%%d_%%H%%M" ] && { echo %s; exit; }\nexec /usr/bin/date "$@"\n' "$NIGHT" > "$T/bin/date"
+run_bs "$S"
+BEFORE=$(cd "$S/backup/$NIGHT" && sha256sum project.bundle crontab.txt)
+printf '#!/usr/bin/env bash\ncase "$*" in *"bundle verify"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/bin/git"
+chmod +x "$T/bin/git"; touch "$T/no-crontab"
+run_bs "$S"; rm -f "$T/bin/git" "$T/no-crontab"; cp "$T/date.saved" "$T/bin/date"
+for FILE in project.bundle crontab.txt; do
+    case_check "БОЛЬНОЙ И-1 (ж): повтор в ту же минуту отказал — прежний $FILE цел, черновика нет" \
+        "прежний цел: да; черновик: нет; отказов шагов: 2" \
+        "прежний цел: $(est '[ -s "$S/backup/$NIGHT/$FILE" ] && grep -qxF "$(cd "$S/backup/$NIGHT" && sha256sum "$FILE")" <<< "$BEFORE"'); черновик: $(est '[ -e "$S/backup/$NIGHT/$FILE.НЕПОЛНЫЙ" ]'); отказов шагов: $(failures_of)"
+done
+
+# 25. БОЛЬНОЙ И-1: сообщение, перенесённое в «обработано» посреди чтения, попадает в архив, только
+# если «обработано» читается последним. Файлы есть и старше, и моложе каталога: порядок записей
+# каталога у файловых систем разный.
+S=$(message_stand zh-order)
+for N in $(seq 100 120); do echo x > "$S/log/inbox/$N.txt"; done
+mv "$S/log/inbox/обработано" "$S/log/o"; mv "$S/log/o" "$S/log/inbox/обработано"
+for N in $(seq 200 220); do echo x > "$S/log/inbox/$N.txt"; done
+run_bs "$S"
+ORDER=$(tar -tzf "$(night_dir "$S")/owner-messages.tar.gz" 2>/dev/null \
+    | sed -nE 's|^inbox/[0-9]+\.txt$|новое|p; s|^inbox/обработано/$|обработано|p' | uniq | tr '\n' ' ')
+case_check "БОЛЬНОЙ И-1 (ж): «обработано» читается после всех новых сообщений" "новое обработано " "$ORDER"
 
 # ── (д) дампы выката обеих раскладок — по реестру создателей ───────────────
 # 17. БОЛЬНОЙ: дверь с STACK_DB_DUMP_CMD кладёт дамп в $BACKUP_DIR/перед-выкатом-<тег>/,

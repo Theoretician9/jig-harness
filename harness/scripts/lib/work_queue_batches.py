@@ -119,3 +119,43 @@ def пачки(data: dict, направление: str | None = None,
             else:
                 одиночки += кусок
     return найденные, одиночки
+
+
+# Тревоги сторожа сессий гаснут по состоянию смены: работы по их карточке нет.
+WARDEN_ALERT_SOURCE = карточки_общие.ALERT_SOURCE_PREFIX + "session-warden:"
+MESSAGE_CARD_WRITER = "scripts/map-from-message.py"
+MESSAGE_ID = re.compile(r"inbox:\d+\.\d+")
+WAITING_WHY_MAX = 60      # причина ожидания в строке сторожа скорости
+
+
+def not_own_work(cards: list[dict], busy: set) -> set:
+    """id карточек, которые брать незачем: тревогу снимет сам сторож сессий, а сообщение, из которого
+    автомат завёл карточку, уже называет идущая (busy). Карточки автомата по одному сообщению —
+    разные просьбы, друг друга они не закрывают."""
+    led = {found for card in cards if card.get("id") in busy and card.get("завёл") != MESSAGE_CARD_WRITER
+           for found in MESSAGE_ID.findall(str(card))}
+    taken = set()
+    for card in cards:
+        source = str(card.get("источник") or "")
+        named = set(MESSAGE_ID.findall(source)) if card.get("завёл") == MESSAGE_CARD_WRITER else set()
+        if source.startswith(WARDEN_ALERT_SOURCE) or (named and named <= led):
+            taken.add(card.get("id"))
+    return taken
+
+
+def waiting_answer(cards: list[dict]) -> list[str]:
+    """«id — причина» открытых карточек, что ждут ответа: блокер без свободного пункта."""
+    return sorted(f"{card.get('id')} — {str(card_blocker(card))[:WAITING_WHY_MAX]}" for card in cards
+                  if card_blocker(card) and card.get("status") in ("plan", "wip") and not свободные_пункты(card))
+
+
+def later_phase_cards(status: dict) -> set:
+    """id фаз план_работ после первой открытой: план идёт фазами, а не весом."""
+    plan = план_работ(os.environ.get("SPEED_WORK_PLAN"))
+    later, open_seen = set(), False
+    for phase in plan:
+        ids = phase.get("задачи") or []
+        if open_seen:
+            later.update(ids)
+        open_seen = open_seen or any(status.get(i) in ("plan", "wip") for i in ids)
+    return later

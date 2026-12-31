@@ -83,14 +83,14 @@ ABSENT = object()
 
 def record_extras(master: str, package: str, tip: str) -> list[str]:
     try:
-        yaml.safe_load(tip)
+        theirs = registry_records(tip)
     except yaml.YAMLError:
         # Непарсящийся YAML вершины — дело ворот (они до ff красные): сверка до ворот иначе
         # отвечала бы кодом 7 вместо честного кода 3. Строками — чтобы правка пакета, которой
         # нет в вершине, всё равно не затёрлась.
         return line_extras(*(t.splitlines() for t in (master, package, tip)))
     try:
-        before, ours, theirs = (records(yaml.safe_load(t)) for t in (master, package, tip))
+        before, ours = registry_records(master), registry_records(package)
     except yaml.YAMLError as exc:
         return [f"YAML не разобран: {str(exc).splitlines()[0]}"]
     extras = []
@@ -101,6 +101,13 @@ def record_extras(master: str, package: str, tip: str) -> list[str]:
             gone = " (удалена в пакете)" if value is ABSENT else ""
             extras.append(f"запись {' → '.join(key)}{gone}")
     return extras
+
+
+# Двух больших реестров по три версии: у следующей ветки пачки две из трёх — те же тексты.
+@functools.lru_cache(maxsize=6)
+def registry_records(text: str) -> dict:
+    """Записи по тексту реестра; словарь общий у всех спросивших — только читать."""
+    return records(load_yaml(text))
 
 
 def records(doc) -> dict:

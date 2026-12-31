@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -26,8 +27,7 @@ NO_CHANGE = "Внутренние правки, для вас ничего не 
 NO_NEWS = "Внутренняя работа: законченных новинок в этом выпуске нет."
 INNER_WORK = "внутренняя работа над самой системой"
 ALERT_ORIGIN = "alert-task.py"
-# Заголовок карточки — текст тревоги или слова владельца: читателю выпуска это не новость.
-RAW_ORIGINS = (ALERT_ORIGIN, "map-from-message.py")
+MESSAGE_ORIGIN = "map-from-message.py"
 # Шифр раздела плана в начале названия и ссылка на разбор в конце понятны только смене.
 PLAN_CODE = re.compile(r"^[A-ZА-ЯЁ]\d+(?:-[A-ZА-ЯЁ]?\d*)?:\s+")
 PLAN_REFERENCE = re.compile(r"\s*\((?:разбор|слово владельца)[^)]*\)\s*$")
@@ -93,6 +93,14 @@ def finished(ids: list[str], tasks: dict) -> list[str]:
     return [task_id for task_id in ids if (tasks.get(task_id) or {}).get("status") in FINISHED]
 
 
+def range_subjects(project: Path, span: str, task_id: str) -> list[str]:
+    """Заголовки коммитов с кодом одной карточки в диапазоне, старые первыми."""
+    label = rf"^Dev-Map:(.*[ ,])?{re.escape(task_id)}([ ,]|$)"
+    return subprocess.run(["git", "-C", str(project), "log", "--reverse", "--format=%s", "--extended-regexp",
+                           f"--grep={label}", span, "--", ".", *NOT_CODE],
+                          capture_output=True, text=True).stdout.splitlines()
+
+
 def closed_between(before: dict, after: dict) -> list[str]:
     """Карточки, ставшие законченными между двумя срезами карты. Уборка карты и погасшие тревоги —
     не новость: первую работой не закрывали, вторую закрывает сторож."""
@@ -102,12 +110,13 @@ def closed_between(before: dict, after: dict) -> list[str]:
             and not str(after[task_id].get("завёл") or "").endswith(ALERT_ORIGIN)]
 
 
-def done_parts(before: dict, after: dict, ids: list[str]) -> list[str]:
+def done_parts(before: dict, after: dict, ids: list[str], coded: set[str]) -> list[str]:
     """Готовые части незакрытых карточек: summary пунктов чек-листа, сделанных между срезами.
-    Пункт без summary написан для разработчика и новостью не считается; карточки из ids названы сами."""
+    Пункт без summary написан для разработчика и новостью не считается; карточки из ids названы сами;
+    без кода между срезами (карточки нет в coded) отметка в карте — не новость."""
     parts = []
     for task_id, task in after.items():
-        if task_id in ids:
+        if task_id in ids or task_id not in coded:
             continue
         old = {item.get("label") for item in (before.get(task_id) or {}).get("checklist") or [] if item.get("done")}
         parts += [str(item["summary"]).strip() for item in task.get("checklist") or []
@@ -169,6 +178,17 @@ def sections(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[
     return fixed, added, service
 
 
+def title_mark(title: str) -> str:
+    return hashlib.sha1(title.encode("utf-8")).hexdigest()[:8]
+
+
+def owner_words(task: dict) -> bool:
+    """Название снял с сообщения владельца автомат, и его не переписали: отпечаток title_auto сходится.
+    Карточка без отпечатка старше его: переписано ли название, она не говорит, и цитатой её считаем."""
+    return (str(task.get("завёл") or "").endswith(MESSAGE_ORIGIN)
+            and str(task.get("title_auto") or title_mark(str(task["title"]))) == title_mark(str(task["title"])))
+
+
 def raw_title(task: dict | None) -> bool:
     """Название не писали для читателя: его взяли из тревоги или сообщения, оно не по-русски,
     с путём или меткой плана внутри. Исследование новостью не бывает: у пользователя ничего не изменилось."""
@@ -178,7 +198,8 @@ def raw_title(task: dict | None) -> bool:
     depth = task.get("глубина")
     return (isinstance(depth, dict) and depth.get("характер") == "исследование"
             or FILE_NAME.search(title) is not None or PLAN_MARK.search(title) is not None
-            or str(task.get("завёл") or "").endswith(RAW_ORIGINS) or SERVICE_SUBJECT.match(title) is not None
+            or str(task.get("завёл") or "").endswith(ALERT_ORIGIN) or owner_words(task)
+            or SERVICE_SUBJECT.match(title) is not None
             or len(re.findall(r"[a-z]", title, re.IGNORECASE)) > len(re.findall(r"[а-яё]", title, re.IGNORECASE)))
 
 
@@ -197,8 +218,7 @@ def parts_for_reader(parts: list[str]) -> list[str]:
 
 
 def news(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[str], int]:
-    """(исправлено, добавлено, внутренних) словами для читателя выпуска. Владельцу непроверенное
-    называет waiting: там его собственные слова узнаваемы и остаются."""
+    """(исправлено, добавлено, внутренних) словами для читателя выпуска; непроверенное владельцу называет waiting."""
     readable = [task_id for task_id in ids if not raw_title(tasks.get(task_id))]
     fixed, added, service = sections(readable, tasks, traces)
     return [*map(for_reader, fixed)], [*map(for_reader, added)], service + len(ids) - len(readable)
@@ -206,13 +226,18 @@ def news(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[str]
 
 def waiting(ids: list[str], tasks: dict, shown: int) -> str:
     """«N — название; название и ещё K»: чем владельцу называть непроверенные карточки. K — названия,
-    не поместившиеся в shown, и служебные (названия у них нет); одинаковые названия — одно."""
-    fixed, added, service = sections(ids, tasks)
+    не поместившиеся в shown, служебные (названия у них нет) и названные его же словами: цитатой их
+    не возвращаем — вместо неё поле «коротко», а без него остаётся число. Одинаковые названия — одно."""
+    quoting = [task_id for task_id in ids if task_id in tasks and owner_words(tasks[task_id])]
+    brief = {task_id: {**tasks[task_id], "title": tasks[task_id]["коротко"]} for task_id in quoting
+             if tasks[task_id].get("коротко")}
+    nameless = set(quoting) - set(brief)
+    fixed, added, service = sections([task_id for task_id in ids if task_id not in nameless], {**tasks, **brief})
     titles = fixed + added
     names = titles[:shown]
     if not names:
-        return f"{len(ids)} (служебные)"
-    more = len(titles) - len(names) + service
+        return str(len(ids)) if nameless else f"{len(ids)} (служебные)"
+    more = len(titles) - len(names) + service + len(nameless)
     return f"{len(ids)} — " + "; ".join(names) + (f" и ещё {more}" if more else "")
 
 

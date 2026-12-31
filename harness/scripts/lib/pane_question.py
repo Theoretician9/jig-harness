@@ -9,7 +9,7 @@ want to proceed?») не видит никто: владелец термина�
 Модуль ничего не нажимает и владельцу не пишет.
 
     pane_question.py finishing <сессия смены>   строки «окно<TAB>отпечаток<TAB>весть новой смене»
-    pane_question.py own <окно>                 строка «отказ|руками<TAB>отпечаток<TAB>о чём вопрос»; пусто — вопроса нет
+    pane_question.py own <окно>                 строка «отказ|руками|лимит<TAB>отпечаток<TAB>о чём вопрос»; пусто — вопроса нет
 """
 from __future__ import annotations
 
@@ -42,12 +42,16 @@ CHECKBOX = re.compile(r"\[.\]")
 HELPER = re.compile(r"· from the (.+?) agent\b")
 
 STOP_TASKS = "Exit and stop tasks"
-KIND_WORDS = {"разрешение": "запросе разрешения", "выход": "вопросе о фоновых задачах", "вопрос": "вопросе"}
+# Меню лимита подписки. Сама строка «You've hit your … limit» стоит выше линейки, в переписке, поэтому
+# судят пункт меню: слова о лимите рядом с настоящим вопросом его не прячут.
+LIMIT_OPTION = "Stop and wait for limit to reset"
+KIND_WORDS = {"разрешение": "запросе разрешения", "выход": "вопросе о фоновых задачах", "вопрос": "вопросе",
+              "лимит": "меню лимита подписки"}
 
 
 @dataclass(frozen=True)
 class Question:
-    kind: str                # разрешение | выход | вопрос
+    kind: str                # разрешение | выход | лимит | вопрос
     title: str
     helper: str              # помощник, который спрашивает; пусто — сама смена
     options: tuple[str, ...]
@@ -145,6 +149,8 @@ def _with_options(screen: str) -> Question | None:
     options = tuple(_label(block[i]) for i in rows)
     if STOP_TASKS in options:
         kind = "выход"
+    elif LIMIT_OPTION in options:
+        kind = "лимит"
     elif numbered and options[0] == "Yes":
         kind = "разрешение"
     else:
@@ -201,14 +207,18 @@ def standing(windows: list[str]) -> dict[str, Question]:
 
 
 def finishing(main: str) -> list[str]:
+    """Меню лимита вестью не становится: прежнюю смену уже сменяет переход на другой аккаунт."""
     windows = [name for name in tmux("list-sessions", "-F", "#{session_name}").split("\n")
                if re.fullmatch(re.escape(main) + r"-old-\d+", name)]
     return [f"{window}\t{question.fingerprint}\t{news(window, question)}"
-            for window, question in standing(windows).items()]
+            for window, question in standing(windows).items() if question.kind != "лимит"]
 
 
 def way(question: Question) -> str:
-    """«отказ» — запрос разрешения, которого не касался человек: его можно закрыть Escape. Прочее — «руками»."""
+    """«отказ» — запрос разрешения, которого не касался человек: его можно закрыть Escape. «лимит» — меню
+    лимита: его ведут автопереход и лимитная ветка сторожа. Прочее — «руками»."""
+    if question.kind == "лимит":
+        return "лимит"
     return "отказ" if question.kind == "разрешение" and question.untouched else "руками"
 
 

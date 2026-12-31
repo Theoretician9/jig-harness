@@ -1631,7 +1631,7 @@ for d in "$HERE/../harness/demons" "$HERE/../demons"; do
     [ -f "$d/limit-watch.sh" ] && { LW_SRC="$d/limit-watch.sh"; break; }
 done
 case_check "Д-8 дверь и limit-watch.sh знают ключ ACCOUNT_PRIMARY / --домой, имени основного в коде нет" "да|да|0" \
-    "$(grep -qF ACCOUNT_PRIMARY "$DOOR" && echo да || echo нет)|$(grep -qF -- '--домой' "$LW_SRC" && echo да || echo нет)|$(cat "$DOOR" "$LW_SRC" | grep -ciE 'nikita|f3d')"
+    "$(grep -qF ACCOUNT_PRIMARY "$DOOR" "$HERE"/lib/account_switch_*.py && echo да || echo нет)|$(grep -qF -- '--домой' "$LW_SRC" && echo да || echo нет)|$(cat "$DOOR" "$HERE"/lib/account_switch_*.py "$LW_SRC" | grep -ciE 'nikita|f3d')"
 primary_off
 tmux kill-session -t switch-proba 2>/dev/null || true
 reset_v

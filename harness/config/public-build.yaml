@@ -107,6 +107,20 @@
   - harness/scripts/lib/publish_selftest_train_gates.sh
   - harness/scripts/lib/publish_train.sh
   - harness/scripts/lib/publish_typical.sh
+  - harness/scripts/lib/door_checks_limits.sh
+  - harness/scripts/lib/door_checks_stand.sh
+  - harness/scripts/lib/door_checks_watch.sh
+  - harness/scripts/lib/door_checks_flaky.sh
+  - harness/scripts/lib/door_checks_memo.sh
+  - harness/scripts/lib/door_checks_parts.sh
+  - harness/scripts/lib/door_checks_api.sh
+  - harness/scripts/lib/door_checks_run.sh
+  - harness/scripts/lib/door_stages_subject.sh
+  - harness/scripts/lib/door_stages_journal.sh
+  - harness/scripts/lib/door_stages_build.sh
+  - harness/scripts/lib/door_stages_rollback.sh
+  - harness/scripts/lib/door_stages_preflight.sh
+  - harness/scripts/lib/door_stages_run.sh
   - harness/hooks/guard_entry.py
   - harness/hooks/guard_repair.py
   - harness/hooks/guard_bash.py

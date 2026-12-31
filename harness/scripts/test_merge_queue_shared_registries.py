@@ -17,7 +17,8 @@
   * с7 MERGE_QUEUE_PACK_REGISTRIES=0 — прежнее поведение: каждая ветка своей пачкой;
   * с8 у итогов пачки общее имя и секунды каждого шага, сумма не больше целого;
   * с9 правка строки блока `|` веткой и master — перенос в rb-ветку не складывает обе строки, а зовёт смену;
-  * с10 правки разных строк одной записи веткой и master — слито, как прежде.
+  * с10 правки разных строк одной записи веткой и master — слито, как прежде;
+  * с11 сверка с пакетом разбирает один текст реестра один раз, и не медленным разбором.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ). MQ_TEST_ONLY — выражение по имени случая.
 Прогон: python3 scripts/test_merge_queue_shared_registries.py
@@ -281,9 +282,23 @@ def case_master_apart_still_merges(tmp: Path) -> None:
              (code, record["корни"], s.read(MUTATIONS).count("# пояснение master")))
 
 
+def case_registry_parsed_once(tmp: Path) -> None:
+    # Поломка: реестр в мегабайты разбирается заново на каждый взгляд — минуты на ветку.
+    print("с11) сверка с пакетом: один текст — один разбор")
+    queue = mq.load_queue("mq_parse_count")
+    loaders, parse = [], yaml.load
+    yaml.load = lambda source, Loader: loaders.append(Loader) or parse(source, Loader)  # noqa: N803
+    try:
+        extras = queue.record_extras(MUTATIONS_BASE, MUTATIONS_BASE, MUTATIONS_BASE)
+    finally:
+        yaml.load = parse
+    mq.check("с11: один разбор, расхождений нет", (1, []), (len(loaders), extras))
+    mq.check("с11: разбор быстрый", {getattr(yaml, "CSafeLoader", yaml.SafeLoader)}, set(loaders))
+
+
 CASES = (case_three_ride_together, case_block_line, case_comment, case_one_record_apart, case_middle_red,
          case_map_not_united, case_switched_off, case_step_seconds, case_transfer_judges_records,
-         case_master_apart_still_merges)
+         case_master_apart_still_merges, case_registry_parsed_once)
 
 
 def main() -> int:

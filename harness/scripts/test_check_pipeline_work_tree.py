@@ -11,7 +11,9 @@
 pre-commit зовёт check-pipeline.py):
   * две wip, трейлер Dev-Map, спека и ревью ТОЛЬКО в worktree — коммит есть;
   * две wip, трейлер Dev-Map, бумаги ТОЛЬКО в основном дереве — отказ про спеку;
-  * одна wip (суд на pre-commit), бумаги ТОЛЬКО в worktree — коммит есть.
+  * одна wip (суд на pre-commit), бумаги ТОЛЬКО в worktree — коммит есть;
+  * часть гейта (scripts/lib/check_pipeline_*.py) пропала или не разбирается —
+    отказ кодом 1 с именем части в каждом режиме, и при загрузке модулем.
 
 Окружение своё: временный каталог, git-репозиторий с копией scripts/, свой
 harness.conf, LOG_DIR и доска; боевой .tasks/ не читается. Дверь мутаций:
@@ -32,6 +34,7 @@ GATE = Path(os.environ.get("PIPELINE_GATE_UNDER_TEST") or HERE / "check-pipeline
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases                          # noqa: E402
 from stand import git_run_with                            # noqa: E402
+import demon_parts                                        # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="pipeline-work-tree-probe-"))
 REPO = WORK / "main"
@@ -51,8 +54,9 @@ os.environ.update({
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
 })
+# Диапазон ворот называет коммиты проекта: в стенде их нет, и гейт отказал бы каждому случаю.
 for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_PIPELINE_DEV_MAP",
-             "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE", "GIT_DIR", "GIT_WORK_TREE",
+             "HARNESS_GATE_RANGE", "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE", "GIT_DIR", "GIT_WORK_TREE",
              "GIT_INDEX_FILE"):
     os.environ.pop(door, None)
 
@@ -209,10 +213,44 @@ def gate_cases():
         print(out)
 
 
+LOAD_AS_MODULE = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('gate', sys.argv[1]); "
+                  "spec.loader.exec_module(importlib.util.module_from_spec(spec))")
+
+
+def gate_runs():
+    """[(режим, код, вывод)] гейта стенда: без доводов, стадия сообщения коммита и загрузка модулем."""
+    gate, message = str(REPO / "scripts" / "check-pipeline.py"), WORK / "message"
+    message.write_text("записи\n", encoding="utf-8")
+    runs = (("без доводов", [gate]), ("--commit-msg", [gate, "--commit-msg", str(message)]),
+            ("модулем", ["-c", LOAD_AS_MODULE, gate]))
+    done = [(mode, subprocess.run([sys.executable, *args], cwd=REPO, capture_output=True, text=True, timeout=180))
+            for mode, args in runs]
+    return [(mode, run.returncode, run.stdout + run.stderr) for mode, run in done]
+
+
+def broken_part_cases():
+    """Негодная часть гейта — отказ, а не «чисто»: пропавшая и битая, часть за частью."""
+    gate = REPO / "scripts" / "check-pipeline.py"
+    git(REPO, "reset", "-q")                 # индекс чист: целому гейту отказывать не в чем
+    names = demon_parts.loaded_parts("scripts/check-pipeline.py", gate.read_text(encoding="utf-8"))
+    parts = [REPO / name for name in names]
+    cases.check("Ч-0 части гейта найдены разбором его кортежа", True, len(parts) > 1)
+    cases.check("Ч-0 целый гейт стенда пропускает во всех режимах", [0, 0, 0], [code for _, code, _ in gate_runs()])
+    for part in parts:
+        whole = part.read_text(encoding="utf-8")
+        for damage, text in (("пропала", None), ("битый синтаксис", whole + "def (\n")):
+            part.unlink() if text is None else part.write_text(text, encoding="utf-8")
+            for mode, code, out in gate_runs():
+                cases.check(f"Ч-1 БОЛЬНОЙ {part.name} {damage}, {mode}: код 1 и имя части", (1, True),
+                            (code, part.name in out))
+            part.write_text(whole, encoding="utf-8")
+
+
 def main():
     try:
         gate_cases()
         merge_cases()
+        broken_part_cases()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

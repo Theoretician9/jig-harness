@@ -161,8 +161,11 @@ def atomic_write(path: str, text: str, mode: int = MODE_SHARED, draft: str | Non
 # ───────────────────────── запись ─────────────────────────
 
 def _append_line(path: str, mode: int, payload: bytes) -> str | None:
-    """Один срок на событие: ожидание блокировки и повторы после ротации делят
-    его вместе. Возвращает причину отказа или None."""
+    """Причина отказа или None. WRITE_DEADLINE_S — срок уступки замку, а не срок жизни события.
+
+    Дописи O_APPEND ядро ставит в очередь само, замок лишь ждёт конца ротации. Не дождались —
+    пишем без него: ротация переименовывает файл, и строка уходит в архив вместе с ним, а
+    fold_lost, подменяющая файл, переносит дописанное сама."""
     started = time.monotonic()
     while True:
         created = False
@@ -184,7 +187,7 @@ def _append_line(path: str, mode: int, payload: bytes) -> str | None:
                     break
                 except BlockingIOError:
                     if time.monotonic() - started >= WRITE_DEADLINE_S:
-                        return "lock-timeout"
+                        break
                     time.sleep(LOCK_POLL_S)
             held = os.fstat(fd)
             try:
@@ -192,12 +195,17 @@ def _append_line(path: str, mode: int, payload: bytes) -> str | None:
             except FileNotFoundError:
                 live = None
             if live is None or (live.st_ino, live.st_dev) != (held.st_ino, held.st_dev):
-                if time.monotonic() - started >= WRITE_DEADLINE_S:
-                    return "rotated-away"
                 continue
             written = os.write(fd, payload)
             if written != len(payload):
-                os.ftruncate(fd, held.st_size)
+                # Сосед без замка мог дописать следом: тогда обрывок становится пустой строкой.
+                # Допись соседа между сверкой размера и усечением срежется.
+                end = os.lseek(fd, 0, os.SEEK_CUR)
+                if os.fstat(fd).st_size == end:
+                    os.ftruncate(fd, end - written)
+                else:
+                    fcntl.fcntl(fd, fcntl.F_SETFL, 0)  # с O_APPEND pwrite пишет в конец файла
+                    os.pwrite(fd, b" " * (written - 1) + b"\n", end - written)
                 return "short-write"
             return None
         finally:
@@ -1010,25 +1018,38 @@ def _folded(lines: list[str]) -> list[str]:
     return [json.dumps(g, ensure_ascii=False) + "\n" for g in groups.values()] + kept
 
 
+def _whole_lines(raw: bytes) -> list[str]:
+    """Строки с переводом на конце; оборванная последняя получает свой."""
+    lines = raw.decode("utf-8", "replace").split("\n")
+    return [line + "\n" for line in lines[:-1] + [lines[-1]] * bool(lines[-1])]
+
+
 def fold_lost(cap_bytes: int) -> tuple[int, int] | None:
-    """Свёртка lost.jsonl сверх потолка; (строк до, строк после) или None — в пределах.
-    Под замком писателя: _append_line после замка сверяет inode и пишет в новый файл."""
+    """Свёртка lost.jsonl сверх потолка; (строк до, строк после) или None — в пределах
+    либо файл уже подменила другая свёртка.
+
+    Снимок сворачивается без замка: под ним только дочитка хвоста и подмена, и писатель не
+    доходит до срока. Дописанное в прежний файл до конца подмены переносится следом; пропасть
+    может лишь строка писателя без замка, застывшего между сверкой inode и записью."""
     path = os.path.join(state_dir(), "lost.jsonl")
     try:
         if os.path.getsize(path) <= cap_bytes:
             return None
-        fd = os.open(path, os.O_RDONLY)
+        old = open(path, "rb")
     except FileNotFoundError:
         return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        with os.fdopen(os.dup(fd), encoding="utf-8", errors="replace") as fh:
-            lines = [line if line.endswith("\n") else line + "\n" for line in fh]
-        folded = _folded(lines)
-        atomic_write(path, "".join(folded))
-    finally:
-        os.close(fd)
-    return len(lines), len(folded)
+    with old:
+        head = _whole_lines(old.read(os.fstat(old.fileno()).st_size))
+        folded = _folded(head)
+        fcntl.flock(old, fcntl.LOCK_EX)
+        if not os.path.samestat(os.fstat(old.fileno()), os.stat(path)):
+            return None
+        tail = _whole_lines(old.read())
+        atomic_write(path, "".join(folded + tail))
+        late = old.read()
+        if late:
+            _append_line(path, MODE_SHARED, late)
+    return len(head) + len(tail), len(folded) + len(tail)
 
 
 def lost_rows() -> list[dict]:

@@ -14,7 +14,7 @@
 # Стенд целиком свой во временном каталоге: install.conf, harness.conf, корень
 # установки (HARNESS_HOME), LOG_DIR, BACKUP_DIR, HEARTBEAT_DIR, проект, каталог
 # продукта с compose, заглушки crontab и docker в PATH. «Базы» — файлы стенда.
-# Механизм копируется в стенд рядом с config.sh, say.sh и stack-template.py;
+# Механизм копируется в стенд рядом с config.sh, say.sh, stack-template.py и его yaml_fast.py;
 # дверь подмены — HARNESS_BACKUP_SH (путь мутированной копии). Боевых копий,
 # баз и docker машины проба не касается.
 #
@@ -35,7 +35,7 @@ trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
-cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$KOREN/scripts/lib/db_dumps.sh" "$T/h/scripts/lib/"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$KOREN/scripts/lib/db_dumps.sh" "$KOREN/scripts/lib/yaml_fast.py" "$T/h/scripts/lib/"
 cp "$KOREN/scripts/stack-template.py" "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
 # Маски дампов выката backup.sh берёт из реестра: без него прогон неудачен.
 cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"
@@ -66,8 +66,8 @@ printf 'PGDMP\001\016\000\004\010\001\001\001\000\000\000\001zzz\001\003\000\000
 printf 'PGDMP\001\016\000\004\010\001\001\001\000\000\000\001zzz\001\003\000\000\000ab' > "$T/src/bin-cut.dump"
 
 # Стенд: $1 = имя, $2 = BACKUP_DBS, $3 = STACK_DB_DUMP_CMD, $4 = compose продукта
-# («нет» — PRODUCT_PATH пуст, «без-базы» — compose без postgres, иначе путь
-# дампа службы db). Печатает путь стенда.
+# («нет» — PRODUCT_PATH пуст, «без-базы» — compose без postgres, «битый» — compose
+# не разбирается, иначе путь дампа службы db). Печатает путь стенда.
 stand() {
     local s="$T/$1" pp=""
     mkdir -p "$s/home" "$s/log" "$s/hb" "$s/proekt" "$s/dumps"
@@ -78,6 +78,9 @@ stand() {
         без-базы)
             pp="$s/produkt"; mkdir -p "$pp"
             printf 'services:\n  web:\n    image: nginx:1.27\n' > "$pp/compose.yaml" ;;
+        битый)
+            pp="$s/produkt"; mkdir -p "$pp"
+            printf 'services:\n  db: [image: postgres:16\n' > "$pp/compose.yaml" ;;
         *)
             pp="$s/produkt"; mkdir -p "$pp"
             printf 'services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n' > "$pp/compose.yaml"
@@ -186,6 +189,14 @@ S=$(stand s8 "" "false" нет)
 run_bs "$S"
 case_check "БОЛЬНОЙ: найденная база не снялась — код ≠ 0, метки нет" \
     "код ≠0; метка: нет" "код $(kod); метка: $(hb "$S")"
+
+# 9. БОЛЬНОЙ: compose не прочитан — есть ли в нём база, неизвестно. Ночь без её дампа
+# не целая, и журнал не говорит «базы нет».
+S=$(stand s9 "" "" битый)
+run_bs "$S"
+case_check "БОЛЬНОЙ: compose продукта не прочитан — код ≠ 0, метки нет, «не найдено» не сказано" \
+    "код ≠0; метка: нет; причина: да; не найдено: нет" \
+    "код $(kod); метка: $(hb "$S"); причина: $(grep -q 'compose .* не прочитан' <<< "$OUT" && echo да || echo нет); не найдено: $(grep -q 'базы продукта не найдено' <<< "$OUT" && echo да || echo нет)"
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

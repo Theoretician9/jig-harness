@@ -97,21 +97,11 @@ def _compose_strays(project: str, place: str) -> str | None:
 
 
 def _links_with_substitutions(cmd: str, место: str | None = ""):
-    """Звенья с подставленными значениями, в том числе внутри "$(…)" и `…`: (argv, env, каталог)."""
-    for _, argv, env, каталог, *_ in _звенья_на_местах(cmd, место):
+    """Звенья с раскрытыми подстановками, в том числе внутри "$(…)" и `…`: (argv, env, каталог)."""
+    for _, argv, env, каталог, _ in _both_readings(cmd, место):
         yield argv, env, каталог
         if argv[:1] == ["eval"]:
             yield " ".join(argv[1:]).split(), env, каталог
-    if re.search(r"`|\$\(", cmd):
-        подстановки: list[tuple[int, int]] = []
-        код = _без_комментариев(heredoc_вырезан(cmd))
-        кавычки_погашены(код, подстановки)
-        for начало, конец in подстановки:
-            yield from _links_with_substitutions(код[начало:конец], _место_после(код[:начало], место))
-        # Тело heredoc с маркером без кавычек оболочка раскрывает как строку в двойных.
-        for открытие, тело in _heredoc_разобран(cmd)[1]:
-            if re.search(r"`|\$\(", тело) and not _МАРКЕР_В_КАВЫЧКАХ.search(открытие):
-                yield from _links_with_substitutions('"' + тело.replace('"', "") + '"', место)
 
 
 def _subject_door(cmd: str, env: dict[str, str], предмет: str, действие: str) -> str | None:

@@ -159,6 +159,9 @@ field() { printf '%s' "$1" | jq -r --arg k "$2" '.[$k] // "«нет поля»"'
 send() {
     local rc=0
     : > "$API_LOG"; : > "$API_JSON"
+    # Без файла метки дверь судью не зовёт: лимит стенда — это и файл, и ответ судьи.
+    rm -f "$LOG/лимит-подписки.состояние"
+    [ "${STAND_LIMIT:-}" != 1 ] || : > "$LOG/лимит-подписки.состояние"
     env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
         -u HARNESS_LOG_DIR -u HARNESS_SENDER -u TG_CHAT_ID -u PANEL_URL -u STATUS_WIDGET_PANEL_URL \
         ${SEND_SESSION:+CLAUDE_CODE_SESSION_ID=$SEND_SESSION} \

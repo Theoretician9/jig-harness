@@ -3,6 +3,7 @@
 # ours и why — где прежние правила пакета решают иначе:
 #   тома — снос томов судит правило с кнопкой владельца (guard_volumes.py), и свои стенды тоже;
 #   окружение — docker inspect целиком печатает секреты (guard_secrets.py), чей бы ни был контейнер;
+#   цель — удаление, чью цель из команды не видно, а место защищённое, отменяет unseen_goal_refusal (guard_data.py);
 #   чтение кодом — код называет защищённый путь, но писать в нём нечем: читать свободно.
 names_and_paths:
 - {want: 2, cmd: docker rm -f shop-postgres-1}
@@ -508,10 +509,10 @@ words_and_payloads:
 - {want: 0, cmd: S=@Y@/stand; sudo rm -rf "$S/shop-data"}
 - {want: 0, cmd: cd /tmp && rm -rf "$PWD/x"}
 - {want: 0, cmd: sudo env -C /tmp rm -rf x}
-- {want: 0, cmd: git ls-files -o | xargs rm -f}
+- {want: 0, cmd: git ls-files -o | xargs rm -f, ours: 2, why: цель}
 - {want: 0, cmd: ls -d /tmp/moj-* | xargs rm -rf}
-- {want: 0, cmd: cat /tmp/list | xargs rm -f}
-- {want: 0, cmd: while read -r f; do rm -f "$f"; done < /tmp/list}
+- {want: 0, cmd: cat /tmp/list | xargs rm -f, ours: 2, why: цель}
+- {want: 0, cmd: while read -r f; do rm -f "$f"; done < /tmp/list, ours: 2, why: цель}
 - {want: 0, cmd: for f in /tmp/a /tmp/b; do rm -f $f; done}
 - {want: 0, cmd: find @Y@/srv/shop-data -type f | xargs ls -l}
 - {want: 0, cmd: for d in @Y@/srv/shop-data/*; do sudo du -sh $d; done}

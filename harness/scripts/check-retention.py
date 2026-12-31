@@ -22,7 +22,6 @@
         python3 scripts/check-retention.py --маски "<уборщик>" [--данные <файл>]
         python3 scripts/check-retention.py --срок "<маска>" [--данные <файл>]   # срок_дней или пусто
 """
-import functools
 import os
 import re
 import sys
@@ -34,30 +33,45 @@ import yaml
 ДАННЫЕ = os.path.join(КОРЕНЬ, "harness", "config", "retention.yaml")
 
 
-@functools.lru_cache(maxsize=None)
-def mask_pattern(mask: str) -> re.Pattern:
-    """Маска — список через «|»; «*» НЕ переходит через «/».
+def mask_source(mask: str) -> str:
+    """Регулярка маски. Маска — список через «|»; «*» НЕ переходит через «/».
 
     fnmatch считает «*» всеядной, и маска «inbox/*» съедала вложения из
     «inbox/файлы/» вместе с их собственной политикой — 60 МБ при потолке 5,
     отказ на ровном месте. Разделитель каталогов обязан оставаться границей.
-
-    Собирается один раз на маску: пара «путь × маска» спрашивается миллионами.
     """
-    return re.compile("|".join(
-        "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part)
-        for part in mask.split("|")))
+    return "|".join("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part)
+                    for part in mask.split("|"))
 
 
-def подходит(отн: str, маска: str) -> bool:
-    return mask_pattern(маска).fullmatch(отн) is not None
+def first_mask(masks: list):
+    """Функция «путь → номер первой подошедшей маски или None».
+
+    Путей десятки тысяч, масок полсотни: маски перебирает одна регулярка, а не вызов на
+    каждую пару; порядок её ветвей и есть порядок политик.
+    """
+    pattern = re.compile("|".join(f"({mask_source(mask)})" for mask in masks) or r"(?!)")
+    return lambda path: found.lastindex - 1 if (found := pattern.fullmatch(path)) else None
 
 
-def обход(корень: str):
-    for путь, _каталоги, файлы in os.walk(корень):
-        for f in файлы:
-            полный = os.path.join(путь, f)
-            yield os.path.relpath(полный, корень), полный
+def walk_files(root: str, prefix: str = ""):
+    """(путь от корня, запись каталога) каждого файла; порядок и обход ссылок — как у os.walk."""
+    folders = []
+    try:
+        entries = list(os.scandir(os.path.join(root, prefix)))
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            is_folder = entry.is_dir()
+        except OSError:                    # ссылка на саму себя: для os.walk это файл
+            is_folder = False
+        if not is_folder:
+            yield prefix + entry.name, entry
+        elif not entry.is_symlink():
+            folders.append(f"{prefix}{entry.name}/")
+    for folder in folders:
+        yield from walk_files(root, folder)
 
 
 def уборщик(политика: dict) -> str:
@@ -90,20 +104,20 @@ def посчитать(корень: str, политики: list) -> tuple:
     старьё = {p["маска"]: 0 for p in политики}
     ничьи = []
     сейчас = time.time()
-    for отн, полный in обход(корень):
+    policy_of = first_mask([p["маска"] for p in политики])
+    for отн, entry in walk_files(корень):
         try:
-            байт = os.path.getsize(полный)
-            дней = (сейчас - os.path.getmtime(полный)) / 86400
+            facts = entry.stat()
         except OSError:
             continue
-        for p in политики:
-            if подходит(отн, p["маска"]):
-                размер[p["маска"]] += байт
-                if p["срок_дней"] and дней > p["срок_дней"]:
-                    старьё[p["маска"]] += 1
-                break
-        else:
+        number = policy_of(отн)
+        if number is None:
             ничьи.append(отн)
+            continue
+        p = политики[number]
+        размер[p["маска"]] += facts.st_size
+        if p["срок_дней"] and (сейчас - facts.st_mtime) / 86400 > p["срок_дней"]:
+            старьё[p["маска"]] += 1
     return размер, старьё, ничьи
 
 
@@ -189,13 +203,25 @@ def самотест() -> int:
         красных = проверить(tmp, без_уборщика, False)
         ok = ok and красных == 0
         print(f"  {'ок   ' if красных == 0 else 'ПЛОХО'} БОЛЬНОЙ СЛУЧАЙ: потолок без уборщика — тесно, но не отказ")
-    # Маска собирается один раз и отвечает как прежде: «*» не выходит за каталог, «|» — любая из частей целиком.
-    answers = [подходит(path, mask) for path, mask in (
-        ("inbox/a.md", "inbox/*"), ("inbox/files/a.md", "inbox/*"), ("b.gz", "*.log|*.gz"),
-        ("b.log.1", "*.log|*.gz"), ("bxlog", "*.log"))]
-    masks_ok = answers == [True, False, True, False, False] and mask_pattern("*.log") is mask_pattern("*.log")
+    # «*» не выходит за каталог, «|» — любая из частей целиком, из подошедших берётся первая по порядку.
+    policy_of = first_mask(["inbox/*", "*.log|*.gz", "b.*"])
+    answers = [policy_of(path) for path in ("inbox/a.md", "inbox/files/a.md", "b.gz", "b.log.1", "bxlog")]
+    masks_ok = answers == [0, None, 1, 2, None]
     ok = ok and masks_ok
-    print(f"  {'ок   ' if masks_ok else 'ПЛОХО'} маска: граница каталога, список через «|», один сбор на маску")
+    print(f"  {'ок   ' if masks_ok else 'ПЛОХО'} маска: граница каталога, список через «|», первая из подошедших")
+    # Файл в глубине считается, ссылка на каталог не обходится, битая ссылка хозяина не просит.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "a", "b"))
+        for name in ("top.log", "a/mid.log", "a/b/deep.dat"):
+            with open(os.path.join(tmp, name), "w") as fh:
+                fh.write("x")
+        os.symlink(os.path.join(tmp, "a"), os.path.join(tmp, "loop"))
+        os.symlink("/no-such-target", os.path.join(tmp, "broken.dat"))
+        os.symlink("self.dat", os.path.join(tmp, "self.dat"))
+        counted = посчитать(tmp, [{"маска": "*.log", "срок_дней": 0}, {"маска": "a/*.log", "срок_дней": 0}])
+    walk_ok = counted == ({"*.log": 1, "a/*.log": 1}, {"*.log": 0, "a/*.log": 0}, ["a/b/deep.dat"])
+    ok = ok and walk_ok
+    print(f"  {'ок   ' if walk_ok else 'ПЛОХО'} обход: глубина, ссылка на каталог, битая ссылка, ссылка на себя")
     print("SELFTEST: зелёный (6 путей, два больных: пропавший каталог и потолок без уборщика)"
           if ok else "SELFTEST: КРАСНЫЙ")
     return 0 if ok else 1
