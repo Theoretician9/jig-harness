@@ -56,10 +56,21 @@ def stalled_refusal(ctx: Context, requested: float, journal: bool) -> QueueStop:
                      journal)
 
 
-def cancel_request(ctx: Context, name: str) -> bool:
+def withdrawn_by_mark(ctx: Context, name: str) -> QueueStop | None:
+    """Заявку сняла отметка --готова --после: очередь не стоит, и подавать снова незачем."""
+    branch = (read_request(ctx, "отменены", name) or {}).get("ветка", "")
+    try:
+        after = json.loads(ready_file(ctx, branch).read_text(encoding="utf-8")).get("после")
+    except (OSError, ValueError):
+        return None
+    return QueueStop(8, f"заявку сняла отметка --готова: ветку подаст дежурный после слияния {after}",
+                     {"причина": "снята отметкой"}, journal=False) if after else None
+
+
+def cancel_request(ctx: Context, name: str, where: str = "заявки") -> bool:
     (ctx.queue_dir / "отменены").mkdir(parents=True, exist_ok=True)
     try:
-        os.rename(ctx.queue_dir / "заявки" / name, ctx.queue_dir / "отменены" / name)
+        os.rename(ctx.queue_dir / where / name, ctx.queue_dir / "отменены" / name)
     except FileNotFoundError:
         return False
     return True
@@ -91,7 +102,7 @@ def await_result(ctx: Context, name: str, requested: float) -> dict:
         if where in (None, "битые"):
             raise QueueStop(6, "заявка пропала из очереди", {"причина": "заявка пропала"})
         if where == "отменены":
-            raise stalled_refusal(ctx, requested, journal=False)
+            raise withdrawn_by_mark(ctx, name) or stalled_refusal(ctx, requested, journal=False)
         handle = None if release_waits(ctx) else try_lock(ctx)
         if handle is not None:
             try:

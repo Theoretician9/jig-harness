@@ -192,6 +192,7 @@ def run_probe(ctx: Context, base: str, tip: str, shift: tuple = (), cheap: bool 
             # И при своей поломке ветки: красный master поезд встретит раньше следующей пачки.
             if scratch.fields["красны_на_master"]:
                 open_master_red(ctx, scratch.fields["красны_на_master"])
+                note_forgiven(ctx, scratch.fields["красны_на_master"])
             say(stop.message)
     return GateRun(0, ok, scratch.fields, buffer.getvalue())
 

@@ -10,7 +10,7 @@
 запусков live-map пишет events.run, и в ленту событий он не идёт):
 - события — журналы из journals.yaml через events.iter_journal_events;
 - объект и связь события — таблица harness/config/live-map.yaml;
-- исполнители — журнал вызовов-агентов, название задачи — из dev-map.yaml.
+- исполнители — общий судья живых living_helpers.py, название задачи — из dev-map.yaml.
 
 Режимы: без доводов — демон; `--один-снимок [--отчёт]` — один снимок и выход;
 `--selftest` — сверка таблицы объектов и связей с journals.yaml.
@@ -37,9 +37,12 @@ import events  # noqa: E402
 import owner_word  # noqa: E402
 import accounts  # noqa: E402
 import agent_processes  # noqa: E402
+import launch_plan_lib  # noqa: E402
+import living_helpers  # noqa: E402
 from branch_flow_tab import FlowTab, write_atomic  # noqa: E402
 import account_status  # noqa: E402
 import account_usage  # noqa: E402
+import second_server_load  # noqa: E402
 
 # Через CSafeLoader: mechanisms.yaml около 900 КБ, чистый Python разбирает его
 # секундами, а старт обязан уложиться в три.
@@ -989,21 +992,17 @@ def expire_day(day, now):
     day["releases"] = [ts for ts in day["releases"] if fresh(ts)]
 
 
-# Событие помощника → (откуда берём запись, куда кладём): работает ↔ отдыхает.
-AGENT_MOVES = {"agent.finish": ("launches", "idle"), "agent.resume": ("idle", "launches")}
-
-
 def running_agents(launches, tasks, stages, by_type):
     out = []
     for call, launch in launches.items():
         data = launch["data"] or {}
         card = tasks.get(launch["task"]) or {}
-        out.append({"вызов": clip(call), "название": clip(card.get("title") or launch["task"]),
+        out.append({"вызов": clip(call), "агент": launch.get("агент"), "название": clip(card.get("title") or launch["task"]),
                     "описание": clip(data.get("описание")),
                     "этап": stage_of(data, stages, by_type), "тип": clip(data.get("тип")), "модель": clip(data.get("модель")),
                     "задача": clip(launch["task"]),
                     "родитель": clip(data.get("родитель")), "управляющий": clip(data.get("управляющий")),
-                    "с": launch.get("с") or launch["ts"]})
+                    "с": launch["ts"]})
     return out
 
 
@@ -1037,6 +1036,7 @@ class Collector:
         self.stage_by_type = phrases.get("этап_типа") or {}
         self.token_field = None
         self.flow = None
+        self.limits = yaml_load(os.environ.get("SPEED_MODE_DATA") or CONF / "speed-modes.yaml")
         self.state_path = own_state_dir() / "live-map.state.json"
         self.load_state()
 
@@ -1047,8 +1047,8 @@ class Collector:
             state = {}
         self.cursor = {k: tuple(v) for k, v in (state.get("cursor") or {}).items()}
         self.window = state.get("window") or []
-        self.launches = state.get("launches") or {}
-        self.idle = state.get("idle") or {}
+        self.calls = self.known_calls()
+        self.launches = {}
         self.token_state = state.get("tokens") or {}
         self.day = {**empty_day(), **(state.get("day") or {})}
         self.hour = {"объекты": {}, "связи": {}}
@@ -1059,18 +1059,35 @@ class Collector:
         self.shift = {"rows": [], "mode": None, "starts": {}, **(state.get("shift") or {})}
         self.statuses = state.get("statuses") or {}
 
+    def known_calls(self):
+        """Учёт вызовов — заново из журнала: сборщик живёт минуту, а запуск бывает и за окном суток."""
+        entry = self.journals.get(living_helpers.JOURNAL)
+        since = time.time() - self.limits["открытый_запуск_макс_мин"] * 60
+        return living_helpers.read_calls(Path(events.journal_file(entry)), since) if entry else {}
+
+    def note_living(self, now):
+        """Работающие сейчас — ответ общего судьи; запуску без записи задачу называет метка поручения."""
+        helpers, _ = living_helpers.living(self.calls, now.timestamp(), self.limits)
+        self.launches = {}
+        for helper in helpers:
+            row = helper.row
+            marked = launch_plan_lib.mark_task(row)
+            task = marked if row["task"] in NO_TASK and marked in self.tasks else row["task"]
+            self.launches[helper.call] = {"ts": row["ts"], "task": task, "data": row["data"], "агент": helper.agent or None}
+
     def save_state(self):
         # 0600: в состоянии сырые строки журналов, в том числе журналов 0600.
-        state = {"cursor": self.cursor, "window": self.window, "launches": self.launches, "idle": self.idle,
+        state = {"cursor": self.cursor, "window": self.window,
                  "tokens": self.token_state, "day": self.day, "hour": self.hour, "outcomes": self.outcomes,
                  "recent": self.recent, "shift": self.shift, "statuses": self.statuses}
         write_atomic(self.state_path, json.dumps(state, ensure_ascii=False), 0o600)
 
     def take(self, found):
-        """Новые события — в окно; запуски и окончания агентов — в учёт исполнителей."""
+        """Новые события — в окно; запуски, окончания и продолжения помощников — в учёт вызовов."""
         for name, ev in found:
-            if name == "вызовы-агентов":
-                self.track_agent(ev)
+            if name == living_helpers.JOURNAL:
+                living_helpers.note(self.calls, {"ts": ev.time.isoformat(), "event": ev.event, "outcome": ev.outcome,
+                                                 "task": ev.task, "session": ev.session, "data": ev.data})
             self.window.append({"ts": ev.time.isoformat(), "src": ev.src, "событие": ev.event,
                                 "исход": ev.outcome, "журнал": name, "task": ev.task,
                                 "фраза": clip(phrase_of(self.phrases, ev.event, ev.data))})
@@ -1159,22 +1176,6 @@ class Collector:
         self.take(sorted((p for p in found if now - p[1].time <= horizon), key=lambda p: p[1].time))
         self.day["loaded"] = True
 
-    def track_agent(self, ev):
-        """Окончание переносит помощника из работающих в отдых, а agent.resume (SendMessage
-        продолжает помощника с вызовом первого запуска) возвращает с задачей и моделью
-        первого запуска: в самой строке resume их нет. «ts» — время последнего события
-        помощника, от него считается срок жизни; отдых тоже ограничен этим сроком."""
-        call = (ev.data or {}).get("вызов")
-        stamp = ev.time.isoformat()
-        if ev.event == "agent.launch":
-            self.launches[call] = {"ts": stamp, "с": stamp, "task": ev.task, "data": ev.data}
-            self.idle.pop(call, None)
-            return
-        source, target = AGENT_MOVES.get(ev.event, (None, None))
-        if source is not None and call in getattr(self, source):
-            moved = getattr(self, source).pop(call)
-            getattr(self, target)[call] = {**moved, "ts": stamp}
-
     def tokens(self, now, sources):
         """Токены за час: журнал месяца на своём курсоре, строки часа — в состоянии.
         → (поле снимка, прочитано байт)."""
@@ -1204,11 +1205,7 @@ class Collector:
 
     def expire(self, now):
         win = setting("LIVE_MAP_WINDOW_S", 60)
-        ttl = setting("LIVE_MAP_AGENT_TTL_S", 7200)
         self.window = [e for e in self.window if age_s(e["ts"], now) <= win]
-        # Помощник без событий старше TTL — потерянный агент, не вечный работяга.
-        self.launches = {c: l for c, l in self.launches.items() if age_s(l["ts"], now) <= ttl}
-        self.idle = {c: l for c, l in self.idle.items() if age_s(l["ts"], now) <= ttl}
         horizon = day_seconds()
         self.shift["rows"] = [r for r in self.shift["rows"] if age_s(r["ts"], now) <= horizon][-MAX_SHIFT_ROWS:]
         return win
@@ -1216,6 +1213,7 @@ class Collector:
     def build(self, period, now, sources, token_field):
         win = self.expire(now)
         self.expire_hour(now)
+        self.note_living(now)
         snap = {"v": 1, "снято": now.isoformat(timespec="seconds"), "период_с": period, "окно_с": win,
                 "сборка_мс": 0, "машина": machine(), "токены": token_field}
         placed = place_events(self.window, self.phrases, self.objects)
@@ -1311,6 +1309,7 @@ def daemon():
             mode = fast if watching else idle
             collector.snap(mode)
             last = time.time()
+        second_server_load.start_if_watched()
         time.sleep(0.2)
     if collector.flow:
         collector.flow.start_writer()

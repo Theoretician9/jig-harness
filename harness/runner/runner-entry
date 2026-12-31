@@ -3,7 +3,7 @@
 
 Строка ключа `command="/usr/local/bin/runner-entry",restrict` (спека §7.2):
 что бы ни прислал клиент, sshd зовёт этот файл и кладёт присланное в
-SSH_ORIGINAL_COMMAND. Принимается ровно шесть команд (§3.2), прочее — код 2.
+SSH_ORIGINAL_COMMAND. Принимается ровно семь команд (§3.2), прочее — код 2.
 Id прогона проверяется регуляркой ДО любого пути: из id строятся пути
 jobs/<id>, results/<id>.
 
@@ -13,6 +13,11 @@ jobs/<id>, results/<id>.
   состояние <id>                          идёт | готов | нет такого
   итог <id>                               tar каталога results/<id>/ в stdout
   отменить <id>                           runner-job стоп
+  нагрузка                                JSON замера машины: счётчики /proc и процессы
+
+Ответ «нагрузка» — тексты LOAD_FILES, имена настоящих дисков и сетей, место на диске и процессы
+[номер, родитель, старт, имя, тики, байты памяти]. Только чтение; командные строки и окружение
+процессов не открываются. Дольше LOAD_LIMIT_S — SIGALRM обрывает, длиннее LOAD_LIMIT_BYTES — код 1.
 
 Ответ «готов» — {"свободно_гб", "версии": {"git", "python3", "bash"},
 "мест_свободно": {"всего", "под_ворота"}, "sha_якоря"}; образ не смонтирован —
@@ -31,6 +36,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -45,6 +51,10 @@ REPOS = ("project", "package")
 ID_COMMANDS = {"прогнать": "run", "состояние": "state", "итог": "result", "отменить": "cancel"}
 JOB = ["sudo", "-n", "/usr/local/sbin/runner-job"]
 REFUSED = 2
+LOAD_FILES = ("stat", "meminfo", "diskstats", "net/dev", "loadavg", "uptime", "cpuinfo")
+LOAD_LINES = {"stat": re.compile(r"cpu"), "cpuinfo": re.compile(r"model name|cpu MHz")}  # прочие строки — сотни КБ
+LOAD_LIMIT_S = 5
+LOAD_LIMIT_BYTES = 512 * 1024
 # Якорь ставит root редко; груз исполняется в коробке и едет с каждым заданием (runner-boot).
 # Пробы runner-probe-*.sh не входят никуда: на runner их ничто не исполняет.
 # runner-update — вход ключа обновления (root): устаревший он тоже поднимает «вход устарел».
@@ -53,7 +63,7 @@ CARGO = ("runner-prepare", "runner-run")
 
 
 class Refused(Exception):
-    """Команда не из шести или довод не прошёл проверку."""
+    """Команда не из семи или довод не прошёл проверку."""
 
 
 def valid_id(run_id: str) -> bool:
@@ -62,6 +72,8 @@ def valid_id(run_id: str) -> bool:
 
 def parse(command: str) -> tuple[str, dict]:
     """SSH_ORIGINAL_COMMAND → (действие, доводы). Чистая: ни пути, ни среды."""
+    if command == "нагрузка":           # доводов нет, поэтому и разбирать нечего: сверка дословная
+        return "load", {}
     try:
         words = shlex.split(command)
     except ValueError as why:
@@ -77,7 +89,7 @@ def parse(command: str) -> tuple[str, dict]:
             raise Refused(f"репозиторий не из {REPOS}")
         return "receive", {"repo": name}
     if verb not in ID_COMMANDS:
-        raise Refused("команда не из шести")
+        raise Refused("команда не из семи")
     if not valid_id(arg):
         raise Refused("id прогона не по регулярке")
     return ID_COMMANDS[verb], {"id": arg}
@@ -192,7 +204,48 @@ def result(root: Path, run_id: str) -> int:
     return 0
 
 
+def physical(folder: str) -> list[str]:
+    """Настоящие диски и сети: у них есть устройство. В контейнере его нет ни у кого — тогда все, кроме виртуальных."""
+    names = os.listdir(f"/sys/{folder}")
+    return [name for name in names if os.path.exists(f"/sys/{folder}/{name}/device")] \
+        or [name for name in names if not name.startswith(("lo", "ram", "dm-", "zram"))]
+
+
+def load_text(name: str) -> str:
+    text, wanted = Path("/proc", name).read_text(encoding="utf-8", errors="replace"), LOAD_LINES.get(name)
+    return "".join(line for line in text.splitlines(True) if wanted.match(line)) if wanted else text
+
+
+def processes() -> list[list]:
+    rows = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            text = Path("/proc", pid, "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue                # процесс ушёл между списком и чтением
+        # В имени бывают пробелы и скобки: поля считаются от последней «)».
+        name, tail = text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
+        rows.append([int(pid), int(tail[1]), int(tail[19]), name, int(tail[11]) + int(tail[12]),
+                     int(tail[21]) * os.sysconf("SC_PAGE_SIZE")])
+    return rows
+
+
+def load() -> int:
+    signal.alarm(LOAD_LIMIT_S)      # обработчика нет нарочно: сигнал снимает процесс, где бы он ни застрял
+    space = shutil.disk_usage("/")
+    text = json.dumps({"файлы": {name: load_text(name) for name in LOAD_FILES}, "диски": physical("block"),
+                       "сети": physical("class/net"), "место": [space.total, space.used], "процессы": processes()},
+                      ensure_ascii=False)
+    if len(text.encode()) > LOAD_LIMIT_BYTES:
+        print(f"ответ «нагрузка» длиннее {LOAD_LIMIT_BYTES} байт", file=sys.stderr)
+        return 1
+    print(text)
+    return 0
+
+
 def run(root: Path, action: str, args: dict, stand: bool) -> int:
+    if action == "load":
+        return load()
     if action == "ready":
         return ready(root, stand)
     if action == "state":
@@ -232,6 +285,12 @@ def selftest() -> int:
         "чужая: готов; id": "готов; id",
         "чужая: пустая": "",
         "лишний довод у готов": "готов сейчас",
+        "довод у нагрузки: слово": "нагрузка сейчас",
+        "довод у нагрузки: путь": "нагрузка /proc/1/environ",
+        "довод у нагрузки: id прогона": "нагрузка x-1-1",
+        "нагрузка: перевод строки в конце": "нагрузка\n",
+        "нагрузка: вторая строка": "нагрузка\nid",
+        "нагрузка: склейка кавычками": "нагр''узка",
         "незакрытая кавычка": "git-receive-pack '/srv/runner/repo/project.git",
         "репозиторий не project/package": "git-receive-pack '/srv/runner/repo/other.git'",
         "репозиторий с ..": "git-receive-pack '/srv/runner/repo/../project.git'",
@@ -250,6 +309,7 @@ def selftest() -> int:
     check("id: перевод строки в конце", False, valid_id("x-1-1\n"))
     accepted = {
         "готов": ("ready", {}),
+        "нагрузка": ("load", {}),
         "git-receive-pack '/srv/runner/repo/project.git'": ("receive", {"repo": "project"}),
         "git-receive-pack '/srv/runner/repo/package.git'": ("receive", {"repo": "package"}),
         "прогнать sample-19-4242-1763900000000000000": ("run", {"id": "sample-19-4242-1763900000000000000"}),

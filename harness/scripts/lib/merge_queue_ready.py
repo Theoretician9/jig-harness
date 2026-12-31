@@ -28,6 +28,10 @@ def mark_ready(ctx: Context, target: str, after: str | None, first: bool) -> Non
     write_json_atomic(ready_file(ctx, branch), mark)
     if first and submit_first(ctx, mark):
         return
+    # До хода дежурного прежнюю заявку забрал бы любой слиятель — раньше зависимости.
+    queued = find_request(ctx, branch) if after else None
+    if queued and not landed(ctx, after, queue_outcomes(ctx)):
+        withdraw(ctx, queued[0])
     say("отмечена готовой: подаст дежурный" + (f" после слияния {after}" if after else ""))
 
 
@@ -71,6 +75,11 @@ def queue_outcomes(ctx: Context) -> dict:
     return abandoned.outcomes(ctx.queue_dir, ctx.log_dir / f"{MQ_JOURNAL}.jsonl")
 
 
+def adds_nothing(ctx: Context, tip: str) -> bool:
+    tree, conflicts = merge_preview(ctx.project, "master", tip)
+    return not conflicts and tree == rev(ctx.project, "master^{tree}")
+
+
 def landed(ctx: Context, branch: str, last: dict) -> bool:
     """Ветка слита. Очередь сливает rebase'ом, поэтому судим не по предкам: итог «слито» (её или её
     rb-ветки) и ни одной темы вне master, а без итога — слияние с master ничего к нему не добавляет."""
@@ -86,8 +95,7 @@ def landed(ctx: Context, branch: str, last: dict) -> bool:
         return not abandoned.unmerged_subjects(ctx.project, branch, subjects)
     if is_ancestor(ctx.project, tip, "master"):     # ветка без единого коммита — не слитая
         return False
-    tree, conflicts = merge_preview(ctx.project, "master", tip)
-    return not conflicts and tree == rev(ctx.project, "master^{tree}")
+    return adds_nothing(ctx, tip)
 
 
 def drop_ready(ctx: Context, branch: str) -> None:
@@ -123,22 +131,41 @@ def raise_tree(ctx: Context, branch: str) -> Path:
     return where
 
 
+def withdraw(ctx: Context, name: str) -> bool:
+    """Заявка снята отметкой; и лежащая: её очередь вернула бы сама. Ложь — её уже взяла пачка."""
+    return cancel_request(ctx, name) or cancel_request(ctx, name, HELD)
+
+
 def submit_marked(ctx: Context, mark: dict, last: dict) -> None:
     branch = mark["ветка"]
     tip = rev(ctx.project, f"refs/heads/{branch}")
     found = find_request(ctx, branch)
-    ended = last.get(branch, {})
-    # Подана руками мимо отметки: ждёт в очереди или слита (ветка сдвинута на влитое либо снята).
-    if (found and not (ctx.queue_dir / HELD / found[0]).exists()
-            or ended.get("итог") in MERGED_RESULTS and ended["ts"] >= requested_at({"подано": mark["когда"]})):
-        if found and mark.get("первой"):
+    ended = max((last[name] for name in (branch, rebased_name(branch)) if name in last),
+                key=lambda row: row["ts"], default={})
+    waits = bool(mark.get("после")) and not landed(ctx, mark["после"], last)
+    if find_request(ctx, rebased_name(branch)):
+        return None    # прежняя вершина едет rb-веткой: обе разом судились бы дважды
+    if found and waits:
+        if not withdraw(ctx, found[0]):
+            return None    # пачка уже взяла её: отметка дождётся итога
+    # Подана руками мимо отметки и ждёт в очереди.
+    elif found and not (ctx.queue_dir / HELD / found[0]).exists():
+        # В пачке прежняя вершина: отметка на новую ждёт её итога. Вне пачки вершину перечитает забор.
+        if found[1].get("orig_sha") not in (None, mark["sha"]) and (ctx.queue_dir / "взяты" / found[0]).exists():
+            return None
+        if mark.get("первой"):
             make_first(ctx, *found)
+        return drop_ready(ctx, branch)
+    # Слита мимо отметки: ветка сдвинута на влитое либо снята. Судим по содержимому, а не по темам коммитов:
+    # у исправленного коммита (--amend) тема прежняя.
+    if (ended.get("итог") in MERGED_RESULTS and ended["ts"] >= requested_at({"подано": mark["когда"]})
+            and (tip is None or is_ancestor(ctx.project, tip, "master") or adds_nothing(ctx, tip))):
         return drop_ready(ctx, branch)
     if tip != mark["sha"]:
         return refuse_ready(ctx, mark, f"вершина сдвинулась после отметки {mark['sha'][:10]}")
     if mark.get("причина"):
         return None
-    if mark.get("после") and not landed(ctx, mark["после"], last):
+    if waits:
         return remind_waiting(ctx, mark)
     said = io.StringIO()
     try:

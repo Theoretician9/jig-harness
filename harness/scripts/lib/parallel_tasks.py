@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import config
+import living_helpers
 
 DEFAULTS = {"сразу": 10, "запас_минимум": 10, "общие_файлы": ["dev-map.yaml", ".tasks/*", "docs/*"]}
 CODE_PATH = re.compile(r"(?:scripts|harness|panel|skills|\.claude)/[\w./-]+")
@@ -44,7 +45,7 @@ TREES = ".claude/worktrees/"
 HELPER_TREE = re.compile(r"^\.claude/worktrees/[^/]+/")
 OPEN = ("plan", "wip")
 # Полмегабайта запусков — около пяти суток; весь журнал разбирался бы дольше карты.
-LAUNCHES_TAIL, CLAIMS_TAIL = 1 << 19, 1 << 20
+CLAIMS_TAIL = 1 << 20
 # Оценке хватает последних коммитов: у долгой карточки старые называют уже чужие файлы.
 COMMITS_PER_CARD = 15
 GIT_THREADS = 8
@@ -297,47 +298,13 @@ class TaskFiles:
 
 # ───────────────────────── кто что занял ─────────────────────────
 
-def open_calls(rows: list, speed) -> dict:
-    """Вызов → строка запуска, чей последний запуск или возобновление позже последнего конца."""
-    launched, started, finished = {}, {}, {}
-    for row in rows:
-        call, at = (row.get("data") or {}).get("вызов"), speed.parse_ts(row.get("ts"))
-        if not call or at is None:
-            continue
-        row["_at"] = at
-        if row.get("event") == "agent.finish":
-            finished[call] = at
-        elif row.get("outcome") == "ok":
-            started[call] = at
-            if row.get("event") == "agent.launch" or call not in launched:
-                launched[call] = row
-    return {call: row for call, row in launched.items() if started[call] > finished.get(call, 0)}
-
-
-def described(meta: Path) -> str:
-    """Описание из meta помощника: у возобновлённого строка запуска могла уйти из хвоста журнала."""
-    try:
-        return str(json.loads(meta.read_text(encoding="utf-8")).get("description") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
 def live_helpers(speed, logs: Path, card_ids: set, now: float) -> list:
     """[(id помощника или "", карточка, описание)] — кто пишет сейчас."""
-    data, stall = speed.load_data(), speed.load_script("stall_in_log", "stall-in-log.py")
-    rows = speed.read_tail_rows(logs / "вызовы-агентов.jsonl",
-                                ("agent.launch", "agent.finish", "agent.resume"), LAUNCHES_TAIL)
-    by_call = {row["data"]["вызов"]: row for row in rows
-               if row.get("event") == "agent.launch" and (row.get("data") or {}).get("вызов")}
-    transcripts, hung, cache, found = stall.project_transcripts(), stall.hung_minutes() * 60, {}, []
-    for call, row in open_calls(rows, speed).items():
-        if speed.launch_state(row, now, data, transcripts, hung, cache) != "alive":
-            continue
-        meta = cache[row.get("session")].get(call)
-        agent = meta.name.removeprefix("agent-").removesuffix(".meta.json") if meta else ""
-        title = row["data"].get("описание") or (described(meta) if meta else "") or call
-        found.append((agent, speed.task_of(row, by_call, card_ids), title))
-    return found
+    data = speed.load_data()
+    calls = living_helpers.read_calls(logs / f"{living_helpers.JOURNAL}.jsonl", now - data["открытый_запуск_макс_мин"] * 60)
+    helpers, _ = living_helpers.living(calls, now, data)
+    by_call = {call: known.row for call, known in calls.items() if known.row}
+    return [(h.agent, speed.task_of(h.row, by_call, card_ids), h.row["data"].get("описание") or h.call) for h in helpers]
 
 
 def tree_files(tree: Path) -> list | None:

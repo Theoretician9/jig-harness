@@ -87,6 +87,18 @@ def case_added_registry_moved(tmp: Path) -> None:
     mq.check("т1: тревог нет", [], alarms(s))
 
 
+def case_urgent_stays_urgent(tmp: Path) -> None:
+    # Поломка: срочная после переноса встаёт обычной заявкой и ждёт всю очередь.
+    print("т1с) срочная, перенесённая после конфликта, остаётся срочной")
+    for name, keys, want in (("t1s", ("--первой",), True), ("t1n", (), False)):
+        s, branch, _ = conflict_stand(tmp, name, REGISTRY, LISTED_BASE,
+                                      LISTED_BASE + "- файл: m\n", LISTED_BASE + "- файл: h\n")
+        s.queue(branch, *keys, "--json")
+        queued = [mq.read_json(mq.mq_dir(s, "заявки") / item) for item in mq.mq_names(s, "заявки")]
+        mq.check(f"т1с: {name} — заявка rb-ветки, срочность прежняя", [("rb-" + branch.removeprefix("worktree-agent-"), want)],
+                 [(item["ветка"], item["первой"]) for item in queued])
+
+
 def case_plain_conflict_alarm(tmp: Path) -> None:
     # Поломка: чужой файл «объединён» молча; перенос не удался, а смене тихо.
     print("т2) конфликт в обычном файле — перенос не трогается, тревога")
@@ -209,7 +221,7 @@ def case_archived_card_edited(tmp: Path) -> None:
     mq.check("т9: код 1, rb-веток нет, тревога одна", (1, [], 1), (code, rb_branches(s), len(alarms(s))))
 
 
-CASES = (case_added_registry_moved, case_plain_conflict_alarm, case_rb_branch_not_repeated,
+CASES = (case_added_registry_moved, case_urgent_stays_urgent, case_plain_conflict_alarm, case_rb_branch_not_repeated,
          case_switch_off, case_changed_same_line, case_changed_both_list_item, case_unlisted_registry, case_rb_exists,
          case_neighbour_archived, case_archived_card_edited)
 

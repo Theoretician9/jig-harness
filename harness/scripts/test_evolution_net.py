@@ -20,7 +20,7 @@ HARNESS_DEVMAP / DEVMAP_ARCHIVE / EVOLUTION_STATE. Боевой клон и бо
 проба не печатает — только счётчики, коды и булевы ответы.
 
     python3 scripts/test_evolution_net.py                    # все секции
-    python3 scripts/test_evolution_net.py --section judge     # keys|root|judge|read|forge|write|door|boot|state|threat|status|answer|sign|patch|key|addition|copy|mail
+    python3 scripts/test_evolution_net.py --section judge     # keys|root|judge|read|forge|write|door|boot|state|threat|status|answer|sign|patch|key|addition|copy|mail|panel
 
 Дверь мутаций: HARNESS_EVOLUTION_NET — путь evolution-net.py под пробой.
 Последняя строка: `evolution-net --пробы: случаев N, падений F`.
@@ -3812,13 +3812,69 @@ def section_mail(base: Path, keys: Keys) -> None:
     mail_outside_exchange(base, keys)
 
 
+def section_panel(base: Path, keys: Keys) -> None:
+    """Переписка для панели: снимок в каталоге панели, один счёт ждущих с --без-ответа, только принятое судом."""
+    st, _a, b = mail_stand(base, keys, "panel")
+    place = st.state_dir / "panel-state"         # каталог панели у стенда один
+    shot = place / "server-letters.json"
+    b.run("--читать")
+    check("PL1 каталога панели нет — снимка нет, тик цел", (False, True), (place.exists(), bool(b.read_state().get("last_seen"))))
+    place.mkdir()
+    today, long_ago = time.strftime("%Y-%m-%d"), time.strftime("%Y-%m-%d", time.localtime(time.time() - 30 * 86400))
+    st.add({f"почта/{MAIL_B}/{today}-{MAIL_A}-one.md": entry(MAIL_A, "вопрос", to=MAIL_B, body="# Тема стенда\nПервая\u202e строка\n\nВторая")}, keys.x)
+    st.add({f"почта/{MAIL_A}/{long_ago}-{MAIL_B}-old.md": entry(MAIL_B, "вопрос", to=MAIL_A, answer='"Принято"', body="Давно")}, keys.w)
+    # Ключ на границе обрезки: от него остался бы кусок, который маска панели уже не узнаёт
+    st.add({f"почта/{MAIL_B}/{today}-{MAIL_A}-long.md": entry(MAIL_A, "ответ", to=MAIL_B, body="# " + "слово " * 25 + "obrezok-" + "Zz9" * 20)}, keys.x)
+    b.run("--читать")
+    counted = letters_waiting(b.run("--без-ответа").out)         # до подделки: счёт идёт по origin/main и отвергнутое тоже видит
+    st.add({f"почта/{MAIL_B}/{today}-{MAIL_A}-forged.md": entry(MAIL_A, "вопрос", to=MAIL_B, body="Подделка")}, keys.y)
+    st.add({f"рассылка/{today}-news.md": b"# News\nbody\n", f"почта/{MAIL_B}/{today}-{MAIL_A}-patch/README.md": b"# patch\n"}, keys.host)
+    r = b.run("--читать")
+    body = json.loads(shot.read_text(encoding="utf-8")) if shot.exists() else {}
+    rows = {row["тема"]: row for row in body.get("письма", [])}
+    check("PL2 тик зелёный, снимок лежит, прав посторонним нет", (0, "0o640"), (r.rc, oct(shot.stat().st_mode & 0o777) if shot.exists() else "нет"))
+    one = rows.get("Тема стенда", {})
+    check("PL3 письмо: кто кому, тема из заголовка, текст без знаков разворота", (MAIL_A, MAIL_B, True),
+          (one.get("от"), one.get("кому"), "Первая строка\n\nВторая" in one.get("текст", "")))
+    # PL4 — краснеет, если снимок берёт origin/main, а не принятое: там лежит письмо с чужой подписью
+    check("PL4 отвергнутое судом и патч в снимок не попали", (True, False), ("News" in rows, "Подделка" in str(body) or "patch" in str(body)))
+    cut = next((title for title in rows if title.startswith("слово слово")), "")
+    check("PL11 длинная тема обрезана по слову: куска ключа в ней нет", (True, False), (bool(cut), "obrezok" in cut))
+    waiting = [row for row in body.get("письма", []) if row["ждёт"] and row["кому"] == MAIL_B]
+    # PL5 — краснеет, если у экрана свой счёт ждущих
+    check("PL5 ждущих ровно столько, сколько называет --без-ответа", True, len(waiting) == counted > 0)
+    old = next((row for row in body.get("письма", []) if row["ответ"] == "Принято"), {})
+    check("PL6 ответ получателя и рассылка всем", ("Принято", "все"), (old.get("ответ"), rows.get("News", {}).get("кому")))
+    check("PL7 порядок прихода: рассылка последней", "News", (body.get("письма") or [{}])[-1].get("тема"))
+    if shot.exists():
+        os.utime(shot, (1, 1))
+        mark = shot.stat().st_ino
+        b.run("--читать")
+        # PL8 — краснеет, если снимок пересобирается каждую минуту: это секунды процессора на тик
+        check("PL8 писем не прибавилось — файл прежний, время свежее", (True, True), (shot.stat().st_ino == mark, time.time() - shot.stat().st_mtime < 600))
+        # PL10 — краснеет, если подложенный снимок живёт до следующего письма или отметка времени идёт по чужой ссылке
+        stranger = st.state_dir / "stranger"
+        stranger.write_text("{}", encoding="utf-8")
+        os.utime(stranger, (1, 1))
+        shot.unlink()
+        shot.symlink_to(stranger)
+        b.run("--читать")
+        check("PL10 вместо снимка ссылка — чужой файл не тронут, снимок собран заново", (1, False, True),
+              (int(stranger.stat().st_mtime), shot.is_symlink(), "письма" in shot.read_text(encoding="utf-8")))
+        shot.unlink()
+        shot.mkdir()
+        st.add({f"почта/{MAIL_B}/{today}-{MAIL_A}-two.md": entry(MAIL_A, "вопрос", to=MAIL_B)}, keys.x)
+        check("PL9 снимок не записать — тик цел, причина в журнале", (0, True),
+              (b.run("--читать").rc, "переписка для панели не собрана" in (b.log / "evolution-net.log").read_text(encoding="utf-8")))
+
+
 SECTIONS = {"keys": section_keys, "root": section_root, "judge": section_judge,
             "read": section_read_all, "forge": section_forge, "write": section_write,
             "door": section_door, "boot": section_boot, "state": section_state, "threat": section_threat,
             "status": section_status, "patch": section_patch,
             "answer": section_answer, "sign": section_sign, "key": section_key,
             "addition": section_addition, "copy": section_copy,
-            "mail": section_mail, "maplock": section_maplock}
+            "mail": section_mail, "panel": section_panel, "maplock": section_maplock}
 
 
 def main(argv: list[str]) -> int:

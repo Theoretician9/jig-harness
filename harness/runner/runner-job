@@ -31,6 +31,7 @@ import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -181,6 +182,19 @@ def unit_loaded(run_id: str) -> bool:
     return "LoadState=loaded" in shown.split()
 
 
+def run_mtime_ns(root: Path, run_id: str) -> int | None:
+    """mtime итога, без него — рабочего каталога; None — обоих уже нет: сборщик и уборка соседнего
+    старта сносят каталоги в любой миг после листинга."""
+    for kind in ("results", "run"):
+        try:
+            info = os.stat(root / kind / run_id)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            return info.st_mtime_ns
+    return None
+
+
 def sweep(root: Path, now_ns: int) -> None:
     """Итоги, рабочие каталоги и refs/runs/<id>/* старше суток; живой jobs/<id> не трогаем.
     Задание старше суток без юнита — осиротевшее (запуск упал или юнит ушёл): его снимаем,
@@ -196,8 +210,8 @@ def sweep(root: Path, now_ns: int) -> None:
                          | set(os.listdir(root / "run") if (root / "run").is_dir() else [])):
         if not ENTRY.valid_id(run_id) or (root / "jobs" / run_id).exists() or unit_loaded(run_id):
             continue
-        stamp = next(p for p in (root / "results" / run_id, root / "run" / run_id) if p.is_dir())
-        if now_ns - stamp.stat().st_mtime_ns > STALE_SEC * 10**9:
+        stamp_ns = run_mtime_ns(root, run_id)
+        if stamp_ns is not None and now_ns - stamp_ns > STALE_SEC * 10**9:
             for kind in ("results", "run"):
                 shutil.rmtree(root / kind / run_id, ignore_errors=True)
     for name in ENTRY.REPOS:
@@ -320,15 +334,29 @@ def start(root: Path, run_id: str, stand: bool) -> int:
         errors = [f"id задания {job['id']} не равен id команды"]
     if errors:
         return refuse("; ".join(errors))
-    sweep(root, time.time_ns())
+    try:
+        sweep(root, time.time_ns())
+    except Exception as why:  # неубранный мусор дождётся следующего старта, задание ждать не должно
+        print(f"runner-job: уборка не удалась: {type(why).__name__}: {why}", file=sys.stderr)
     jobs = root / "jobs"
     if (jobs / run_id).exists() or (root / "results" / run_id).exists():
         return refuse(f"прогон {run_id} уже был")
     prepare_dirs(root, stand)
-    temp = jobs / f".{run_id}.tmp"
+    # link, а не rename: клиент после обрыва ssh повторяет «прогнать» с тем же id, и две постановки
+    # могут идти разом — задание создаёт ровно одна.
+    temp = jobs / f".{run_id}.{os.getpid()}.tmp"
     temp.write_bytes(data)
     temp.chmod(0o600)
-    temp.rename(jobs / run_id)
+    try:
+        os.link(temp, jobs / run_id)
+    except FileExistsError:
+        return refuse(f"прогон {run_id} уже был")
+    finally:
+        temp.unlink()
+    # Сборщик кладёт итог раньше, чем снимает jobs/<id>: прогон, кончившийся до link, виден здесь.
+    if (root / "results" / run_id).exists():
+        (jobs / run_id).unlink()
+        return refuse(f"прогон {run_id} уже был")
     slot = wait_slot(root, run_id, job["вид"], conf["места"], job["ждать_места_с"])
     if slot is None:
         (jobs / run_id).unlink()
@@ -338,9 +366,10 @@ def start(root: Path, run_id: str, stand: bool) -> int:
         prepare_run_dir(root, run_id, slot, job, stand)
         launch(run_id, slot, job, root, stand)
     except Exception as why:
-        # Без отката jobs/<id> и метка держали бы место, пока их не снимет сутки.
-        (jobs / run_id).unlink(missing_ok=True)
+        # Без отката jobs/<id> и метка держали бы место, пока их не снимет сутки. Метка — первой:
+        # без jobs/<id> место свободно, и там уже могла бы лежать метка соседа.
         (root / "slots" / f"s{slot}").unlink(missing_ok=True)
+        (jobs / run_id).unlink(missing_ok=True)
         print(f"runner-job: запуск не удался: {type(why).__name__}: {why}", file=sys.stderr)
         return LAUNCH_FAILED
     print(json.dumps({"id": run_id, "место": slot}, ensure_ascii=False))
@@ -555,6 +584,96 @@ def selftest() -> int:
         sweep(root, now_ns)
         check("уборка: jobs/<id> старше суток без юнита снят, молодой цел", (False, True),
               ((root / "jobs" / old).exists(), (root / "jobs" / young).exists()))
+
+    def with_global(name: str, value, action):
+        """Подменить функцию модуля на время action: так проба встаёт между двумя шагами кода."""
+        saved = globals()[name]
+        globals()[name] = value
+        try:
+            return action()
+        finally:
+            globals()[name] = saved
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        now_ns = time.time_ns()
+        ancient = now_ns / 10**9 - 2 * STALE_SEC
+        gone, stale, alive = (f"h-{n}-{now_ns}" for n in (1, 2, 3))
+        (root / "jobs").mkdir()
+        (root / "jobs" / alive).write_text("{}")
+        for kind in ("results", "run"):
+            for run_id in (gone, stale, alive):
+                (root / kind / run_id).mkdir(parents=True)
+                os.utime(root / kind / run_id, (ancient, ancient))
+
+        def neighbour_removes(run_id: str) -> bool:
+            # unit_loaded зовётся между листингом и чтением возраста — здесь сосед и сносит каталог.
+            if run_id == gone:
+                for kind in ("results", "run"):
+                    shutil.rmtree(root / kind / run_id)
+            return False
+
+        def swept() -> str:
+            try:
+                sweep(root, now_ns)
+            except Exception as why:
+                return f"исключение {type(why).__name__}"
+            return "дошла"
+
+        check("уборка: каталог исчез после листинга — идёт дальше, старый снят, живой цел",
+              ("дошла", False, True, True),
+              (with_global("unit_loaded", neighbour_removes, swept), (root / "run" / stale).exists(),
+               (root / "run" / alive).exists(), (root / "results" / alive).exists()))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = stand_root_dir(tmp)
+        run_id, job = fresh_job()
+
+        def broken_sweep(root: Path, now_ns: int) -> None:
+            raise OSError("подставной сбой уборки")
+
+        launched.clear()
+        code = with_global("sweep", broken_sweep,
+                           lambda: start_with(root, json.dumps(job).encode(), run_id, record))
+        check("уборка упала — задание всё равно запущено", (0, [run_id]), (code, launched))
+
+    for name, kind in (("ещё идёт", "jobs"), ("уже кончила", "results")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = stand_root_dir(tmp)
+            run_id, job = fresh_job()
+
+            def twin_first(root: Path, stand: bool, real=prepare_dirs, kind=kind, run_id=run_id) -> None:
+                # prepare_dirs зовётся между проверкой «прогон уже был» и записью jobs/<id>.
+                real(root, stand)
+                (root / kind).mkdir(exist_ok=True)
+                (root / kind / run_id).write_text("близнец")
+
+            launched.clear()
+            code = with_global("prepare_dirs", twin_first,
+                               lambda: start_with(root, json.dumps(job).encode(), run_id, record))
+            check(f"вторая постановка того же id, первая {name} — отказ, запуска нет, след первой цел",
+                  (ENTRY.REFUSED, [], "близнец", [run_id] if kind == "jobs" else []),
+                  (code, launched, (root / kind / run_id).read_text(encoding="utf-8"),
+                   sorted(os.listdir(root / "jobs"))))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = stand_root_dir(tmp)
+        run_id, job = fresh_job()
+        places = load_conf(root / "conf" / "runner.yaml")["места"]
+        real_unlink = Path.unlink
+
+        def neighbour_claims(path: Path, missing_ok: bool = False) -> None:
+            real_unlink(path, missing_ok=missing_ok)
+            if path == root / "jobs" / run_id:
+                (root / "jobs" / "n-1-1").write_text("{}")
+                claim_slot(root, "n-1-1", "ворота", places)
+
+        Path.unlink = neighbour_claims
+        try:
+            start_with(root, json.dumps(job).encode(), run_id, broken)
+        finally:
+            Path.unlink = real_unlink
+        check("запуск упал, место тут же занял сосед — метка соседа цела", ["n-1-1"], holders(root))
 
     day = STALE_SEC * 10**9
     now = 1763900000 * 10**9

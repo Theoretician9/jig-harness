@@ -87,13 +87,13 @@ def drop_rebased(ctx: Context, where: Path, branch: str) -> None:
     git(ctx.project, "branch", "-D", branch)
 
 
-def enqueue_rebased(ctx: Context, branch: str, where: Path) -> None:
+def enqueue_rebased(ctx: Context, branch: str, where: Path, first: bool) -> None:
     """Заявка на rb-ветку — той же формой, что пишет подача руками; ждущего итога у неё нет."""
     name = f"{time.time_ns()}-{os.getpid()}.json"
     write_json_atomic(ctx.queue_dir / "заявки" / name,
                       {"ветка": branch, "дерево": str(where), "pid": os.getpid(), "подано": now_iso(),
                        "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
-                       "первой": False})
+                       "первой": first})
 
 
 def move_to_rebased(ctx: Context, entry: Entry) -> tuple[str, list]:
@@ -112,7 +112,7 @@ def move_to_rebased(ctx: Context, entry: Entry) -> tuple[str, list]:
     except Stop as stop:
         drop_rebased(ctx, where, target)
         return "", ["конфликт не снят очередью"] + stop.files
-    enqueue_rebased(ctx, target, where)
+    enqueue_rebased(ctx, target, where, bool(entry.request.get("первой")))
     return target, []
 
 

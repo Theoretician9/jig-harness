@@ -14,6 +14,9 @@ master не починят руками. Красные master такая вет
   * красный master — одна карточка на эпизод: метка тревоги merge-queue:master-red, дежурный
     отдаёт её alert-task.py один раз, сколько бы веток ни слилось и обходов ни прошло;
     master позеленел — дежурный гасит её (--resolve=merge-queue:master-red);
+  * та же красная сразу даёт смене одну весть в панель (проверка и ветки пачки), мимо потолка карточек;
+    неотданную досылает дежурный, повтор — после нового узнавания;
+    в ротацию и лимит не толкает, вершина в пути и второй процесс весть не теряют и не двоят;
   * ветка с файлом пакета судится всем списком «сходимость» и в хакатоне: её красная — отказ 3,
     красная и на master — слияние и карточка; карточку даёт и отказ, где красны обе;
   * master красен дольше MERGE_QUEUE_MASTER_RED_ALARM_H (по умолчанию 2 ч) — одна строка
@@ -28,6 +31,7 @@ alert-task.py); боевые журналы не трогаются. Дверь 
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import sys
 import tempfile
@@ -231,7 +235,92 @@ def case_red_master_long_alarm_once(tmp: Path) -> None:
     mq.check("п6-е: одна тревога merge-queue:master-red-long", 1, raised(s, LONG_KEY))
 
 
-CASES = [case_fix_one_of_two_reds_merged, case_green_master_card_resolved, case_own_red_refused,
+PANE_STUB = """pane_gate_owner() {{ [ ! -e '{busy}.gate' ] || echo ротация; }}
+pane_kick_service() {{
+    printf '%s\\0' "$1" >> '{log}'
+    [ ! -e '{busy}' ] || {{ PANE_REFUSAL='пауза'; return 1; }}
+}}
+"""
+
+
+def case_shift_told_at_once(tmp: Path) -> None:
+    """п6-з: прощённая красная сразу даёт смене одну весть с проверкой и веткой — в панель, мимо потолка
+    карточек; неотданную досылает дежурный; повтор — только после нового узнавания."""
+    # Поломка: о красном master смена узнаёт от поезда через час: карточка отклонена потолком, вести нет.
+    print("п6-з) прощённая красная — весть смене сразу")
+    s = mq.Stand(tmp / "п6з")
+    stub_doors(s)
+    log, busy = s.logs / "pane-calls.log", s.logs / "pane-busy"
+    mq.Stand.write(s.proj, "scripts/lib/config.sh", "konf_zagruzit() { TMUX_SESSION=стенд; }\n")
+    mq.Stand.write(s.proj, "scripts/lib/pane.sh", PANE_STUB.format(log=log, busy=busy))
+    busy.touch()
+
+    def told() -> list:
+        return [x for x in log.read_text(encoding="utf-8").split("\0") if x] if log.exists() else []
+
+    mq.master_change(s, "scripts/node_lib.py", mq.RED_NODE, "master красный")
+    branch, wt = s.tree("foreign")
+    s.change(wt, "scripts/node_lib.py", "# правка ветки\n" + mq.RED_NODE)
+    code, _, _ = s.queue(branch, "--json")
+    first = told()
+    mq.check("п6-з: слита, весть ушла до дежурного и одна", (0, 1), (code, len(first)))
+    mq.check("п6-з: названы проверка и ветка", (True, True),
+             ("проба-узла" in "".join(first), branch in "".join(first)))
+    busy.unlink()
+    duty(s)
+    mq.check("п6-з: панель была занята — дежурный дослал", 2, len(told()))
+    other, wt = s.tree("foreign2")
+    s.change(wt, "scripts/probe_node.py", "# вторая правка\n" + s.read("scripts/probe_node.py"))
+    s.queue(other, "--json")
+    duty(s)
+    mq.check("п6-з: вторая прощённая тем же красным и обход — без повтора", 2, len(told()))
+    mq.master_change(s, "scripts/node_lib.py", "def verdict():\n    return 0\n", "master починен")
+    duty(s)
+    mq.master_change(s, "scripts/node_lib.py", mq.RED_NODE + "# снова\n", "master снова красный")
+    third, wt = s.tree("foreign3")
+    s.change(wt, "scripts/node_lib.py", "# третья\n" + mq.RED_NODE)
+    s.queue(third, "--json")
+    mq.check("п6-з: починен и снова красен — новая весть", 3, len(told()))
+    mq.check("п6-з: владельцу ничего", False, (s.logs / "tg-calls.log").exists())
+
+
+def case_shift_news_kept(tmp: Path) -> None:
+    """п6-и: весть не уходит в сессию, что сменяется, не забывается, пока влитая вершина в пути, и не двоится
+    двумя процессами очереди."""
+    # Поломка: текст набран в уходящую сессию и отмечен отданным; дежурный забыл неотданную весть.
+    print("п6-и) весть при ротации, при вершине в пути и под чужим замком")
+    s = mq.Stand(tmp / "п6и")
+    stub_doors(s)
+    log, busy = s.logs / "pane-calls.log", s.logs / "pane-busy"
+    gate = s.logs / "pane-busy.gate"
+    mq.Stand.write(s.proj, "scripts/lib/config.sh", "konf_zagruzit() { TMUX_SESSION=стенд; }\n")
+    mq.Stand.write(s.proj, "scripts/lib/pane.sh", PANE_STUB.format(log=log, busy=busy))
+    gate.touch()
+    mq.master_change(s, "scripts/node_lib.py", mq.RED_NODE, "master красный")
+    branch, wt = s.tree("foreign")
+    s.change(wt, "scripts/node_lib.py", "# правка ветки\n" + mq.RED_NODE)
+    s.queue(branch, "--json")
+    news = mq.mq_dir(s) / "прощённые.json"
+    mq.check("п6-и: ротация — клавиш нет, весть ждёт", (False, [False]),
+             (log.exists(), [row["отдана"] for row in mq.read_json(news).values()]))
+    _, wt = s.tree("in-flight")
+    tip = s.change(wt, "scripts/node_lib.py", "# вершина в пути\n" + mq.RED_NODE)
+    memory = s.logs / "mq-master-red.json"
+    memory.write_text(mq.json.dumps({name: {**row, "sha": tip} for name, row in mq.read_json(memory).items()}),
+                      encoding="utf-8")
+    duty(s)
+    mq.check("п6-и: красная на ещё не влитой вершине — весть не забыта", 1, len(mq.read_json(news)))
+    gate.unlink()
+    with open(mq.mq_dir(s) / "прощённые.lock", "w", encoding="utf-8") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        proc = mq.spawn(s, "--дослужить")
+        time.sleep(4)
+        mq.check("п6-и: весть отдаёт другой процесс — второй ждёт", False, log.exists())
+    mq.collect(proc)
+    mq.check("п6-и: ротация кончилась — одна весть", 1, log.read_text(encoding="utf-8").count("\0"))
+
+
+CASES = [case_shift_told_at_once, case_shift_news_kept, case_fix_one_of_two_reds_merged, case_green_master_card_resolved, case_own_red_refused,
          case_converge_new_sender, case_red_master_card_once, case_red_master_long_alarm_once]
 
 

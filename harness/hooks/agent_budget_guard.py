@@ -127,6 +127,8 @@ LEAD_TYPE = "harness-lead"
 LEAD_LEVEL = "управляющий"
 LIVE_WINDOW_S = 180
 SPEED_CEILING = "режим_скорости"
+# Та же память, что у судьи скорости и очереди работ (parallel_tasks.CARDS_MEMORY).
+CARDS_MEMORY = "parallel-tasks/cards.json"
 
 
 def pipeline_path() -> Path:
@@ -194,9 +196,12 @@ def current_task() -> str | None:
 
 @functools.lru_cache(maxsize=1)
 def devmap_tree():
-    """Разобранная карта или None, если не читается; один разбор на запуск хука."""
+    """Разобранная карта или None, если не читается; один разбор на запуск хука.
+    Через память карточек: целиком карта разбирается дольше срока хука на занятой машине, а снятый
+    по сроку хук пропускает запуск без записи — ни потолок, ни карта о помощнике не знают."""
     try:
-        return yaml_fast.load(Path(events.devmap_path()).read_text(encoding="utf-8"))
+        return yaml_fast.load_map(Path(events.devmap_path()).read_text(encoding="utf-8"),
+                                  Path(events.log_dir()) / CARDS_MEMORY)
     except (OSError, ValueError, yaml.YAMLError):    # ValueError — и битая кодировка
         return None
 

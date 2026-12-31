@@ -57,11 +57,13 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import config  # noqa: E402
 import events  # noqa: E402
 import launch_plan_lib  # noqa: E402
+import living_helpers  # noqa: E402
 import parallel_tasks  # noqa: E402
 import process_load  # noqa: E402
 import rotation_flag  # noqa: E402
 import yaml_fast  # noqa: E402
 from cards import dev_map_ids  # noqa: E402
+from living_helpers import read_tail_rows  # noqa: E402
 
 SRC = "harness/demons/speed_mode.py"
 JOURNAL = "режим-скорости"
@@ -137,31 +139,6 @@ def conf_float(key: str, default: float) -> float:
 
 def panel_dir() -> Path:
     return Path(os.environ.get("HARNESS_PANEL_STATE") or config.panel_state_dir())
-
-
-def read_tail_rows(path: Path, needles: tuple, max_bytes: int = 8 << 20, select=None) -> list:
-    """Строки журнала с одной из подстрок; хвост файла — старше горизонта судье не нужно.
-    select отбирает строки до разбора JSON: он дороже чтения на порядок."""
-    try:
-        with open(path, "rb") as stream:
-            size = stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, size - max_bytes))
-            text = stream.read().decode("utf-8", "replace")
-    except OSError:
-        return []
-    lines = text.splitlines()
-    if size > max_bytes:
-        lines = lines[1:]
-    lines = [line for line in lines if any(needle in line for needle in needles)]
-    rows = []
-    for line in select(lines) if select else lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
 
 
 def load_script(name: str, filename: str):
@@ -242,36 +219,6 @@ def load_queue():
     return load_script("work_queue", os.environ.get("WORK_QUEUE_BIN") or "work-queue.py")
 
 
-def meta_index(transcripts, session) -> dict:
-    """toolUseId → файл meta помощника сессии."""
-    found = {}
-    if transcripts is None or not session:
-        return found
-    for meta in (Path(transcripts) / str(session) / "subagents").glob("agent-*.meta.json"):
-        try:
-            found[json.loads(meta.read_text(encoding="utf-8")).get("toolUseId")] = meta
-        except (OSError, ValueError):
-            continue
-    return found
-
-
-def launch_state(row: dict, now: float, data: dict, transcripts, hung_s: float, cache: dict) -> str:
-    """alive | phantom | hung: признак жизни открытого запуска."""
-    session = row.get("session")
-    if session not in cache:
-        cache[session] = meta_index(transcripts, session)
-    meta = cache[session].get((row.get("data") or {}).get("вызов"))
-    if meta is None:
-        # Хук мог записать launch ok и отказать соседним хуком — помощник не стартовал.
-        return "alive" if now - row["_at"] < data["старт_ждать_с"] else "phantom"
-    transcript = meta.with_name(meta.name.replace(".meta.json", ".jsonl"))
-    try:
-        written = (transcript if transcript.exists() else meta).stat().st_mtime
-    except OSError:
-        return "hung"
-    return "alive" if now - written <= hung_s else "hung"
-
-
 def task_of(row: dict, by_call: dict, card_ids: set, depth: int = 0) -> str:
     mark = launch_plan_lib.mark_task(row)
     if mark:
@@ -284,71 +231,18 @@ def task_of(row: dict, by_call: dict, card_ids: set, depth: int = 0) -> str:
     return f"без-метки:{body['вызов']}"
 
 
-ROW_DAY = re.compile(r'"ts":\s*"(\d{4}-\d\d-\d\d)T')
-ROW_CALLS = re.compile(r'"(?:вызов|родитель)":\s*"([^"]+)"')
-
-
-def lines_of_open_launches(since: float):
-    """Отбор строк журнала вызовов: свежее since — все, старше — только запуски, на которые свежие
-    ссылаются (продолженный помощник, цепочка родителей). День сверяется текстом, сутки запаса — на пояс."""
-    first_day = dt.date.fromtimestamp(since - 86400).isoformat()
-
-    def select(lines: list) -> list:
-        kept, old = set(), {}
-        for number, line in enumerate(lines):
-            day = ROW_DAY.search(line)
-            if not day or day[1] >= first_day:
-                kept.add(number)
-            elif '"agent.launch"' in line:
-                for call in ROW_CALLS.findall(line):
-                    old.setdefault(call, []).append(number)
-        fresh = kept
-        while fresh:
-            named = {call for number in fresh for call in ROW_CALLS.findall(lines[number])}
-            fresh = {number for call in named for number in old.get(call, ())} - kept
-            kept |= fresh
-        return [lines[number] for number in sorted(kept)]
-    return select
-
-
 def count_launches(now: float, data: dict, card_ids: set) -> dict:
-    stall = load_script("stall_in_log", "stall-in-log.py")
-    rows = read_tail_rows(Path(events.log_dir()) / "вызовы-агентов.jsonl",
-                          ("agent.launch", "agent.finish", "agent.resume"),
-                          select=lines_of_open_launches(now - data["открытый_запуск_макс_мин"] * 60))
-    finished, by_call, launches = set(), {}, []
-    for row in rows:
-        call = (row.get("data") or {}).get("вызов")
-        at = parse_ts(row.get("ts"))
-        if not call or at is None:
-            continue
-        row["_at"] = at
-        if row.get("event") == "agent.finish":
-            finished.add(call)
-        elif row.get("event") == "agent.resume":
-            # Продолженный (SendMessage) помощник снова в работе; срок открытого — от продолжения.
-            finished.discard(call)
-            if call in by_call:
-                by_call[call]["_at"] = at
-        elif row.get("event") == "agent.launch" and row.get("outcome") == "ok":
-            by_call[call] = row
-            launches.append(row)
-    horizon = data["открытый_запуск_макс_мин"] * 60
-    transcripts, hung_s, cache = stall.project_transcripts(), stall.hung_minutes() * 60, {}
-    tasks, phantoms, waited_for = {}, 0, set()
-    for row in launches:
-        call = row["data"]["вызов"]
-        if call in finished or now - row["_at"] > horizon:
-            continue
-        state = launch_state(row, now, data, transcripts, hung_s, cache)
-        if state == "phantom":
-            phantoms += 1
-        elif state == "alive":
-            tasks.setdefault(task_of(row, by_call, card_ids), []).append(call)
-            waited_for.add(row["data"].get("родитель"))
+    calls = living_helpers.read_calls(Path(events.log_dir()) / f"{living_helpers.JOURNAL}.jsonl",
+                                      now - data["открытый_запуск_макс_мин"] * 60)
+    helpers, phantoms = living_helpers.living(calls, now, data)
+    by_call = {call: known.row for call, known in calls.items() if known.row} | {h.call: h.row for h in helpers}
+    tasks, waited_for = {}, set()
+    for helper in helpers:
+        tasks.setdefault(task_of(helper.row, by_call, card_ids), []).append(helper.call)
+        waited_for.add(helper.row["data"].get("родитель"))
     # Управляющий, чей исполнитель идёт, только ждёт его: место занимает исполнитель.
-    helpers = sum(call not in waited_for for calls in tasks.values() for call in calls)
-    return {"tasks": tasks, "phantoms": phantoms, "helpers": helpers}
+    working = sum(helper.call not in waited_for for helper in helpers)
+    return {"tasks": tasks, "phantoms": phantoms, "helpers": working}
 
 
 # Подкаталоги очереди слияния, где ветка ждёт поезда: заявка, взятая в пачку, удержанная при красном master.

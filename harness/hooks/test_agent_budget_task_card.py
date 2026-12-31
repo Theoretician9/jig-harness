@@ -126,6 +126,8 @@ class Stand:
                    HARNESS_EVENTS_STATE=str(self.base / "state"),
                    HARNESS_PIPELINE_CONF=str(self.pipeline),
                    HARNESS_HELPER_ROLES=str(self.roles),
+                   # Карточек типов у стенда нет: судит их своя проба, а собранные на машине зависят от неё.
+                   SELF_ETALON_DIR=str(self.base / "etalon-none"), SELF_CARDS_DIR=str(self.base / "cards"),
                    PYTHONDONTWRITEBYTECODE="1", **extra)
         return env
 
@@ -371,10 +373,28 @@ def case_door_hint(tmp: Path) -> None:
           door_line)
 
 
+def case_big_map_remembered(tmp: Path) -> None:
+    """Карта в три мегабайта разбирается 5–11 с, и хук не укладывался в свои 15: запуск шёл без записи."""
+    print("(п) большая карта: второй запуск берёт разобранное из памяти")
+    stand = Stand(tmp / "big", ONE_WIP)
+    many = [{"id": f"hr.n{n}", "status": "plan", "глубина": {"уровень": "мелкая"}} for n in range(400)]
+    stand.devmap.write_text("lines:\n  - id: hr\n    tasks:\n" + "".join(
+        f"      - id: {c['id']}\n        status: plan\n        глубина: {{ уровень: мелкая }}\n" for c in many), encoding="utf-8")
+    _, first, _ = stand.launch("Часть: hr.n7#1")
+    memory = stand.logs / "parallel-tasks" / "cards.json"
+    check("разобранные карточки запомнены", True, memory.is_file())
+    if memory.is_file():
+        # Метка в памяти: прочитана она — уровень отсюда, а не из заново разобранной карты.
+        memory.write_text(memory.read_text(encoding="utf-8").replace("мелкая", "обычная"), encoding="utf-8")
+    _, second, _ = stand.launch("Часть: hr.n7#1")
+    check("первый запуск: задача и уровень из карты", ("hr.n7", "мелкая"), (first["task"], first["data"]["уровень"]))
+    check("второй запуск не разбирает карту заново", "обычная", second["data"]["уровень"])
+
+
 CASES = (case_card_label, case_dir_label, case_unlabeled, case_card_without_depth,
          case_one_wip_unknown, case_depth_path, case_door, case_signal_write_fails,
          case_ceiling_by_label, case_label_none, case_unreadable_map,
-         case_card_without_depth_ceiling, case_door_hint)
+         case_card_without_depth_ceiling, case_door_hint, case_big_map_remembered)
 
 
 def real_rows_of_session() -> int:
@@ -393,7 +413,8 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory(prefix="test-budget-card-") as raw:
         tmp = Path(raw)
-        for case in CASES:
+        chosen = [c for c in CASES if "--случай" not in sys.argv or c.__name__ == sys.argv[-1]]
+        for case in chosen:
             try:
                 case(tmp)
             except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
@@ -403,7 +424,7 @@ def main() -> int:
     print("изоляция")
     check("в боевом журнале строк сессии пробы нет", 0, real_rows_of_session())
     print(f"SELFTEST: {'зелёный' if not failed else 'КРАСНЫЙ'} ({checked} проверок, "
-          f"{len(CASES)} случаев, неудач {failed})")
+          f"{len(chosen)} случаев, неудач {failed})")
     return 1 if failed else 0
 
 

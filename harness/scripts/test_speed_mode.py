@@ -299,7 +299,7 @@ class Stand:
         for card in sorted(wip - self.live):
             self.launch(f"live-{card}", LIVE_UNTIL, LIVE_UNTIL, part=card, quiet_s=0)
         for card in sorted(self.live - wip):
-            self.finish(f"live-{card}", BASE)
+            self.finish(f"live-{card}", LIVE_UNTIL)
         self.live = wip
 
     def set_mode(self, step: str) -> None:
@@ -417,6 +417,9 @@ class Stand:
             "v": 1, "ts": iso(at), "src": "scripts/hooks/agent_finish_log.py",
             "event": "agent.finish", "outcome": "ok", "task": None, "task_from": "none",
             "session": session, "data": {"вызов": call}})
+        # Кончивший больше не пишет: его журнал замирает в минуту конца.
+        for log in (self.transcripts / session / "subagents").glob(f"agent-a{call}.jsonl"):
+            os.utime(log, (at, at))
 
     def resume(self, call: str, at: float, session: str = "s1") -> None:
         """Строка agent.resume: помощника продолжили (SendMessage) после его конца."""
@@ -1090,7 +1093,7 @@ def no_state_answers():
 
 @case
 def count_tasks():
-    """10.3.3: метка, родитель, закрытый, фантом, завис, безымянный, id не из карты, страховка 240 мин."""
+    """10.3.3: метка, родитель, закрытый, фантом, завис, безымянный, id не из карты, запуск 300 мин назад."""
     ids = [{"id": i, "status": "plan"} for i in ("hr.x", "hr.y", "hr.z", "hr.q", "hr.h", "hr.o")]
     with Stand("ultra", ids) as s:
         now = BASE
@@ -1105,8 +1108,8 @@ def count_tasks():
         s.launch("U1", now - 5 * MIN, now)
         s.launch("N1", now - 5 * MIN, now, part="нет-такой")
         s.launch("V1", now - 300 * MIN, now, part="hr.o")
-        s.launch("R1", now - 5 * MIN, now, part="hr.o", outcome="refused")
-        expected = sorted(["hr.x", "hr.q", "без-метки:U1", "без-карточки:нет-такой"])
+        s.launch("R1", now - 5 * MIN, now, part="hr.o", outcome="refused", meta=False)
+        expected = sorted(["hr.x", "hr.q", "hr.o", "без-метки:U1", "без-карточки:нет-такой"])
         got = s.call("in_work", now)
         check("in_work() — ровно ожидаемые задачи", got == expected, f"{got} ≠ {expected}")
         check("оркестратор + 2 исполнителя без метки = 1 задача hr.x",

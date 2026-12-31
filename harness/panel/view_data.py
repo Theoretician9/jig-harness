@@ -8,9 +8,11 @@
 import datetime as dt
 import urllib.parse
 
+import letters
 import overview
 import process_state
 import state
+import task_manager
 import vid
 
 VERSION = 1                 # версия формата: страница и служба обновляются порознь
@@ -232,7 +234,8 @@ def _processes(rest: list, params: dict) -> tuple:
 
 # ── вход модуля ──────────────────────────────────────────────────────────────
 
-ROOTS = {"karta": _board, "pamyat": _memory, "ustrojstvo": _harness, "processy": _processes}
+ROOTS = {"karta": _board, "pamyat": _memory, "ustrojstvo": _harness, "processy": _processes, "perepiska": letters.answer,
+         "task-manager": task_manager.answer}
 
 
 def find(path: str):

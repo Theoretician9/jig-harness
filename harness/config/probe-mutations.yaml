@@ -2022,6 +2022,100 @@
 # ── Доля помощника 1 (17.10.2026): 11 проб, 30 мутаций, прогон «покраснели как
 # надо 33, дыр 0» (/var/log/harness/мутации-агент-1.log). Проба реестра из его
 # доли уже стояла здесь — взяты боевые строки, не его.
+  # Диспетчер задач: один замер на всех, чужая строка и закрытый диск, свой предел запросов.
+  harness/panel/test_task_manager.py:
+    механизм: harness/panel/task_manager.py
+    доказательство: python3 harness/panel/test_task_manager.py
+    подмена: из-копии
+    мутация:
+    - 's/ >= self.period - EARLY_S:/ >= 0:/'
+    - 's/"имя": title, "что": scrub(code or name)}/"имя": title, "что": " ".join(argv)}/'
+    - 's/            self.disk_open = False/            pass/'
+    - 's/        return \[\] if SHELL_OF_AGENT in argv\[2\] else /        return /'
+    - 's/ - numbers\[3\] - numbers\[4\], sum/ - numbers[4], sum/'
+    - 's/"агент": helper\[1\] if helper else parent.get("агент")/"агент": helper[1] if helper else None/'
+    - 's/return None if rows is None else \[{/return [{/'
+    - 's/for number, row in enumerate(overview._list(rows), 1)\]/for number, row in enumerate(overview._list(rows), 1) if row.get("агент")]/'
+    мутация_случай:
+    - 'двенадцать смотрящих — один замер'
+    - 'ключа из доводов процесса в ответе нет, а имя программы есть'
+    - 'чужой диск закрыт — столбца нет ни у кого'
+    - 'ни адреса, ни путей, ни командной строки'
+    - 'процент общий и по каждому ядру'
+    - 'работа помощника названа и у его потомков'
+    - 'помощников не ноль, а неизвестно'
+    - 'живые — все строки карты, и те, у кого процессов нет'
+  # Второй сервер: старое не выдано за свежее, без зрителя замера нет, ключ отдаёт только счётчики.
+  harness/panel/test_task_manager.py#second:
+    механизм: harness/panel/task_manager.py
+    доказательство: python3 harness/panel/test_task_manager.py
+    подмена: из-копии
+    мутация:
+    - 's/    if not shots or abs(time.time() - shots\[-1\]\["в"\]) > SECOND_STALE_S:/    if not shots:/'
+    - 's/abs(time.time() - shots\[-1\]\["в"\]) > /time.time() - shots[-1]["в"] > /'
+    - 's/LookupError, TypeError, ArithmeticError) as error/LookupError, TypeError) as error/'
+    - 's/busy = min(100, _rate/busy = max(0, _rate/'
+    - 's/    return shots\[start:\]/    return shots/'
+    мутация_случай:
+    - 'связи нет дольше 15 секунд — данных нет и время последнего'
+    - 'замер из будущего вечно свежим не стал'
+    - 'памяти ноль — отказ, а не падение'
+    - 'процесс не занимает больше всего сервера'
+    - 'через разрыв график не тянется'
+  scripts/test_second_server_load.py:
+    механизм: scripts/lib/second_server_load.py
+    доказательство: python3 scripts/test_second_server_load.py
+    подмена: из-копии
+    мутация:
+    - 's/    if time.monotonic() >= _next_start and watched():/    if watched():/'
+    - 's/    if code == 2:/    if False:/'
+    - 's/                old.pop("процессы", None).*/                pass/'
+    - 's/^        fcntl.flock(lock, .*/        pass/'
+    - 's/        return abs(time.time() - /        return (time.time() - /'
+    - 's/ | os.O_NOFOLLOW | os.O_NONBLOCK)/ | os.O_NONBLOCK)/'
+    - 's/ or any(map(LONG_NUMBER.search, files.values())):/:/'
+    - 's/tidy(name, NAME_LIMIT), counter(ticks), counter(memory)\]/name, counter(ticks), counter(memory)]/'
+    - 's/ or not 0 <= value < 2 \*\* 64:/:/'
+    мутация_случай:
+    - 'запуск один, а не на каждый оборот карты'
+    - 'вход старый: беда словами'
+    - 'процессы — только у двух последних замеров'
+    - 'живой сборщик уже есть: второй выходит'
+    - 'отметка из будущего вечным зрителем не стала'
+    - 'ссылка на месте замера: чужой файл не прочитан и цел'
+    - 'число длиннее счётчика: беда словами'
+    - 'имя процесса — печатные знаки и не длиннее предела'
+    - 'память процесса без меры: беда словами'
+  scripts/test_second_server_load.py#entry:
+    механизм: harness/runner/runner-entry
+    доказательство: python3 scripts/test_second_server_load.py
+    подмена: из-копии
+    мутация:
+    - 's/    if command == "нагрузка": .*/    if command.split()[:1] == ["нагрузка"]:/'
+    - 's/    signal.alarm(LOAD_LIMIT_S) .*/    pass/'
+    - 's/    if len(text.encode()) > LOAD_LIMIT_BYTES:/    if False:/'
+    - 's/^        name, tail = /        open(f"\/proc\/{pid}\/cmdline").close(); name, tail = /'
+    мутация_случай:
+    - 'нагрузка /proc/1/environ'
+    - 'долгий замер оборван'
+    - 'ответ больше потолка не едет'
+    - 'environ и cmdline не открыты ни разу'
+  scripts/test_second_server_load.py#live-map:
+    механизм: scripts/live-map.py
+    доказательство: python3 scripts/test_second_server_load.py
+    подмена: из-копии
+    мутация:
+    - 's/^        second_server_load.start_if_watched()$/        pass/'
+    мутация_случай:
+    - 'живая карта на каждом обороте смотрит, нужен ли замер'
+  harness/panel/test_task_manager.py#server:
+    механизм: harness/panel/server.py
+    доказательство: python3 harness/panel/test_task_manager.py
+    подмена: из-копии
+    мутация:
+    - 's/^OWN_RATES = .*$/OWN_RATES = {}/'
+    мутация_случай:
+    - 'два экрана с одного адреса за минуту: отказов нет'
   harness/panel/test_confirmation.py:
     механизм: harness/panel/confirmation.py
     доказательство: python3 harness/panel/test_confirmation.py
@@ -2294,9 +2388,21 @@
     мутация:
     - 's/^CHECKED = frozenset({"done", "принято"})/CHECKED = frozenset({"test", "done", "принято"})/'
     - 's/"просрочен": now >= end and not finished,/"просрочен": False,/'
+    - 's/"прошлая": closed\[-1\] if closed else None,/"прошлая": None,/'
+    - 's/key=lambda stage: stage\["закрыта"\] or dt.date.min)/key=lambda stage: 0)/'
+    - 's/finished = bool(done) and not left and whole/finished = bool(done) and not left/'
+    - 's/if days and all(days) else None/if any(days) else None/'
+    - 's/found\[row\["состояние"\]\] += row.get("штук", 1)/found[row["состояние"]] = 1/'
+    - 's/ and not CODE_WORDS.search(said):/:/'
     мутация_случай:
     - 'сделанное, но не проверенное — отдельным числом'
     - 'осталось и сделано по статусам, срок прошёл — просрочен'
+    - 'закрылась текущая веха — линия сдвинулась'
+    - 'прошлая — закрытая последней, а не последняя в плане'
+    - 'пачка без задач не даёт вехе закрыться'
+    - 'у одной задачи дня нет — веха закрыта без даты'
+    - 'сотня задач: доли сходятся'
+    - 'причина из карточки — словами, служебная не показана'
   harness/panel/test_live_map_flow_js.js:
     механизм: harness/panel/live_map_flow.js
     доказательство: node harness/panel/test_live_map_flow_js.js
@@ -2316,8 +2422,6 @@
     - 's/fh.seek(offset)/fh.seek(0)/'
     - 's/if ino != st.st_ino or offset > st.st_size:/if offset > st.st_size:/'
     - 's/^    return entry.get("kind") not in ("sample", "registry") and entry.get("time_kind") not in (None, "none")/    return True/'
-    - 's/^AGENT_MOVES = {"agent.finish": ("launches", "idle"), /AGENT_MOVES = {/'
-    - 's/self.launches = {c: l for c, l in self.launches.items() if age_s(l\["ts"\], now) <= ttl}/pass/'
     - 's/return \[r for r in rows if last - parse_ts(r\[0\]) < HOUR\]/return rows/'
     - 's/"беда": "нет записи месяца или файла"/"беда": None/'
     - 's/^LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)/LOADER = yaml.SafeLoader/'
@@ -2336,7 +2440,6 @@
     - 's/print(f"прочитано_байт={size + token_bytes}/print(f"прочитано_байт={size}/'
     - 's/"тип": clip(data.get("тип")), "модель": clip(data.get("модель")),/"тип": data.get("тип"), "модель": data.get("модель"),/'
     - 's/"родитель": clip(data.get("родитель")), "управляющий": clip(data.get("управляющий")),/"родитель": data.get("родитель"), "управляющий": data.get("управляющий"),/'
-    - 's/moved = getattr(self, source).pop(call)/moved = getattr(self, source)[call]/'
     - 's/ino, offset = cursor.get(name) or (st.st_ino, max(0, st.st_size - FIRST_READ_TAIL))/ino, offset = cursor.get(name) or (st.st_ino, 0)/'
     - 's/json.dumps(state, ensure_ascii=False), 0o600)/json.dumps(state, ensure_ascii=False), 0o644)/'
     - 's/sources.append({"имя": name, "беда": "строк нет"})/pass/'
@@ -2416,8 +2519,6 @@
     - 'К-3: чтение с начала, а не с курсора — каждый снимок пересчитывает старые события'
     - 'К-3: смена файла журнала (ротация) не замечена — курсор указывает в чужой файл'
     - 'К-3: читаются образцы и реестровые журналы без времени — в окно идут не события'
-    - 'К-5: законченный агент остаётся в дереве работающих навсегда'
-    - 'К-5: потерянный агент (запуск без окончания) висит в дереве дольше срока жизни'
     - 'К-8: токены за час считаются за весь месяц'
     - 'К-8: нет журнала токенов месяца — беды в источниках нет, полоса молча пуста'
     - 'К-1(б): чистый Python-разборщик YAML — холодный старт на больших реестрах выходит за 3 с ЦП'
@@ -2436,7 +2537,6 @@
     - 'К-1(а): байты журнала токенов не в счётчике «--отчёт» — перечит не виден'
     - '§5.5: вызов, тип и модель исполнителя уходят в браузер без маски и обрезки'
     - '§5.5: родитель и управляющий исполнителя уходят в браузер без маски и обрезки'
-    - 'К-5: окончание не снимает запуск — состояние растёт без предела'
     - 'К-3: журнал без курсора при живом состоянии читается с нуля целиком'
     - '§5.1: файл состояния с сырыми строками журналов читаем всеми (0644)'
     - '§5.5: файл токенов месяца пуст — беды в источниках нет'
@@ -21186,7 +21286,7 @@
   #   вместо них M18 бьёт в сам fresh. M16 плана (judge от queue[0]~1) отсекает проверка «родитель
   #   ровно один» — суммарный diff поставлен в raw_changes.
   scripts/test_evolution_net.py:
-    механизм: [scripts/evolution-net.py, scripts/lib/evolution_net_additions.py, scripts/lib/evolution_net_anchor.py, scripts/lib/evolution_net_cards.py, scripts/lib/evolution_net_door.py, scripts/lib/evolution_net_hook.py, scripts/lib/evolution_net_judge.py, scripts/lib/evolution_net_keys.py, scripts/lib/evolution_net_letters.py, scripts/lib/evolution_net_reader.py, scripts/lib/evolution_net_settings.py]
+    механизм: [scripts/evolution-net.py, scripts/lib/evolution_net_additions.py, scripts/lib/evolution_net_anchor.py, scripts/lib/evolution_net_cards.py, scripts/lib/evolution_net_door.py, scripts/lib/evolution_net_hook.py, scripts/lib/evolution_net_judge.py, scripts/lib/evolution_net_keys.py, scripts/lib/evolution_net_letters.py, scripts/lib/evolution_net_panel.py, scripts/lib/evolution_net_reader.py, scripts/lib/evolution_net_settings.py]
     доказательство: python3 scripts/test_evolution_net.py
     подмена: из-копии
     мутация:
@@ -22589,6 +22689,25 @@
     мутация_случай:
     - 'т12: base = HEAD ветки, а не master'
     - 'т12: base в строке журнала есть'
+  # Прощённая красная master — весть смене сразу, повтор только после нового узнавания, неотданную досылает дежурный.
+  scripts/test_merge_queue_red_master.py#shift-told:
+    механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_watch.py]
+    доказательство: env MQ_TEST_ONLY=case_shift python3 scripts/test_merge_queue_red_master.py
+    подмена: из-копии
+    мутация:
+    - 's@^                note_forgiven(ctx, .*$@                pass@'
+    - 's@^            if name not in told or told\[name\]\["узнана"\] != when:$@            if True:@'
+    - 's@^        forget_green(ctx, red, judged)$@        return@'
+    - 's@^held=$(pane_gate_owner); .*$@:@'
+    - 's@^            or name in learned and not is_ancestor(.*$@            }@'
+    - 's@^        fcntl.flock(handle, fcntl.LOCK_EX)$@        pass@'
+    мутация_случай:
+    - 'п6-з: слита, весть ушла до дежурного и одна'
+    - 'п6-з: вторая прощённая тем же красным и обход — без повтора'
+    - 'п6-з: панель была занята — дежурный дослал'
+    - 'п6-и: ротация — клавиш нет, весть ждёт'
+    - 'п6-и: красная на ещё не влитой вершине — весть не забыта'
+    - 'п6-и: весть отдаёт другой процесс — второй ждёт'
   # Очередь сама подаёт отмеченную ветку: сдвиг вершины, зависимость, одна тревога, замок дежурного.
   scripts/test_merge_queue_ready.py:
     механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_ready.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
@@ -22596,7 +22715,15 @@
     подмена: из-копии
     мутация:
     - 's@^    if tip != mark\["sha"\]:$@    if False:@'
-    - 's@mark.get("после") and not landed(ctx, mark\["после"\], last)@False@'
+    - 's@^    waits = bool(mark.get("после")) and not landed(ctx, mark\["после"\], last)$@    waits = False@'
+    - 's@^    if found and waits:$@    if False:@'
+    - 's@^        if found\[1\].get("orig_sha") not in (None, mark\["sha"\]) and .*$@        if False:@'
+    - 's@^            and (tip is None or is_ancestor(ctx.project, tip, "master") or adds_nothing(ctx, tip))):$@            ):@'
+    - 's@^        withdraw(ctx, queued\[0\])$@        pass@'
+    - 's@^    return cancel_request(ctx, name) or cancel_request(ctx, name, HELD)$@    return cancel_request(ctx, name)@'
+    - 's@^            and (tip is None or .* or adds_nothing(ctx, tip))):$@            and (tip is None or not abandoned.unmerged_subjects(ctx.project, branch, set(git_out(ctx.project, "log", "--format=%s", "master").splitlines())))):@'
+    - 's@^    if find_request(ctx, rebased_name(branch)):$@    if False:@'
+    - 's@raise withdrawn_by_mark(ctx, name) or stalled_refusal@raise stalled_refusal@'
     - 's@^    if mark.get("причина") == reason:$@    if False:@'
     - 's@^    duty.close()$@    pass@'
     - 's@^    return_unblocked(ctx)$@    pass@'
@@ -22620,6 +22747,14 @@
     мутация_случай:
     - 'г3: не подана'
     - 'г2: зависимость не слита — ветка не подана, отметка цела'
+    - 'г9: g9f — из заявок снята, отметка ждёт зависимость'
+    - 'г10: отметка цела, тревоги нет'
+    - 'г10: прежняя слита — новая подана и слита'
+    - 'г11: g11o — заявка снята самой отметкой'
+    - 'г11: g11h — заявка снята самой отметкой'
+    - 'г12: правка той же темой слита, отметки нет'
+    - 'г13: в заявках одна rb-ветка, отметка ждёт'
+    - 'г14: код 8, причина — отметка, не стоящая очередь и не код ветки'
     - 'г3: сказано один раз, ветка названа'
     - 'п4: второй ход подал отмеченную, пока первый сливает'
     - 'в1: помеха ушла — слита сама'
@@ -22667,7 +22802,8 @@
     - 's@    if counts\[3\] != counts\[1\] + counts\[2\] - counts\[0\]:@    if False:@'
     - 's@        if len(set(map(repr, keys))) != len(keys):@        if False:@'
     - 's@^    registries = \[path for path in files if path in union\]$@    registries = list(files) if union else []@'
-    - 's@    enqueue_rebased(ctx, target, where)@    pass@'
+    - 's@    enqueue_rebased(ctx, target, where, .*$@    pass@'
+    - 's@^    enqueue_rebased(ctx, target, where, bool(.*$@    enqueue_rebased(ctx, target, where, False)@'
     - 's@        entry.report.fields\["перенесено"\] = target@        pass@'
     - 's@    write_alarm(ctx, REBASE_KEY_PREFIX + @    (lambda *a: None)(ctx, REBASE_KEY_PREFIX + @'
     - 's@rebase_onto(where, rev(ctx.project, "master"), union=UNION_REGISTRIES)@rebase_onto(where, rev(ctx.project, "master"))@'
@@ -22681,6 +22817,7 @@
     - 'т5: повторный ключ не отвергается — вклад одной стороны пропадает'
     - 'т2: любой конфликтный файл объединяется, не только реестры из списка'
     - 'т1: перенесённая ветка не ставится в очередь снова'
+    - 'т1с: t1s — заявка rb-ветки: срочность потеряна'
     - 'т1: итог не называет rb-ветку'
     - 'т2: неудавшийся перенос не зовёт смену тревогой'
     - 'т1: перенос без объединения реестров — конфликт остаётся'
@@ -24479,7 +24616,6 @@
     подмена: PARALLEL_TASKS_LIB
     мутация:
     - 's@^        held.update(dict.fromkeys(named.paths, card\["id"\]))$@        pass@'
-    - 's@if started\[call\] > finished.get(call, 0)}@if call not in finished}@'
     - 's@^        for path in (listed or "").splitlines():$@        for path in ():@'
     - 's@^            silent.append((task_id, holder))$@            pass@'
     - 's@^            if commit.subject in merged:$@            if False:@'
@@ -24497,10 +24633,8 @@
     - 's@^        return (CLOSING, "; ".join(said)) if .*$@        return None@'
     - 's@^    if all(closing_only(part, files.cards) for part in left):$@    if False:@'
     - 's@^            paths.setdefault(data.get("агент"), set()).add(.*$@            pass@'
-    - 's@ != "alive":$@ == "phantom":@'
     мутация_случай:
     - 't.shared-2 не предложена: пересекается, t.shared-1, scripts/shared.py'
-    - 't.on-resumed не предложена: пересекается, помощник «возобновлённый»'
     - 't.on-queued не предложена: пересекается, ветка очереди queued-branch'
     - 't.on-silent не предложена: пересекается, помощник «молчащий»'
     - 'ветка, слитая другим sha, не держит'
@@ -24518,7 +24652,6 @@
     - 't.close-rest не предложена: осталось закрыть'
     - 't.close-idle не предложена: осталось закрыть'
     - 't.on-claimed не предложена: пересекается, помощник «закоммитивший», scripts/claimed.py'
-    - 'файл зависшего помощника свободен'
   scripts/test_work_queue_batches.py:
     механизм: scripts/lib/work_queue_batches.py
     доказательство: python3 scripts/test_work_queue_batches.py
@@ -24621,7 +24754,7 @@
     подмена: SPEED_MODE_BIN
     мутация:
     - 's@^    short = min(short, eff - helpers)$@    pass@'
-    - 's@^            waited_for.add(row\["data"\].get("родитель"))$@            pass@'
+    - 's@^        waited_for.add(helper.row\["data"\].get("родитель"))$@        pass@'
     - 's@if eff - max(work, st.get("помощников") or 0) < 1:@if eff - work < 1:@'
     мутация_случай:
     - 'режим 5, помощников 4 — добор 1, а не 3'
@@ -25476,10 +25609,8 @@
     подмена: SPEED_MODE_BIN
     мутация:
     - 's@(flag.get("этап") != rotation_flag.FINISHING@(flag.get("этап") != "-"@'
-    - 's@^        cache\[session\] = meta_index(transcripts, session)$@        cache[session] = {}@'
     мутация_случай:
     - 'этап «дорабатывает» — блокера нет (преемник берёт задачи)'
-    - 'живых запусков 2: старая смена и преемник'
   # П8: холодные пути после раскладки — заявка ротации с причиной «обновление».
   scripts/test_rotation_successor_update.py:
     механизм: scripts/lib/cold_paths.py
@@ -25720,7 +25851,7 @@
     - 's@else range(1, shared + 1)@else range(1, places["всего"] + 1)@'
     - 's@ > STALE_SEC \* 10\*\*9)@ > 0)@'
     - 's@range(places\["всего"\], 0, -1) if kind@range(1, places["всего"] + 1) if kind@'
-    - 's@^    except Exception as why:@    except ZeroDivisionError as why:@'
+    - 's@^    except Exception as why:$@    except ZeroDivisionError as why:@'
     - 's@ and math.isfinite(value) and 0 <= value <= MAX_SEC@ and value >= 0@'
     - 's@path.mkdir(exist_ok=True)@path.mkdir(mode=0o750, exist_ok=True)@;/^        path.chmod(0o750)$/d'
     - 's@^        if not unit_loaded(run_id):@        if False:@'
@@ -25730,6 +25861,11 @@
     - 's@^        f"ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt @        f"ExecStopPost=+@'
     - 's@(run.parent, 0o750, False)@(run.parent, 0o711, False)@'
     - 's@    for name in ("install.conf", "harness.conf"):@    for name in ():@'
+    - 's@^        if stamp_ns is not None and @        if @'
+    - 's@^    except Exception as why:  \# неубранный@    except ZeroDivisionError as why:  \# неубранный@'
+    - 's@^        os.link(temp, jobs / run_id)$@        os.replace(temp, jobs / run_id); temp.write_bytes(b"")@'
+    - 's@^    if (root / "results" / run_id).exists():$@    if False:@'
+    - 's@^        (root / "slots" / f"s{slot}").unlink(missing_ok=True)$@@;s@^        (jobs / run_id).unlink(missing_ok=True)$@        (jobs / run_id).unlink(missing_ok=True); (root / "slots" / f"s{slot}").unlink(missing_ok=True)@'
     мутация_случай:
     - 'отказ: третий режим — runner-job принимает «чинить x-1-1»'
     - 'отказ задания: ключ среды вне списка — проверка ключа пропущена'
@@ -25747,6 +25883,11 @@
     - 'юнит: сборщик в mnt-ns хоста (nsenter) — без него «+» видит пустой /srv (живьём: runner-probe-limit.sh --live)'
     - 'run/: закрыт для иных, 750 — 711 открыл бы agent путь к run/<id>/etc-harness'
     - 'run/<id>: паспорт коробки — install.conf и harness.conf из задания, 644 — коробка без паспорта читает умолчания (журнал ворот мимо итога, живьём 26.11)'
+    - 'уборка: каталог исчез после листинга — старт падает'
+    - 'уборка упала — задание не запущено'
+    - 'вторая постановка того же id, первая ещё идёт — запущена второй раз'
+    - 'вторая постановка того же id, первая уже кончила — запущена второй раз'
+    - 'запуск упал, место тут же занял сосед — метка соседа снята'
   # Установщик runner (runner прогонов, T5): стенд DESTDIR без root. Мутации
   # бьют в строки, которые договор пробы требует дословно (§7.2–7.6).
   scripts/test_runner_setup.sh:
@@ -26208,7 +26349,7 @@
     доказательство: python3 scripts/test_runner_sandbox.py
     подмена: из-копии
     мутация:
-    - 's@^        if now_ns - stamp.stat().st_mtime_ns > STALE_SEC \* 10\*\*9:$@        if now_ns - int(run_id.rsplit("-", 1)[1]) > STALE_SEC * 10**9:@'
+    - 's@^        if stamp_ns is not None and now_ns - stamp_ns > STALE_SEC \* 10\*\*9:$@        if now_ns - int(run_id.rsplit("-", 1)[1]) > STALE_SEC * 10**9:@'
     - 's@ or (root / "jobs" / run_id).exists() or unit_loaded(run_id):$@ or (root / "jobs" / run_id).exists():@'
     мутация_случай:
     - '(у) старый id, свежий итог: results/<id> и run/<id> пережили уборку'
@@ -26271,6 +26412,48 @@
     мутация_случай:
     - 'общее правило заменено своим без pushurl и include — «CS18b --отправить: pushurl в конфиге клона → код 2»'
     - 'слабая копия правила вернулась ниже импорта и заслонила его — «CS18b --отправить: pushurl в конфиге клона → код 2»'
+  # Переписка для панели: непринятое письмо в снимке, чтение посторонним, пересборка каждую минуту, сбой снимка в тике.
+  scripts/test_evolution_net.py#panel:
+    механизм: scripts/lib/evolution_net_panel.py
+    доказательство: python3 scripts/test_evolution_net.py --section panel
+    подмена: из-копии
+    мутация:
+    - 's@for path, obj in accepted.items() if path@for path, obj in tree_blobs(cfg.clone, "refs/remotes/origin/main").items() if path@'
+    - 's@ensure_ascii=False), 0o640)@ensure_ascii=False), 0o644)@'
+    - 's@get("seal") == seal:@get("seal") == "":@'
+    - 's@except (GitError, OSError, ValueError,@except (GitError, ValueError,@'
+    - 's@own = target.is_file() and .*@own = target.exists()@'
+    - 's@title = title\[:LETTER_TITLE_MAX\].rsplit(" ", 1)\[0\]@title = title[:LETTER_TITLE_MAX]@'
+    мутация_случай:
+    - 'PL4 отвергнутое судом и патч в снимок не попали'
+    - 'PL2 тик зелёный, снимок лежит, прав посторонним нет'
+    - 'PL8 писем не прибавилось — файл прежний, время свежее'
+    - 'PL9 снимок не записать — тик цел, причина в журнале'
+    - 'PL10 вместо снимка ссылка — чужой файл не тронут, снимок собран заново'
+    - 'PL11 длинная тема обрезана по слову: куска ключа в ней нет'
+  # Ответы экрана «Переписка»: снятая маска, поиск по спрятанному, чужой счёт ждущих.
+  harness/panel/test_view_data.py#letters:
+    механизм: harness/panel/letters.py
+    доказательство: python3 harness/panel/test_view_data.py --случай переписка
+    подмена: из-копии
+    мутация:
+    - 's@clean(PRIVATE.sub("(ключ)", text))@PRIVATE.sub("(ключ)", text)@'
+    - 's@return RUN.sub(_opaque, \(.*\))$@return \1@'
+    - 's@NAMED.sub(_named, \(.*\)))$@\1)@'
+    - 's@KNOWN.sub("(ключ)", \(PATH.sub(_path, text)\))@\1@'
+    - 's@PATH.sub(_path, text)@text@'
+    - 's@clean(PRIVATE.sub("(ключ)", text))@clean(text)@'
+    - 's@if has(row) and has(shown := _masked(row, clean, mark))@if has(row) and (shown := _masked(row, clean, mark))@'
+    - 's@"ждут": waits.count("сейчас")@"ждут": len(waits)@'
+    мутация_случай:
+    - 'под маской: почта'
+    - 'под маской: вход без приметы'
+    - 'под маской: пароль: …'
+    - 'под маской: ключ облака'
+    - 'под маской: путь к секрету'
+    - 'под маской: частный ключ…'
+    - 'поиск спрятанного не подтверждает: ключ'
+    - 'ждут ответа от получателя, давнее отдельно'
   # Готовый счёт писем: устаревший ответ при новом письме или в новый день — красное.
   scripts/test_evolution_net.py#unanswered_memory:
     механизм: scripts/lib/evolution_net_letters.py
@@ -27871,17 +28054,49 @@
     - 's@        raise NetworkFailure(f"сеть оборвала ответ Bot API: {e}") from None@        raise@'
     мутация_случай:
     - 'срок чтения ответа вышел — отказ словами, не traceback'
+  # Живой помощник — чей журнал пишется: один судья карты, скорости и отбора задач.
+  scripts/test_live_map.py#living:
+    механизм: scripts/lib/living_helpers.py
+    доказательство: python3 scripts/test_live_map.py --случай living_by_log
+    подмена: из-копии
+    мутация:
+    - 's@^    for call, (meta, about, written) in logs.items():$@    for call, (meta, about, written) in ((c, v) for c, v in logs.items() if c in calls):@'
+    - 's@^AFTER_FINISH_S = 60$@AFTER_FINISH_S = 0@'
+    - 's@ and written <= known.finished + AFTER_FINISH_S:$@:@'
+    - 's@log.readline(FIRST_LINE_MAX)@log.readline()@'
+    мутация_случай:
+    - 'без записи о запуске — в карте, с описанием, задачей и этапом из журнала'
+    - 'закончил только что — не в исполнителях'
+    - 'журнал пишется после конца — продолжен, хотя записи нет'
+    - 'поручение длиннее предела не читается, помощник на карте есть'
+  scripts/test_speed_mode.py#living:
+    механизм: scripts/lib/living_helpers.py
+    доказательство: python3 scripts/test_speed_mode.py --случай count_tasks
+    подмена: из-копии
+    мутация:
+    - 's@^            phantoms += 1$@            pass@'
+    - 's@^            if written < edge:$@            if False:@'
+    мутация_случай:
+    - 'фантомов: 1'
+    - 'in_work() — ровно ожидаемые задачи'
   scripts/test_speed_mode.py#resume:
     # Продолженный после конца помощник (agent.resume) снова в работе у судьи скорости.
-    механизм: harness/demons/speed_mode.py
+    механизм: scripts/lib/living_helpers.py
     доказательство: python3 scripts/test_speed_mode.py --случай count_resumed
-    подмена: SPEED_MODE_BIN
+    подмена: из-копии
     мутация:
-    - 's@^            finished.discard(call)$@            pass@'
-    - 's@("agent.launch", "agent.finish", "agent.resume")@("agent.launch", "agent.finish")@'
+    - 's@^EVENTS = ("agent.launch", "agent.finish", "agent.resume")$@EVENTS = ("agent.launch", "agent.finish")@'
     мутация_случай:
     - 'продолженный после конца — в работе, кончившийся после продолжения — нет'
-    - 'продолженный после конца — в работе, кончившийся после продолжения — нет'
+  # Хук запуска снимается по сроку 15 с: целиком карта разбирается дольше, и запуск идёт без записи.
+  scripts/hooks/test_agent_budget_task_card.py#memory:
+    механизм: scripts/hooks/agent_budget_guard.py
+    доказательство: python3 scripts/hooks/test_agent_budget_task_card.py --случай case_big_map_remembered
+    подмена: BUDGET_GUARD_BIN
+    мутация:
+    - 's@^                                  Path(events.log_dir()) / CARDS_MEMORY)$@                                  None)@'
+    мутация_случай:
+    - 'второй запуск не разбирает карту заново'
   scripts/test_warden_speed.sh#nul:
     # Строка с NUL в журнале скорости не прячет взятия по метке от сторожа.
     механизм: scripts/lib/warden_nudges.sh

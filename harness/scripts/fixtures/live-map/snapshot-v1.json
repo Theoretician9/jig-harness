@@ -359,6 +359,7 @@
   "исполнители": [
     {
       "вызов": "toolu_01ROOT",
+      "агент": null,
       "тип": "orchestrator",
       "модель": "opus",
       "задача": "hr.example-task",
@@ -371,6 +372,7 @@
     },
     {
       "вызов": "toolu_02MGR",
+      "агент": null,
       "тип": "harness-manager",
       "модель": "opus",
       "задача": "hr.example-task",
@@ -383,6 +385,7 @@
     },
     {
       "вызов": "toolu_03WRK",
+      "агент": null,
       "тип": "harness-worker",
       "модель": "sonnet",
       "задача": "hr.example-task",

@@ -48,7 +48,8 @@ SEP = "\x1f"
 LOG_FORMAT = f"--format=%H{SEP}%T{SEP}%(trailers:key=Dev-Map,valueonly,separator=%x2C){SEP}%s"
 CARD_ID = re.compile(r"\b(?:hr|pr|pb)\.[\w.-]*\w(?:#\d+)?:?\s*")
 CYRILLIC, LATIN = re.compile(r"[а-яё]", re.I), re.compile(r"[a-z]", re.I)
-MAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+MAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.-]+")
+FILE_PATH = re.compile(r"(?<![\w/])/(?:[\w.@+-]+/)+[\w.@+-]+")
 ADDRESS = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 # Коммиты самой очереди и бумаг: о содержании ветки не говорят.
 SERVICE_SUBJECT = re.compile(r"^(Очередь слияния:|Карта:|Ревью|Карточка|Merge )")
@@ -79,7 +80,7 @@ def make_scrub(copies: dict):
 
     @functools.lru_cache(maxsize=4096)
     def scrub(text: str) -> str:
-        text = ADDRESS.sub("<адрес>", MAIL.sub("<почта>", events.mask_secrets(text)))
+        text = ADDRESS.sub("<адрес>", FILE_PATH.sub("<файл>", MAIL.sub("<почта>", events.mask_secrets(text))))
         return named.sub(lambda hit: lower.get(hit[0].lower()) or head_word(hit[0].lower()), text) if named else text
     return scrub
 

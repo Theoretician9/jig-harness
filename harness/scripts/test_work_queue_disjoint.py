@@ -206,8 +206,9 @@ def build(top: Path) -> dict:
             (tree / "scripts" / name).write_text("правка\n", encoding="utf-8")
         transcript = transcripts / f"agent-{agent}.jsonl"
         transcript.write_text("{}\n", encoding="utf-8")
-        if agent == "a6":
-            os.utime(transcript, (time.time() - 7200,) * 2)
+        # Кончивший (a3) и зависший (a6) больше не пишут.
+        quiet = {"a3": 20 * 60, "a6": 7200}.get(agent, 0)
+        os.utime(transcript, (time.time() - quiet,) * 2)
         (transcripts / f"agent-{agent}.meta.json").write_text(
             json.dumps({"toolUseId": f"call-{agent}", "description": title}), encoding="utf-8")
         calls.append(row("agent.launch", f"call-{agent}", 50, описание=title, часть=f"Часть: {task_id}#1"))

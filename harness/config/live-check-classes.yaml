@@ -162,6 +162,10 @@
     класс: D
   "harness/panel/test_view_data.py":
     класс: D
+  "scripts/test_second_server_load.py":
+    класс: D
+  "harness/panel/test_task_manager.py":
+    класс: D
   "harness/panel/test_panel_security.py":
     класс: D
   "harness/panel/test_server.py":

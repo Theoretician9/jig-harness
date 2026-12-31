@@ -245,6 +245,89 @@ def open_master_red(ctx: Context, names: list) -> None:
                                                  "карточка_отдана": False, "долго_отдано": False})
 
 
+SHIFT_DOOR = r'''source "$1/config.sh" && konf_zagruzit && source "$1/pane.sh" || exit 3
+[ -n "${TMUX_SESSION:-}" ] || { echo "TMUX_SESSION не задан"; exit 1; }
+held=$(pane_gate_owner); [ -z "$held" ] || { echo "$held"; exit 1; }
+pane_kick_service "$2" || { echo "${PANE_REFUSAL:-причина не названа}"; exit 1; }'''
+SHIFT_DOOR_SECONDS = 60
+
+
+def read_json_or_empty(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+@contextlib.contextmanager
+def forgiven_lock(ctx: Context):
+    """Вести правят и отдают слиятель и дежурный — разные процессы: без замка файла одна терялась бы или
+    уходила дважды."""
+    with (ctx.queue_dir / "прощённые.lock").open("a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def undelivered(ctx: Context) -> dict:
+    return {name: row for name, row in read_json_or_empty(ctx.queue_dir / FORGIVEN_FILE).items() if not row["отдана"]}
+
+
+def note_forgiven(ctx: Context, names: list) -> None:
+    """Прощённая красная — весть смене сразу и мимо карточек: их у сторожа потолок, а поезд скажет о красной
+    только на своих воротах. Повтор по проверке — после нового узнавания
+    («когда» памяти master): перенос итога на новую вершину master новостью не считается."""
+    try:
+        branches = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))["ветки"]
+    except (OSError, ValueError, KeyError):
+        branches = []
+    with STATE_LOCK:
+        learned = read_json_or_empty(master_memory_file(ctx))
+    with forgiven_lock(ctx):
+        told = read_json_or_empty(ctx.queue_dir / FORGIVEN_FILE)
+        for name in names:
+            when = (learned.get(name) or {}).get("когда")
+            if name not in told or told[name]["узнана"] != when:
+                told[name] = {"узнана": when, "ветки": branches, "отдана": False}
+        write_json_atomic(ctx.queue_dir / FORGIVEN_FILE, told)
+        tell_shift(ctx)
+
+
+def tell_shift(ctx: Context) -> None:
+    """Неотданные вести — одним толчком в панель смены (дверь lib/pane.sh), под forgiven_lock. Пауза, ротация,
+    лимит или закрытая панель вести не теряют: следующий заход дежурного досылает."""
+    library = ctx.project / "scripts" / "lib"
+    waiting = undelivered(ctx)
+    if not waiting or not (library / "pane.sh").is_file():
+        return
+    named = "; ".join(f"«{name}» (пачка: {', '.join(row['ветки']) or 'не названа'})" for name, row in waiting.items())
+    text = f"[очередь слияния] Красна на master, очередь её простила: {named}. Поезд на ней встанет — чинить сейчас."
+    try:
+        done = subprocess.run(["bash", "-c", SHIFT_DOOR, "merge-queue", str(library), text], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=SHIFT_DOOR_SECONDS)
+        refusal = "" if done.returncode == 0 else (done.stdout.strip() or done.stderr.strip() or "?")[-300:]
+    except subprocess.TimeoutExpired:
+        refusal = f"дверь панели не ответила за {SHIFT_DOOR_SECONDS} с"
+    events.emit(SRC, "mq.весть-смене", "skipped" if refusal else "ok", journal=MQ_JOURNAL,
+                data={"красные": sorted(waiting), "отказ": refusal})
+    if refusal:
+        return
+    told = read_json_or_empty(ctx.queue_dir / FORGIVEN_FILE)
+    told.update({name: {**row, "отдана": True} for name, row in waiting.items()})
+    write_json_atomic(ctx.queue_dir / FORGIVEN_FILE, told)
+
+
+def forget_green(ctx: Context, red: list, judged: float) -> None:
+    """Позеленевшая до отдачи вестью не станет. Узнанная после суда judged или на вершине, что ещё едет в
+    master, не позеленела: суд её не видел."""
+    learned = read_json_or_empty(master_memory_file(ctx))
+    told = read_json_or_empty(ctx.queue_dir / FORGIVEN_FILE)
+    kept = {name: row for name, row in told.items()
+            if name in red or (row["узнана"] or 0) >= judged
+            or name in learned and not is_ancestor(ctx.project, learned[name]["sha"], "master")}
+    if kept != told:
+        write_json_atomic(ctx.queue_dir / FORGIVEN_FILE, kept)
+
+
 def close_master_red(ctx: Context) -> None:
     for key in (MASTER_RED_KEY, MASTER_RED_LONG_KEY):
         (ctx.queue_dir / "тревоги" / f"{key.replace(':', '_')}.json").unlink(missing_ok=True)
@@ -259,9 +342,13 @@ def watch_master_red(ctx: Context) -> None:
     держимых и без эпизода master не судим: дерево и выбор стоят секунды, а обход — раз в 5 минут."""
     alert = ctx.project / "scripts" / "alert-task.py"
     episode = master_red_file(ctx)
-    if not alert.is_file() or not (episode.exists() or list_names(ctx.queue_dir / HELD)):
+    if not alert.is_file() or not (episode.exists() or undelivered(ctx) or list_names(ctx.queue_dir / HELD)):
         return
+    judged = time.time()
     red = sorted(master_red_names(ctx))
+    with forgiven_lock(ctx):
+        forget_green(ctx, red, judged)
+        tell_shift(ctx)
     if not red:
         if episode.exists():
             close_master_red(ctx)

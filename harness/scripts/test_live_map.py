@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import yaml
@@ -289,7 +290,7 @@ class Stand:
         for slot in range(1, 5):
             (self.log / "heavy-slots" / f"{slot}.lock").touch()
         self.conf = {"LIVE_MAP_PERIOD_S": "5", "LIVE_MAP_IDLE_S": "60", "LIVE_MAP_VIEWER_S": "120",
-                     "LIVE_MAP_WINDOW_S": "60", "LIVE_MAP_AGENT_TTL_S": "7200", "HEAVY_SLOTS": "4"}
+                     "LIVE_MAP_WINDOW_S": "60", "HEAVY_SLOTS": "4"}
         self.conf.update(conf or {})
         self.harness_conf = self.root / "harness.conf"
         self.harness_conf.write_text("".join(f'{k}="{v}"\n' for k, v in self.conf.items()),
@@ -297,8 +298,12 @@ class Stand:
         self.install_conf = self.root / "install.conf"
         self.install_conf.write_text(
             f'LOG_DIR="{self.log}"\nSTATE_DIR="{self.state}"\nPANEL_STATE_DIR="{self.panel}"\n'
-            f'HEARTBEAT_DIR="{self.heartbeat}"\n', encoding="utf-8")
+            f'HEARTBEAT_DIR="{self.heartbeat}"\nPROJECT_DIR="{self.root / "proj"}"\n', encoding="utf-8")
         self.with_module = True
+        self.project = self.root / "proj"
+        self.claude = self.root / "claude"
+        self.transcripts = self.claude / re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))
+        self.transcripts.mkdir(parents=True)
 
     @staticmethod
     def write_yaml(path: Path, data) -> None:
@@ -319,6 +324,27 @@ class Stand:
             for row in rows:
                 fh.write((row if isinstance(row, str) else json.dumps(row, ensure_ascii=False)) + "\n")
             fh.write(raw)
+        if name == "вызовы-агентов":
+            self.keep_logs(rows)
+
+    def keep_logs(self, rows) -> None:
+        """Журнал помощника, как его ведёт Claude: пишется с запуска, после конца замирает, с продолжением оживает."""
+        for row in rows:
+            call = (row.get("data") or {}).get("вызов")
+            if row["event"] == "agent.finish":
+                self.helper_log(call, quiet_s=time.time() - dt.datetime.fromisoformat(row["ts"]).timestamp())
+            elif call and row["outcome"] == "ok":
+                self.helper_log(call)
+
+    def helper_log(self, call: str, quiet_s: float = 0, prompt: str = "", session: str = "probe-session", **meta) -> None:
+        folder = self.transcripts / session / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        log = folder / f"agent-a{zlib.crc32(call.encode()):08x}.jsonl"    # вызов стенда бывает длиннее имени файла
+        log.write_text(json.dumps({"type": "user", "timestamp": iso_z(now_local() - dt.timedelta(minutes=12)),
+                                   "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n", encoding="utf-8")
+        log.with_suffix(".meta.json").write_text(
+            json.dumps({"toolUseId": call, **meta}, ensure_ascii=False), encoding="utf-8")
+        os.utime(log, (time.time() - quiet_s,) * 2)
 
     def env(self, **extra) -> dict:
         env = dict(os.environ)
@@ -334,6 +360,7 @@ class Stand:
             "HARNESS_PROCESS_LIBRARY_JSON": str(self.process_library),
             "HARNESS_PROCESS_LIBRARY_LOCAL": str(self.root / "нет-слоя.json"),
             "HARNESS_PROCESS_MEASURE": str(self.root / "нет-замера.json"),
+            "CLAUDE_PROJECTS_DIR": str(self.claude), "PROJECT_DIR": str(self.project),
             "PYTHONDONTWRITEBYTECODE": "1",
         })
         env.update(self.conf)
@@ -641,6 +668,7 @@ def case_k5_executors() -> None:
         v1_row("scripts/hooks/agent_finish_log.py", "agent.finish", at=now - dt.timedelta(seconds=10),
                data={"вызов": "toolu_root"}),
     ])
+    stand.helper_log("toolu_old", quiet_s=7300)
     proc = stand.run("--один-снимок")
     snap = stand.snapshot() or {}
     executors = {e.get("вызов"): e for e in snap.get("исполнители") or []}
@@ -649,12 +677,8 @@ def case_k5_executors() -> None:
           f"исполнители {sorted(executors, key=str)} ({why(proc)}), ждали toolu_mgr и toolu_worker")
     check(executors and "toolu_root" not in executors, "корень с agent.finish исключён",
           f"корень с agent.finish: исполнители {sorted(executors, key=str)}")
-    saved = stand.saved_state()
-    check(saved and "toolu_root" not in (saved.get("launches") or {}) and "finished" not in saved,
-          "окончание снимает запуск из состояния, списка окончаний нет",
-          f"состояние: запуски {sorted(saved.get('launches') or {})}, ключи {sorted(saved)} — окончания копятся")
-    check(executors and "toolu_old" not in executors, "запуск старше LIVE_MAP_AGENT_TTL_S отсутствует",
-          f"запуск старше LIVE_MAP_AGENT_TTL_S: исполнители {sorted(executors, key=str)}")
+    check(executors and "toolu_old" not in executors, "помощник, чей журнал замолчал два часа назад, отсутствует",
+          f"замолчавший помощник: исполнители {sorted(executors, key=str)}")
     worker = executors.get("toolu_worker") or {}
     check(worker.get("родитель") == "toolu_mgr", "у исполнителя родитель — управляющий",
           f"родитель исполнителя {worker.get('родитель')!r}")
@@ -1612,8 +1636,7 @@ def case_executors_grouping() -> None:
 # Владелец 26.11 08:16: на карте «2 помощника», у смены работало ~5. Продолженный
 # (SendMessage) помощник пишет agent.resume с вызовом первого запуска, после
 # agent.finish первого хода. Договор: resume возвращает помощника в исполнители с
-# задачей, этапом и моделью первого запуска; срок жизни (LIVE_MAP_AGENT_TTL_S)
-# считается от последнего запуска или продолжения, а не от первого.
+# задачей, этапом и моделью первого запуска.
 def case_agent_resume() -> None:
     section("Исполнители: продолженный помощник (agent.resume) снова на карте")
     stand = Stand("agent-resume")
@@ -1631,7 +1654,7 @@ def case_agent_resume() -> None:
         launch_row("toolu_resumed", "hr.resumed", ago(minutes=50), модель="opus"),
         finish("toolu_resumed", ago(minutes=30)),
         resume("toolu_resumed", ago(minutes=10)),
-        # Запуск старше срока жизни (2 ч), продолжен 5 мин назад — жив.
+        # Запуск двух с половиной часов назад, продолжен 5 мин назад — жив.
         launch_row("toolu_long", "hr.long", ago(minutes=150)),
         finish("toolu_long", ago(minutes=140)),
         resume("toolu_long", ago(minutes=5))])
@@ -1643,10 +1666,71 @@ def case_agent_resume() -> None:
     check(got.get("название") == "Продолженная задача" and got.get("модель") == "opus",
           "продолженный после finish помощник в исполнителях — с задачей и моделью первого запуска",
           f"toolu_resumed {got or 'нет в исполнителях'}; исполнители {sorted(agents)}")
-    check("toolu_long" in agents, "запуск старше срока жизни, продолженный 5 мин назад, — жив",
+    check("toolu_long" in agents, "запуск 150 мин назад, продолженный 5 мин назад, — жив",
           f"toolu_long нет; исполнители {sorted(agents)}")
     helpers = r5_object(snap, "helpers")
     check(helpers.get("число") == 2, "Помощники — число 2", f"helpers {r5_dump(helpers)}")
+
+
+# ── Живой — тот, чей журнал пишется ──
+# Строки сняты с боевого вызовы-агентов.jsonl, сдвинуто только время: такого помощника карта теряла живым.
+SEEN_ROWS = {
+    "долгий": """{"v": 1, "ts": "%s", "src": "scripts/hooks/agent_budget_guard.py", "event": "agent.launch", "outcome": "ok", "task": "-", "task_from": "arg", "session": "probe-session", "data": {"ревью": false, "описание": "Папка харнеса: довести до слияния и включения", "тип": "harness-worker", "модель": "opus", "вызов": "toolu_01UDkZVX39EkXUZj9w2vJE4Y", "вид": "код", "часть": "Часть: hr.long#2", "уровень": "без-задачи"}}""",
+    "продолжен": """{"v": 1, "ts": "%s", "src": "scripts/hooks/agent_budget_guard.py", "event": "agent.resume", "outcome": "ok", "task": "-", "task_from": "arg", "session": "probe-session", "data": {"вызов": "toolu_01UDkZVX39EkXUZj9w2vJE4Y"}}""",
+    "конец": """{"v": 1, "ts": "%s", "src": "scripts/hooks/agent_finish_log.py", "event": "agent.finish", "outcome": "ok", "task": "hr.other", "task_from": "history", "session": "probe-session", "data": {"вызов": "%s"}}""",
+}
+
+
+def case_living_by_log() -> None:
+    section("Исполнители: живой — чей журнал пишется, а не чьи события свежи")
+    stand = Stand("living-by-log")
+    stand.write_yaml(stand.devmap, {"version": 1, "lines": [{"id": "hr", "tasks": [
+        {"id": "hr.no-row", "status": "wip", "title": "Новый вид панели"}]}]})
+    stand.touch_all()
+    ago = lambda minutes: iso(now_local() - dt.timedelta(minutes=minutes))  # noqa: E731
+    long_call, no_row, ended = "toolu_01UDkZVX39EkXUZj9w2vJE4Y", "toolu_no_launch_row", "toolu_01XL3rDPnghZG2VzWZfQYZjw"
+    stand.append("вызовы-агентов", [json.loads(line) for line in (
+        SEEN_ROWS["долгий"] % ago(300), SEEN_ROWS["конец"] % (ago(200), long_call), SEEN_ROWS["продолжен"] % ago(190),
+        SEEN_ROWS["конец"] % (ago(5), ended), SEEN_ROWS["конец"] % (ago(40), "toolu_lost_resume"))])
+    stand.helper_log(no_row, description="Переписка серверов в новой панели", agentType="harness-worker", model="opus",
+                     prompt="Часть: hr.no-row#7\nВид работы: код\nСделай")
+    stand.helper_log("toolu_lost_resume", description="Продолжен без записи")
+    stand.helper_log("toolu_huge_prompt", description="Поручение на два мегабайта", prompt="Часть: hr.no-row#9\n" + "x" * (2 << 20))
+    # Конец пишет хук, последняя строка журнала помощника ложится следом.
+    stand.helper_log(ended, quiet_s=5 * 60 - 5, description="Ревью второй части папки харнеса")
+    proc = stand.run("--один-снимок")
+    snap = stand.snapshot() or {}
+    agents = {a.get("вызов"): a for a in snap.get("исполнители") or []}
+    check(proc.returncode == 0 and snap, "снимок: код 0", f"снимок — {why(proc)}")
+    check(long_call in agents, "последнее событие три часа назад, журнал пишется — жив",
+          f"долгого нет; исполнители {sorted(agents)}")
+    got = agents.get(no_row) or {}
+    check(got.get("описание") == "Переписка серверов в новой панели" and got.get("название") == "Новый вид панели"
+          and got.get("модель") == "opus" and got.get("этап") == "код",
+          "без записи о запуске — в карте, с описанием, задачей и этапом из журнала", f"{got or 'нет в исполнителях'}")
+    check(got.get("агент") == f"a{zlib.crc32(no_row.encode()):08x}", "у исполнителя — id помощника: по нему диспетчер задач узнаёт процессы",
+          f"агент {got.get('агент')!r}")
+    huge = agents.get("toolu_huge_prompt") or {}
+    check(huge.get("описание") == "Поручение на два мегабайта" and huge.get("задача") == "-", "поручение длиннее предела не читается, помощник на карте есть", f"{huge or 'нет в исполнителях'}")
+    check("Сделай" not in str(snap) and "x" * 50 not in str(snap), "слов поручения в снимке нет", "поручение попало в снимок")
+    check("toolu_lost_resume" in agents, "журнал пишется после конца — продолжен, хотя записи нет",
+          f"исполнители {sorted(agents)}")
+    check(ended not in agents, "закончил только что — не в исполнителях", f"исполнители {sorted(agents)}")
+    shown = r5_object(snap, "helpers").get("число")
+    check(shown == 4, "число Помощников — четверо живых", f"число {shown!r}")
+    judged = subprocess.run([sys.executable, "-c", JUDGE_COUNT, str(LIB_DIR)], env=stand.env(), text=True, capture_output=True)
+    check(judged.stdout.strip() == str(shown), "судья скорости насчитал столько же, сколько карта",
+          f"судья {judged.stdout.strip()!r} {judged.stderr[-300:]}, карта {shown!r}")
+
+
+JUDGE_COUNT = """
+import importlib.util, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import parallel_tasks
+speed = parallel_tasks.load_speed_mode(Path(sys.argv[1]).parent.parent)
+print(speed.count_launches(time.time(), speed.load_data(), set())["helpers"])
+"""
 
 
 # ── Тихий день: источник есть, событий нет — не «нет данных»; Качество за сутки ──
@@ -2835,6 +2919,10 @@ def main() -> None:
     print(f"сборщик: {COLLECTOR}")
     if not COLLECTOR.is_file():
         print(f"  сборщика нет: {COLLECTOR} — пути ниже красные")
+    if "--случай" in sys.argv:
+        globals()[f"case_{sys.argv[sys.argv.index('--случай') + 1]}"]()
+        finish()
+        return
     case_k1_shape()
     case_k2_place()
     case_k3_cursor()
@@ -2857,6 +2945,7 @@ def main() -> None:
     case_cold_day_backfill()
     case_executors_grouping()
     case_agent_resume()
+    case_living_by_log()
     case_quiet_day_and_quality()
     case_r5_table()
     case_r5_hour()

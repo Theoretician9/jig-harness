@@ -18,11 +18,13 @@ import events
 import harness_modes
 import state
 
-MAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# Образцы маски проходят и чужой текст: каждый начинается только с края слова, иначе время растёт квадратом длины.
+MAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.-]+(?:[\w.+@-]*@[\w.-]+)?")
 # Адрес IPv4 бывает и через дефис: так он стоит в именах вида 203-0-113-77.sslip.io.
 ADDRESS = re.compile(r"(?<!\d)\d{1,3}([.-])\d{1,3}\1\d{1,3}\1\d{1,3}(?!\d)")
 MAYBE_IPV6 = re.compile(r"(?<![\w:])[0-9a-f]*:[0-9a-f]*:[0-9a-f:.]*", re.I)
 FILE_PATH = re.compile(r"(?<![\w/])/(?:[\w.@+-]+/)+[\w.@+-]+")
+IPV6_MAX = 45
 TITLE_LIMIT = 200
 ASK_LIVES_S = 24 * 3600
 WAITS_FOR_WORD = "ждёт твоего слова"      # пилюля доски (scripts/build-board.py): спека у владельца
@@ -41,7 +43,7 @@ def _accounts() -> set:
 def _ipv6(found: re.Match) -> str:
     """Время «17:24:05» похоже на адрес, поэтому судит разбор, а не образец. Точка и двоеточие в конце — чужие."""
     text = found[0]
-    for size in range(len(text), len(text.rstrip(".:")) - 1, -1):
+    for size in range(min(len(text), IPV6_MAX), len(text.rstrip(".:")) - 1, -1):
         try:
             ipaddress.IPv6Address(text[:size])
         except ValueError:
@@ -54,14 +56,20 @@ def hide_addresses(text: str) -> str:
     return ADDRESS.sub("(адрес)", MAYBE_IPV6.sub(_ipv6, text))
 
 
-def _scrubber():
+def cleaner():
+    """Маска панели на любой текст: секреты, почта, пути, адреса, имена учётных записей. Длина — целиком."""
     names = sorted(_accounts(), key=len, reverse=True)
     found = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, names)) + r")(?![\w-])", re.I) if names else None
 
-    def scrub(value) -> str:
+    def clean(value) -> str:
         text = hide_addresses(FILE_PATH.sub("(файл)", MAIL.sub("(почта)", events.mask_secrets(str(value)))))
-        return shorten(found.sub("аккаунт", text) if found else text)
-    return scrub
+        return found.sub("аккаунт", text) if found else text
+    return clean
+
+
+def _scrubber():
+    clean = cleaner()
+    return lambda value: shorten(clean(value))
 
 
 def shorten(text: str) -> str:
@@ -251,7 +259,7 @@ def sections(live: dict, flow: dict, plan: dict, broken: dict) -> list:
 
 def controls() -> list:
     """Разделы управления: их данные и кнопки открывает вход в панель, а не пропуск зрителя."""
-    found = {"board": state._board_path().exists(), "memory": True, "processes": True, "harness": True, "settings": True}
+    found = {"board": state._board_path().exists(), "letters": True, "memory": True, "processes": True, "manager": True, "harness": True, "settings": True}
     return [name for name, has in found.items() if has]
 
 

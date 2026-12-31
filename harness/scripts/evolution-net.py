@@ -81,7 +81,7 @@ import cards  # noqa: E402
 import events  # noqa: E402
 import owner_word  # noqa: E402
 import paper_versions  # noqa: E402
-from config import agent_state_dir, agent_state_path, heartbeat_dir, make_agent_state_dir, конфиг, путь_harness_conf  # noqa: E402
+from config import agent_state_dir, agent_state_path, heartbeat_dir, make_agent_state_dir, panel_state_dir, конфиг, путь_harness_conf  # noqa: E402
 from git_redirect import CLONE_REDIRECT  # noqa: E402
 
 SRC = "scripts/evolution-net.py"
@@ -91,7 +91,7 @@ NO_PART = 6
 
 # Тело сети — части lib/evolution_net_<имя>.py. Они исполняются здесь, в пространстве имён этого модуля:
 # подмена функции или константы в пробе видна каждой части.
-PARTS = ("settings", "judge", "cards", "keys", "additions", "hook", "letters", "reader", "anchor", "door")
+PARTS = ("settings", "judge", "cards", "keys", "additions", "hook", "letters", "panel", "reader", "anchor", "door")
 try:
     PART_TEXTS = {path: path.read_text(encoding="utf-8") for path in (
         Path(__file__).resolve().parent / "lib" / f"evolution_net_{part}.py" for part in PARTS)}

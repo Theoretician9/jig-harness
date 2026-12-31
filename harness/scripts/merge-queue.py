@@ -131,6 +131,8 @@ RESULTS = {0: "слито", 1: "конфликт", 2: "неверный-вызо
 MASTER_RED_FILE = "master-красен.json"
 MASTER_RED_KEY = "merge-queue:master-red"
 MASTER_RED_LONG_KEY = "merge-queue:master-red-long"
+# Весть смене о прощённых красных: {проверка: {"узнана", "ветки", "отдана"}}.
+FORGIVEN_FILE = "прощённые.json"
 HUNK_LINES = 200
 STALE_TEMP_SECONDS = 3600
 # Уборка перед пачкой идёт под замком очереди: не больше стольких `git status` за раз, остальные

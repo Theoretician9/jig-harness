@@ -12,7 +12,9 @@ import csv
 import datetime as dt
 import fnmatch
 import hashlib
+import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import code_debt
@@ -33,6 +35,20 @@ PLACES = {
     "слита": ("принята в основную версию, осталось проверить и закрыть", 3), "не_подана": ("сделано, на проверку ещё не отправлено", 3),
     "ждёт": ("ждёт", 2), "неясно": ("статус не определён", 1), "не_начата": ("не начата", 0),
 }
+# Место → (состояние на линии плана, чего ждёт). Причину места «ждёт» называет сама карточка;
+# None у ждущей — причина есть, но записана служебными словами.
+STATES = {
+    **dict.fromkeys(("сливается", "проверяется", "собирается", "ревью", "пишется"), ("делается", None)),
+    "в_очереди": ("ждёт", "своей очереди на проверку"), "готова": ("ждёт", "места в очереди"), "отложена": ("ждёт", "пока уйдёт помеха"),
+    "вернулась": ("ждёт", "исправления ошибки"), "слита": ("ждёт", "проверки на работающей системе"),
+    "не_подана": ("ждёт", "отправки на проверку"), "ждёт": ("ждёт", None),
+    "неясно": ("ждёт", "помощника, начатое сейчас стоит"), "не_начата": ("не начата", None),
+}
+SHARES = ("сделано", "делается", "ждёт", "не начата")
+NO_NAME = "Задачи без понятного названия"
+# Имена из кода: вызов, файл, путь, ключ, карточка, ветка, номер части. Владельцу такое название ничего не говорит.
+CODE_WORDS = re.compile(r"\w\(\)|\.(?:py|sh|js|md|json|ya?ml)\b|\w_\w|\bhr\.|(?<!\S)--\w|[<>`]|[a-z]/[a-z]|\b[a-z]+\d*(?:-[a-z0-9]+)+\b"
+                        r"|\b(?=[a-z]*\d)(?=\d*[a-z])[0-9a-z]{6,}\b|\b[А-ЯA-Z]\d+[а-я]?\b")
 
 
 def load(project: Path) -> dict | None:
@@ -61,6 +77,29 @@ def big_files(project: Path, rule: dict) -> list:
 def seal(cells: list) -> str:
     """Печать строки таблицы спеки: сменилась строка — слова шага или пункта надо перечитать."""
     return hashlib.sha256("|".join(cells).encode()).hexdigest()[:10]
+
+
+def waits_for(place: str, card: dict) -> tuple:
+    """(состояние, чего ждёт) задачи; служебные слова причины из карточки на страницу не выносятся."""
+    state, reason = STATES[place]
+    said = str(card.get("blocked") or "").strip()
+    if place == "ждёт" and said and len(said) <= 120 and not CODE_WORDS.search(said):
+        reason = said.removeprefix("ждёт ")
+    return state, reason
+
+
+def shares(done: int, rows: list) -> dict:
+    """Сколько работ пачки в каждом состоянии; строка безымянных писем считается своим числом."""
+    found = Counter({"сделано": done})
+    for row in rows:
+        found[row["состояние"]] += row.get("штук", 1)
+    return {name: found[name] for name in SHARES}
+
+
+def closed_on(pairs: list) -> dt.date | None:
+    """День, когда закрыта последняя из задач; хоть у одной дня нет — неизвестен и общий."""
+    days = [str(when.get("tested") or when.get("done") or "")[:10] for when in (card.get("when") or {} for _, card in pairs)]
+    return dt.date.fromisoformat(max(days)) if days and all(days) else None
 
 
 def items_of(plan: dict) -> list:
@@ -141,11 +180,22 @@ class Plan:
             if card["status"] in DONE:
                 done += [title] if not card.get("архив") else []
                 continue
-            word, rank = PLACES[self.place(task, card, places)]
-            left.append({"id": task, "имя": title, "зачем": why, "пометка": pending, "где": word, "ранг": rank})
+            place = self.place(task, card, places)
+            word, rank = PLACES[place]
+            state, reason = waits_for(place, card)
+            left.append({"id": task, "имя": title, "зачем": why, "пометка": pending, "где": word, "ранг": rank,
+                         "состояние": state, "ждёт": reason, "без_названия": bool(CODE_WORDS.search(title))})
+        done = self.named(done)
         archived = sum(bool(card.get("архив")) for _, card in pairs)
         done += [f"Ушли в архив: {archived}"] if archived else []
         return self.gathered(sorted(left, key=lambda row: -row["ранг"])), done
+
+    @staticmethod
+    def named(titles: list) -> list:
+        """Названия сделанного; безымянные письма и названия из кода — строками с числом, в конце."""
+        nameless = Counter(title if title in UNNAMED else NO_NAME for title in titles if title in UNNAMED or CODE_WORDS.search(title))
+        clear = [title for title in titles if title not in UNNAMED and not CODE_WORDS.search(title)]
+        return clear + [f"{name}: {nameless[name]}" for name in (*UNNAMED, NO_NAME) if nameless[name]]
 
     @staticmethod
     def gathered(rows: list) -> list:
@@ -160,15 +210,19 @@ class Plan:
     def files(self, item: dict, moving: dict) -> list:
         """Оставшиеся большие файлы; moving — {путь: ключ места} по веткам порядка в коде, что его меняют."""
         names = item["файлы"].get("что_за_файл") or {}
-        rows = [{"id": path, "имя": names.get(path) or Path(path).name, "зачем": f"{lines} строк, нужно не больше 1200", "пометка": None,
-                 "где": PLACES[moving.get(path, "не_начата")][0], "ранг": PLACES[moving.get(path, "не_начата")][1]}
-                for path, lines in item["большие"]]
+        rows = []
+        for path, lines in item["большие"]:
+            place = moving.get(path, "не_начата")
+            state, reason = waits_for(place, {})
+            rows.append({"id": path, "имя": names.get(path) or Path(path).name, "зачем": f"{lines} строк, нужно не больше 1200", "пометка": None,
+                         "где": PLACES[place][0], "ранг": PLACES[place][1], "состояние": state, "ждёт": reason, "без_названия": path not in names})
         return sorted(rows, key=lambda row: -row["ранг"])
 
     # ── вид ──────────────────────────────────────────────────────────────────────
 
-    def row(self, item: dict, left: int, done: int, moving: bool, now: float, unchecked: int = 0) -> dict:
-        finished = bool(done) and not left
+    def row(self, item: dict, left: int, done: int, moving: bool, now: float, unchecked: int = 0, whole: bool = True) -> dict:
+        """whole=False — часть работ ещё не заведена карточками: пустой остаток не значит «сделано»."""
+        finished = bool(done) and not left and whole
         end = dt.datetime.combine(item["срок"] + dt.timedelta(days=1), dt.time()).astimezone().timestamp()
         return {"номер": item.get("номер"), "имя": item["имя"], "даёт": item.get("даёт"), "осталось": left, "сделано": done,
                 "ждут_проверки": unchecked,
@@ -188,7 +242,15 @@ class Plan:
             view = self.row(item, len(files), max(0, item["файлы"]["было"] - len(files)), any(r["ранг"] for r in files + left), now)
         else:
             view = self.row(item, sum(r.get("штук", 1) for r in left), count, any(r["ранг"] > 2 for r in left), now, len(unchecked))
-        return {**view, "задачи": left, "готовые": done, **extra}
+        return {**view, "доли": shares(view["сделано"], extra.get("файлы", left)), "задачи": left, "готовые": done, **extra}
+
+    def taken_by(self, step: str, stage: dict) -> dict | None:
+        """Шаг, который раньше взяла другая веха: её имя и имя пачки; у вехи без пачек пачка — None."""
+        owner = self.owner_of_step[step]
+        if owner is stage:
+            return None
+        home = next(s for s in self.data["этапы"] if owner is s or any(owner is item for item in s.get("пункты") or []))
+        return {"веха": home["имя"], "пачка": None if owner is home else owner["имя"]}
 
     def steps(self, stage: dict, found: dict, places: dict, titles) -> list:
         """Шаги этапа словами; у шага — его задачи, если они уже заведены."""
@@ -201,7 +263,8 @@ class Plan:
             total = sum(card["status"] in DONE for _, card in by_step.get(step) or [])
             unchecked = sum(card["status"] in DONE - CHECKED for _, card in by_step.get(step) or [])
             words = {name: text for name, text in self.data["шаги"][step].items() if name != "печать"}
-            rows.append({"номер": step, **words, "ждут_проверки": unchecked, "осталось": sum(r.get("штук", 1) for r in left), "сделано": total, "задачи": left})
+            rows.append({"номер": step, **words, "ждут_проверки": unchecked, "осталось": sum(r.get("штук", 1) for r in left), "сделано": total, "доли": shares(total, left),
+                         "задачи": left, "готовые": done, "взят": self.taken_by(step, stage)})
         return rows
 
     def view(self, cards: dict, places: dict, moving: dict, titles, now: float) -> dict:
@@ -213,12 +276,19 @@ class Plan:
                 points = [self.point(item, found, places, moving, titles, now) for item in stage["пункты"]]
                 left, done = sum(p["осталось"] for p in points), sum(p["сделано"] for p in points)
                 unchecked = sum(p["ждут_проверки"] for p in points)
-                stages.append({**self.row(stage, left, done, True, now, unchecked), "пункты": points, "шаги": []})
+                pairs = [pair for item in stage["пункты"] for pair in found[id(item)] if self.promised(item, pair[0])]
+                counted = all(item.get("большие") is None for item in stage["пункты"])   # у файлов дня закрытия нет
+                stages.append({**self.row(stage, left, done, True, now, unchecked), "закрыта": closed_on(pairs) if counted else None, "пункты": points, "шаги": []})
             else:
                 steps = self.steps(stage, found, places, titles)
                 left, done = sum(s["осталось"] for s in steps), sum(s["сделано"] for s in steps)
                 unchecked = sum(s["ждут_проверки"] for s in steps)
-                stages.append({**self.row(stage, left, done, False, now, unchecked), "пункты": [], "шаги": steps})
-        here = next((n for n, stage in enumerate(stages) if stage["статус"] != "сделано"), len(stages))
-        return {"сейчас": stages[here] if here < len(stages) else None, "дальше": stages[here + 1] if here + 1 < len(stages) else None,
-                "потом": stages[here + 2:], "вне_плана": outside}
+                whole = all(s["осталось"] or s["сделано"] or s["взят"] for s in steps)
+                stages.append({**self.row(stage, left, done, False, now, unchecked, whole), "закрыта": closed_on(found[id(stage)]), "пункты": [], "шаги": steps})
+        ahead = [stage for stage in stages if stage["статус"] != "сделано"]
+        # Прошлая — закрытая последней; без дней закрытия — последняя по порядку плана.
+        closed = sorted((stage for stage in stages if stage["статус"] == "сделано"), key=lambda stage: stage["закрыта"] or dt.date.min)
+        for stage in stages:
+            stage["закрыта"] = stage["закрыта"].strftime("%d.%m") if stage["закрыта"] and stage in closed else None
+        return {"прошлая": closed[-1] if closed else None, "сейчас": ahead[0] if ahead else None, "дальше": ahead[1] if len(ahead) > 1 else None,
+                "потом": ahead[2:], "вне_плана": outside}

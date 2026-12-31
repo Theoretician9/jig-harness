@@ -188,12 +188,18 @@ def answers_outside(cfg: Settings, data: bytes) -> bool:
                           data.decode(errors="replace")))
 
 
-def unanswered_letters(cfg: Settings) -> list:
-    """[(день, отправитель, переписка вне сети)] писем в мой ящик, которые ждут моего ответа. Только по клону на диске, сеть не трогается.
+def sender_judge(names: set):
+    """Судья отправителя по имени письма после даты. Имя сверяет суд; без него письмо мог положить только хозяин."""
+    return lambda rest: max((name for name in names if rest.startswith(f"{name}-")), key=len, default=HOST_BOX)
+
+
+def waiting_letters(cfg: Settings, read=None, order: dict | None = None) -> list:
+    """[(день, отправитель, путь, переписка вне сети)] писем в мой ящик, которые ждут моего ответа. Только по клону на диске, сеть не трогается.
     Письмо другой копии гасит моё более позднее письмо ей, кроме рассылки: ссылок в живой переписке нет. Письмо хозяина ждёт,
     если просит ответа, и гасит его ответ, который это письмо называет: находки копии идут хозяину каждый день и о другом.
     Имя письма, поле «ответ:», отказ автора и смена выпуска гасят любое.
-    День берётся из имени; порядок внутри дня — из истории клона, если письмо не старше LETTER_OLD_DAYS."""
+    День берётся из имени; порядок внутри дня — из истории клона, если письмо не старше LETTER_OLD_DAYS.
+    read и order даёт тот, кто считает сразу за все серверы: тексты и история у него уже прочитаны."""
     blobs = tree_blobs(cfg.clone, "refs/remotes/origin/main")
     me, copies = cfg.project_name, {Path(path).stem for path in blobs if path.startswith("серверы/")}
     letters = []
@@ -204,11 +210,10 @@ def unanswered_letters(cfg: Settings) -> list:
     hosts = host_names(cfg, blobs, copies) | {HOST_BOX}
     replies = my_replies(cfg, blobs, letters, hosts)
     mine = {me, HOST_BOX} if cfg.role == "host" else {me}
-    order, waiting = letter_order(cfg, LETTER_OLD_DAYS), []
-    read = functools.lru_cache(maxsize=None)(lambda path: blob_bytes(cfg.clone, blobs[path]))
+    order, waiting = letter_order(cfg, LETTER_OLD_DAYS) if order is None else order, []
+    read = read or functools.lru_cache(maxsize=None)(lambda path: blob_bytes(cfg.clone, blobs[path]))
     is_broadcast = broadcast_judge(cfg, letters, read)
-    # Имя отправителя в пути сверяет суд; без него письмо мог положить только хозяин.
-    sender_of = lambda rest: max((name for name in copies | hosts if rest.startswith(f"{name}-")), key=len, default=HOST_BOX)
+    sender_of = sender_judge(copies | hosts)
     incoming = [(path, day, sender, rest.removeprefix(f"{sender}-")) for path, box, day, rest in letters
                 if box in mine for sender in (sender_of(rest),)]
     later = lambda path, day, other, other_day: other_day > day or other_day == day and order.get(other, 0) > order.get(path, 0)
@@ -227,7 +232,12 @@ def unanswered_letters(cfg: Settings) -> list:
             continue
         waiting.append((day, sender, path))
     named = referred_letters(cfg, [Path(path).name for _, _, path in waiting])
-    return [(day, sender, sender not in hosts and answers_outside(cfg, read(path))) for day, sender, path in waiting if Path(path).name not in named]
+    return [(day, sender, path, sender not in hosts and answers_outside(cfg, read(path))) for day, sender, path in waiting if Path(path).name not in named]
+
+
+def unanswered_letters(cfg: Settings) -> list:
+    """[(день, отправитель, переписка вне сети)] — для строки счёта."""
+    return [(day, sender, outside) for day, sender, _path, outside in waiting_letters(cfg)]
 
 
 UNANSWERED_MEMORY = Path("parallel-tasks") / "unanswered-letters.json"

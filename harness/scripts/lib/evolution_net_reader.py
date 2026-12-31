@@ -151,6 +151,7 @@ def read_tick(cfg: Settings) -> int:
     if code == OK and entered:
         code, _ = judge_pass(cfg, host_line(cfg), load_state(cfg))
     if code == OK:
+        show_letters(cfg)
         touch_mark()
     return code
 

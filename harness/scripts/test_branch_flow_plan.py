@@ -123,6 +123,87 @@ def case_count() -> None:
     check(plan.label(["hr.p"], cards) == "Вне плана" and plan.label(["hr.p", "hr.evo-new"], cards) == "План: Письма", "ветка знает свой пункт")
 
 
+def line_stand(statuses: dict) -> tuple:
+    """Четыре вехи по одному шагу: statuses — {карточка: статус}; шаг «Ш4» — без карточек."""
+    words = {"что": "Шаг", "даёт": "польза", "готово": "сделан"}
+    day = dt.date(2026, 12, 29)
+    data = {"начало": day, "шаг_карточки": {"hr.a": "Ш1", "hr.b": "Ш2", "hr.c": "Ш3"}, "шаги": {f"Ш{n}": words for n in range(1, 5)},
+            "этапы": [{"номер": n, "имя": f"Веха {n}", "срок": day, "шаги": [f"Ш{n}"]} for n in range(1, 5)]}
+    cards = {task: {"status": statuses.get(task, "plan"), "when": {"done": f"2026-12-{done}"}} for task, done in (("hr.a", 28), ("hr.b", 30), ("hr.c", 31))}
+    return data, cards
+
+
+def shown_line(data: dict, cards: dict, places=None, titles=lambda task, card: (task, None, None)) -> dict:
+    view = bp.Plan(data).view(cards, places or {}, {}, titles, dt.datetime(2026, 12, 30, 12).astimezone().timestamp())
+    names = [(view.get(key) or {}).get("имя") for key in ("прошлая", "сейчас", "дальше")]
+    return {**view, "линия": (*names, [stage["имя"] for stage in view["потом"]])}
+
+
+def case_line() -> None:
+    """Линия вех: закрылась текущая — всё сдвинулось само, прошлая всегда одна."""
+    line = shown_line(*line_stand({}))["линия"]
+    check(line == (None, "Веха 1", "Веха 2", ["Веха 3", "Веха 4"]), "закрытых вех нет — прошлой на линии нет", line)
+    view = shown_line(*line_stand({"hr.a": "test"}))
+    check(view["линия"] == ("Веха 1", "Веха 2", "Веха 3", ["Веха 4"]), "закрылась текущая веха — линия сдвинулась", view["линия"])
+    check((view.get("прошлая") or {}).get("закрыта") == "28.12", "веха закрыта днём последней задачи", view.get("прошлая"))
+    line = shown_line(*line_stand({"hr.a": "done", "hr.b": "done"}))["линия"]
+    check(line == ("Веха 2", "Веха 3", "Веха 4", []), "закрылась и следующая — прежняя прошлая ушла", line)
+    line = shown_line(*line_stand({"hr.a": "done", "hr.c": "done"}))["линия"]
+    check(line == ("Веха 3", "Веха 2", "Веха 4", []), "веха закрылась раньше своей очереди — она прошлая, а не следующая", line)
+
+    data, cards = line_stand({"hr.a": "done", "hr.b": "done", "hr.c": "done"})
+    cards["hr.b"]["when"] = {"tested": dt.date(2027, 1, 2)}
+    line = shown_line(data, cards)["линия"]
+    check(line == ("Веха 2", "Веха 4", None, []), "прошлая — закрытая последней, а не последняя в плане", line)
+
+    data, cards = line_stand({"hr.a": "done"})
+    data["этапы"][0]["шаги"] = ["Ш1", "Ш4"]
+    view = shown_line(data, cards)
+    check(view["линия"][:2] == (None, "Веха 1"), "пачка без задач не даёт вехе закрыться", view["линия"])
+    data["этапы"][1]["шаги"] = ["Ш2", "Ш1"]
+    taken = shown_line(data, cards)["дальше"]["шаги"][1].get("взят")
+    check(taken == {"веха": "Веха 1", "пачка": None}, "шаг, взятый другой вехой, назван её именем", taken)
+
+    data, cards = line_stand({"hr.a": "done"})
+    data["этапы"] = data["этапы"][:1]
+    data["шаг_карточки"]["hr.d"] = "Ш1"
+    cards["hr.d"] = {"status": "done"}
+    view = shown_line(data, cards)
+    check(view["линия"] == ("Веха 1", None, None, []), "единственная веха закрыта — осталась прошлой", view["линия"])
+    check((view.get("прошлая") or {"закрыта": "?"})["закрыта"] is None, "у одной задачи дня нет — веха закрыта без даты", view.get("прошлая"))
+    cards["hr.a"]["status"] = "wip"
+    line = shown_line(data, cards)["линия"]
+    check(line == (None, "Веха 1", None, []), "единственная веха в работе — она текущая", line)
+
+
+def case_states() -> None:
+    """Состояние — у каждой задачи, у ждущей сказано чего; доли пачки сходятся со счётом."""
+    data, _ = line_stand({})
+    tasks = [f"hr.t{n}" for n in range(100)]
+    data["шаг_карточки"] = dict.fromkeys(tasks, "Ш1")
+    cards = {task: {"status": "done" if n < 40 else "plan"} for n, task in enumerate(tasks)}
+    places = {task: "пишется" for task in tasks[40:50]} | {task: "слита" for task in tasks[50:65]}
+    cards["hr.t70"]["blocked"] = "ждёт ответа владельца"
+    cards["hr.t71"]["blocked"] = "ждёт слияния worktree-agent-ab0988155aaba3895"
+    first = shown_line(data, cards, places)["сейчас"]
+    step = first["шаги"][0]
+    check(step.get("доли") == {"сделано": 40, "делается": 10, "ждёт": 17, "не начата": 33}, "сотня задач: доли сходятся", step.get("доли"))
+    empty = shown_line(*line_stand({}))["потом"][1]["шаги"][0]
+    check(empty.get("доли") == {"сделано": 0, "делается": 0, "ждёт": 0, "не начата": 0}, "пустая пачка: доли нулевые", empty.get("доли"))
+    waits = {row["id"]: (row.get("состояние"), row.get("ждёт")) for row in step["задачи"]}
+    check(len(waits) == 60 and waits["hr.t50"] == ("ждёт", "проверки на работающей системе"), "ждущая задача говорит, чего ждёт", waits.get("hr.t50"))
+    check((waits["hr.t70"][1], waits["hr.t71"][1]) == ("ответа владельца", None),
+          "причина из карточки — словами, служебная не показана", (waits["hr.t70"], waits["hr.t71"]))
+    check(set(bp.STATES) == set(bp.PLACES), "у каждого места есть состояние")
+
+    names = {"hr.t50": "say() определена 42 раза", "hr.t51": "Поиск писем быстрее", "hr.t0": bp.NEW_LETTER, "hr.t1": bp.NEW_LETTER, "hr.t2": "Правка lib/git.py"}
+    step = shown_line(data, cards, places, lambda task, card: (names.get(task, "Дело"), None, None))["сейчас"]["шаги"][0]
+    coded = {row["id"]: row.get("без_названия") for row in step["задачи"]}
+    check((coded["hr.t50"], coded["hr.t51"]) == (True, False), "название из кода помечено, человеческое нет", coded)
+    done = step.get("готовые") or []
+    check(len(done) == 39 and done[-2:] == [f"{bp.NEW_LETTER}: 2", f"{bp.NO_NAME}: 1"], "сделанные без названия — одной строкой с числом", done[-3:])
+
+
 def case_mutations(plan: dict) -> None:
     """Сверка ловит перестановку шагов, подмену критерия и срока: судим своим же судом на испорченной копии спеки."""
     global paths, failures
@@ -155,6 +236,8 @@ def main() -> int:
         case_spec(plan)
         case_mutations(plan)
     case_count()
+    case_line()
+    case_states()
     print(f"ПЛАН НА КАРТЕ: путей {paths}, неудач {failures}")
     return 1 if failures else 0
 

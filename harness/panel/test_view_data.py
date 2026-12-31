@@ -7,6 +7,7 @@
   память     — поиск, запись, чужое имя; правка и набор — JSON со знаком записи, отказ с причиной;
   устройство — группы частями, поиск, счёт сходится с реестром;
   процессы   — числа те же, что на прежней странице; сбой одного блока остальных не роняет;
+  переписка  — серверы, ждущие ответа, лента порциями, поиск, письмо под маской; чужой номер и путь — отказ;
   настройки  — версия формата, имя копии, разделы управления названы только вошедшему;
   поля       — каждое поле, которое читает вид (harness/config/panel-manage-fields.txt), в ответах есть.
 
@@ -123,6 +124,31 @@ def tasks(root: Path) -> list:
     return [full, *rest]
 
 
+LEAKS = {"ключ": "ghp_" + "a1B2" * 9, "адрес": "203.0.113.77", "адрес IPv6": "2001:db8::7", "почта": "dev@firma.example",
+         "путь": "/etc/firma/token.txt", "сайт": "panel.firma-proba.ru", "ссылка": "https://firma.example/vhod?t=77",
+         "вход без приметы": "JHt9ZZAX-J6ke4Bv_" + "q2LmNo8RsTu3Wx", "ключ облака": "AKIA" + "Q7RT" * 4, "ключ репозитория": "glpat-" + "a1B2c3D4e5F6g7H8i9J0",
+         "строчный ключ": "k3j9x7q2m5p8w4z6" + "t1r0v3b7n9c2", "ключ за датой": "2026-12-31-" + "Q2w3E4r5T6y7U8i9" + "O0p1A2s3D4f5",
+         "база": "postgres://root:S3cretPw@db:5432/x", "чужой домен": "panel.kunde.de", "путь к секрету": "secrets/bot.token", "ключ в корне": "/server.key"}  # не-секрет: образцы пробы
+# Пароль узнаётся только по слову рядом: сам он — обычное слово.
+NAMED_LEAKS = {"пароль: Kot-Vaska77": "Kot-Vaska77", "пароль Kot-Vaska78": "Kot-Vaska78", "DB_PASSWORD=qwErty12": "qwErty12", "Authorization: Bearer abcdef123456": "abcdef123456",
+               "/vhod?t=Ab3dEf6hIj9k": "Ab3dEf6hIj9k"}  # не-секрет: образцы пробы
+PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nQyNTUx\n-----END OPENSSH PRIVATE KEY-----"  # не-секрет: образец пробы
+PLAIN = ("токенов: 500000", "scripts/check-secrets.sh", "worktree-agent-a64430602fb917bfc", "токен не нужен", "harness/panel/letters.py")
+LETTER_MAX = 16384          # EVOLUTION_MAX_ENTRY_BYTES: длиннее суд сети письмо не примет
+
+
+def letters() -> list:
+    """Сорок писем beta → alpha и по одному на каждый случай: ждущее, давнее, рассылка, чужой текст с утечками."""
+    base = {"вид": "письмо", "от": "beta", "кому": "alpha", "ответ": "", "ждёт": None}
+    rows = [{**base, "id": f"{i:016x}", "когда": 1_798_000_000 + i, "тема": f"Тема {i}", "текст": f"Текст письма {i}"} for i in range(40)]
+    return rows + [
+        {**base, "id": "a" * 16, "когда": 1_798_000_100, "от": "gamma", "кому": "beta", "ждёт": "сейчас", "тема": "Когда выпуск?", "текст": "слово " * 200 + "якорьпоиска " + "хвост " * 200},
+        {**base, "id": "b" * 16, "когда": 1_798_000_101, "кому": "gamma", "ждёт": "давно", "тема": "Старый вопрос", "текст": "Ответьте"},
+        {**base, "id": "c" * 16, "когда": 1_798_000_102, "вид": "рассылка", "от": "alpha", "кому": "все", "тема": "Вышла версия", "текст": "Обновитесь"},
+        {**base, "id": "d" * 16, "когда": 1_798_000_103, "от": "gamma", "тема": f"<b>Ключ</b> {LEAKS['ключ']}",
+         "текст": "<script>alert(1)</script>\n" + "\n".join(f"{name}: {value} конец" for name, value in LEAKS.items()) + "\n2026-12-29-project-krasnye-hvosta.md", "ответ": f"Смотрю {LEAKS['адрес']}"}]
+
+
 class Stand:
     """Своя копия всего, что панель читает и пишет: живых настроек, памяти и журналов стенд не касается."""
 
@@ -150,6 +176,7 @@ class Stand:
         write(root / "версия.json", {"коммит": "e23dfa198"})
         write(root / "карта.yaml", 'queue: []\nlines:\n  - id: h\n    tasks:\n      - {id: hr.proba, status: wip, title: "Поиск писем", when: {started: 2026-12-30}}\n')
         self.board()
+        self.letters()
         self.view()
         os.environ.update(
             HARNESS_CONF=str(root / "harness.conf"), HARNESS_INSTALL_CONF=str(root / "install.conf"), LOG_DIR=str(self.logs),
@@ -171,6 +198,10 @@ class Stand:
     def board(self, **fields) -> None:
         write(self.panel / "board.json", {"снято": moment(), "направление": "harness", "архив": 7, "беда": None,
                                           "колонки": ["очередь", "код", "живая проверка", "беклог"], "задачи": tasks(self.root), **fields})
+
+    def letters(self, rows=None, **fields) -> None:
+        write(self.panel / "server-letters.json", {"я": "alpha", "серверы": ["alpha", "beta", "gamma", "quiet"], "старше": 0,
+                                                   "письма": letters() if rows is None else rows, **fields})
 
     def view(self) -> None:
         rows = [cost_row("claude-session", ядро_ч=9.0, доля_ёмкости_проц=30.0, токены=5_000_000, доля_токенов_проц=80.0),
@@ -200,7 +231,8 @@ class Stand:
         self.owner = {"Cookie": f"{server.ИМЯ_ПРОПУСКА}={door.обменять(door.выдать_токен(OWNER), '1.1.1.1')}"}
 
     def ask(self, path: str, headers=None, body=None):
-        self.server.ЧАСТОТА_ЧТЕНИЯ.следы.clear()
+        for counter in (self.server.ЧАСТОТА_ЧТЕНИЯ, *(own for own, _ in self.server.OWN_RATES.values())):
+            counter.следы.clear()
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=90)
         try:
             conn.request("GET" if body is None else "POST", urllib.parse.quote(path, safe="/?=&%"), headers=headers or {},
@@ -230,14 +262,15 @@ class Stand:
 
 
 ADDRESSES = ["/karta", "/karta/hr.proba", "/karta/hr.proba/fajl?n=0", "/pamyat", "/pamyat?имя=ORDERS.md", "/ustrojstvo", "/processy"]
-SAID = ("hr.proba", "Поиск находит", "Спека пробы", "Слова владельца", "claude-session", "csrf")
+LETTERS = ["/perepiska", "/perepiska?лента=1", "/perepiska?письмо=" + "d" * 16]          # прежней страницы у них нет
+SAID = ("Когда выпуск", "gamma", "hr.proba", "Поиск находит", "Спека пробы", "Слова владельца", "claude-session", "csrf")
 
 
 @case("вход")
 def entry(stand: Stand) -> None:
     import new_view
     viewer = {"Cookie": f"{new_view.PASS_COOKIE}={new_view.issue_pass()}"}
-    for path in [*ADDRESSES, "/nastrojki", "/sostoyanie"]:
+    for path in [*ADDRESSES, *LETTERS, "/nastrojki", "/sostoyanie"]:
         for name, headers in (("без входа", {}), ("с поддельным входом", {"Cookie": "panel=x.y"}), ("по пропуску зрителя", viewer)):
             code, _, body = stand.ask(path, {**JSON, **headers})
             judge(code == 401 and not [word for word in SAID if word in body], f"{path} {name}: {code}")
@@ -379,6 +412,64 @@ def processes(stand: Stand) -> None:
     judge(lost["расходы"]["беда"] and lost["библиотека"]["записи"] and lost["проверки"]["таймеры"], "нет витрины — беда у расходов, остальное цело")
 
 
+@case("переписка")
+def server_letters(stand: Stand) -> None:
+    import letters as letters_module
+    import overview
+    code, body = stand.data("/perepiska")
+    rows = {row["имя"]: row for row in body["серверы"]}
+    judge(code == 200 and list(rows) == ["alpha", "gamma", "beta"] and body["я"] == "alpha", f"серверы: последний писавший первым, молчащий не назван: {list(rows)}")
+    judge((rows["alpha"]["писем"], rows["beta"]["писем"], rows["gamma"]["писем"]) == (42, 42, 3), "писем у каждого — в обе стороны")
+    judge([(rows[n]["ждут"], rows[n]["давно"]) for n in ("alpha", "beta", "gamma")] == [(0, 0), (1, 0), (0, 1)], "ждут ответа от получателя, давнее отдельно")
+    judge(body["устарел"] is False and datetime.fromisoformat(body["снято"]).tzinfo is not None, "время снимка с поясом")
+    code, feed = stand.data("/perepiska?лента=1&сервер=beta")
+    judge(code == 200 and len(feed["лента"]) == 30 and feed["раньше"] == 13 and [r["id"] for r in feed["лента"]][-3:] == ["a" * 16, "b" * 16, "c" * 16],
+          "порция — последние письма по порядку прихода, обе стороны и рассылка")
+    older = stand.data(f"/perepiska?лента=1&сервер=beta&до={feed['лента'][0]['id']}")[1]
+    judge(len(older["лента"]) == 13 and older["раньше"] == 0 and older["лента"][-1]["тема"] == "Тема 12", "следующая порция — без повтора и пропуска")
+    judge([r["id"] for r in stand.data("/perepiska?лента=1&ждут=1")[1]["лента"]] == ["a" * 16, "b" * 16], "ждущие ответа — одним списком")
+    found = stand.data("/perepiska?лента=1&искать=ЯкорьПоиска")[1]["лента"]
+    judge([r["id"] for r in found] == ["a" * 16] and "якорьпоиска" in found[0]["начало"] and found[0]["целиком"] is False, "поиск по тексту, видно найденное место")
+    judge(stand.data("/perepiska?лента=1&сервер=alpha&искать=якорьпоиска")[1]["лента"] == [], "поиск внутри одного сервера чужого не показывает")
+    code, body = stand.data("/perepiska?письмо=" + "d" * 16)
+    letter = body["письмо"]
+    judge(code == 200 and letter["текст"].startswith("<script>alert(1)</script>") and letter["тема"].startswith("<b>Ключ</b>"), "письмо — текстом как есть, разметку не исполняет страница")
+    seen = str(stand.data("/perepiska?лента=1")[1]) + str(body)
+    for name, value in LEAKS.items():
+        judge(value not in seen and f"{name}: {value}" not in seen, f"под маской: {name}")
+        judge(stand.data(f"/perepiska?лента=1&искать={urllib.parse.quote(value, safe='')}")[1]["лента"] == [], f"поиск спрятанного не подтверждает: {name}")
+    judge("2026-12-29-project-krasnye-hvosta.md" in letter["текст"], "имя письма с датой ключом не считается")
+    judge(letter["текст"].count("конец") == len(LEAKS), "маска закрывает только своё, соседние слова целы")
+    said = "\n".join([*NAMED_LEAKS, *PLAIN, PRIVATE_KEY])
+    stand.letters([{**letters()[-1], "тема": "Пароли", "текст": said, "ответ": ""}])
+    text = stand.data("/perepiska?письмо=" + "d" * 16)[1]["письмо"]["текст"]
+    for line, value in {**NAMED_LEAKS, "частный ключ": "QyNTUx"}.items():
+        judge(value not in text, f"под маской: {line.split(value)[0]}…")
+    judge(all(word in text for word in PLAIN), f"обычные слова целы: {[word for word in PLAIN if word not in text]}")
+    # Письмо пишет чужой сервер: текст, на котором образец маски идёт по кругу, остановил бы всю панель.
+    for piece in ("a", "+=", "aA=", "aA1-", ":", "a::", "::1.", "1.", "-", "a@", "/a", "ghp_a1B2", "пароль ", "x://", "-----BEGIN "):
+        started = time.thread_time()
+        letters_module._cover((piece * LETTER_MAX)[:LETTER_MAX], overview.cleaner())
+        spent = time.thread_time() - started
+        judge(spent < 0.5, f"маска письма из «{piece}» — {spent:.2f} с")
+    stand.letters()
+    for tail in ("письмо=../board.json", "письмо=..%2F..%2Fetc%2Fpasswd", "письмо=server-letters.json", "лента=1&до=нет", "лента=1&сервер=../x"):
+        code, body = stand.data(f"/perepiska?{tail}")
+        judge(code == 404 and bool(body.get("нет данных")), f"{tail}: {code}, причина словами")
+    judge(stand.ask("/perepiska", stand.owner, "{}")[0] == 404, "двери записи у переписки нет")
+    path = stand.panel / "server-letters.json"
+    os.utime(path, (time.time() - 3600,) * 2)
+    judge(stand.data("/perepiska")[1]["устарел"] is True, "читатель сети молчит час — снимок назван старым")
+    for text in ("{обрыв", "[1]", '{"письма": 7}'):
+        write(path, text)
+        code, body = stand.data("/perepiska")
+        judge(code == 503 and bool(body.get("нет данных")), f"снимок {text!r}: {code}, беда словами")
+    path.unlink()
+    code, body = stand.data("/perepiska")
+    judge(code == 200 and body["серверы"] == [] and "не состоит в сети" in body["почему"], "копия без писем: переписки нет, а не поломка")
+    stand.letters()
+
+
 @case("настройки")
 def controls(stand: Stand) -> None:
     import overview
@@ -398,7 +489,7 @@ def controls(stand: Stand) -> None:
     judge(stand.data("/sostoyanie")[1]["обновления"]["состояние"] == "есть новая версия", "сверка раз в сутки пишет в свой журнал — панель читает и его")
     judge("управление" not in overview.collect(), "зрителю разделы управления не названы")
     named = overview.collect(True)["управление"]
-    judge(named == ["board", "memory", "processes", "harness", "settings"], f"вошедшему названы все: {named}")
+    judge(named == ["board", "letters", "memory", "processes", "manager", "harness", "settings"], f"вошедшему названы все: {named}")
     os.rename(stand.panel / "board.json", stand.panel / "убрано")
     judge("board" not in overview.collect(True)["управление"], "доски у копии нет — раздела нет")
     write(stand.panel / "board.json", "{обрыв")
@@ -416,7 +507,8 @@ def controls(stand: Stand) -> None:
 
 
 SHOTS = {"nastrojki": "/nastrojki", "sostoyanie": "/sostoyanie", "karta": "/karta", "zadacha": "/karta/hr.proba", "bumaga": "/karta/hr.proba/fajl?n=0",
-         "pamyat": "/pamyat", "zapis": "/pamyat?имя=ORDERS.md", "ustrojstvo": "/ustrojstvo", "processy": "/processy"}
+         "pamyat": "/pamyat", "zapis": "/pamyat?имя=ORDERS.md", "ustrojstvo": "/ustrojstvo", "processy": "/processy",
+         "perepiska": "/perepiska", "lenta": "/perepiska?лента=1", "pismo": "/perepiska?письмо=" + "d" * 16}
 
 
 @case("поля")
@@ -434,7 +526,7 @@ def fields_read(stand: Stand) -> None:
     judge(not lost, f"каждое поле, которое читает вид, служба отдаёт: {lost[:12]}")
 
 
-SNAPSHOTS = {"панель": ("board.json", "live-map*.json"), "логи": ("process-dispatcher-view.json", "process-runs.jsonl", "tokens-daily.json")}
+SNAPSHOTS = {"панель": ("board.json", "live-map*.json", "server-letters.json"), "логи": ("process-dispatcher-view.json", "process-runs.jsonl", "tokens-daily.json")}
 
 
 def show(port: int, root: Path) -> int:

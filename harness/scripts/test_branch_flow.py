@@ -335,6 +335,14 @@ def case_successor(s: Stand) -> None:
     check(not s.look()["вернулись"], "ветка со своим неслитым коммитом — преемница")
 
 
+def case_mask(s: Stand) -> None:
+    """Название задачи и причина ожидания — чужой текст: ключ, адрес, почта и путь к файлу на страницу не едут."""
+    key = "ghp_" + "a1B2" * 9  # не-секрет: образец пробы
+    said = branch_flow.scrubbed({"план": [{"имя": f"Ключ {key} на 203.0.113.77", "ждёт": "файла /etc/harness/secrets/bot.token от dev@firma.example"}]}, branch_flow.make_scrub({}))
+    check(not [word for word in (key, "203.0.113.77", "/etc/", "bot.token", "dev@") if word in str(said)], "ключ, адрес, путь и почта закрыты", said)
+    check(branch_flow.make_scrub({})("ветка fix/a и scripts/lib/a.py, https://a.example/b/c") == "ветка fix/a и scripts/lib/a.py, https://a.example/b/c", "ветка, путь в проекте и ссылка целы")
+
+
 def case_delay(s: Stand) -> None:
     """Описания не будет сейчас — сказано почему, а не «готовится»."""
     s.branch("b1", "Поиск: быстрый путь", "hr.one")

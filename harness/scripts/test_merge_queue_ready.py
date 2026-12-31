@@ -13,6 +13,12 @@
   г6 отметку грязного дерева и неизвестной зависимости не принимают;
   г7 битая отметка не роняет дежурного: соседняя подана, о битой — тревога;
   г8 две ветки ждут друг друга дольше срока — по одной тревоге на ветку, отметки целы;
+  г9 ветка уже в заявках, отмечена с --после — снята из заявок и ждёт зависимость, срочная тоже;
+  г10 отметка на новую вершину, пока прежняя в пачке, — цела; прежняя слита — новая подана;
+  г11 заявка вернулась от убитого слиятеля или лежит в держатся/ — отметка с --после снимает и её, сразу;
+  г12 новая вершина — тот же коммит с правкой (--amend): не принята за слитую;
+  г13 прежняя вершина ждёт rb-веткой — новая подаётся после её итога;
+  г14 ручной подаче, чью заявку сняла отметка, сказано об отметке, а не о стоящей очереди;
   в1 код 4: помеха стоит — ветка лежит, ворота зря не идут; помеха ушла — возврат и слияние сами;
   в2 код 4 больше предела возвратов — обычный отказ; красные ворота и конфликт не возвращаются;
   в3 слиятель дважды умер на заявке — она судится одна; умер и на одной — итог 6;
@@ -36,6 +42,7 @@
 """
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -200,6 +207,125 @@ def case_ready_refused(tmp: Path) -> None:
     dirty, _, _ = s.queue(branch, "--готова")
     mq.check("г6: неизвестная зависимость 2, сама себя 2, грязное дерево 5, отметок нет",
              (2, 2, 5, []), (unknown, itself, dirty, marks(s)))
+
+
+def ended_merged(s: mq.Stand, branch: str) -> None:
+    """Итог «слито» в журнале очереди — как его пишет слиятель."""
+    data = {"ветка": branch, "итог": "слито", "красные": [], "пачка": {"id": "п1"}}
+    with (s.logs / "merge-queue.jsonl").open("a", encoding="utf-8") as out:
+        out.write(json.dumps({"ts": dt.datetime.now().astimezone().isoformat(), "event": "mq.слито", "data": data},
+                             ensure_ascii=False) + "\n")
+
+
+def case_ready_queued_waits(tmp: Path) -> None:
+    # Поломка: заявка, что уже ждёт, становится срочной или сливается раньше ветки, которую ей назвали.
+    print("г9) ветка уже в заявках, отмечена с --после")
+    for name, keys in (("g9", ()), ("g9f", ("--первой",))):
+        s = stand(tmp, name)
+        first, _, _ = helper(s, f"{name}a", "a.txt")
+        second, where, _ = helper(s, f"{name}b", "b.txt")
+        mq.write_request(s, "заявки", second, where)
+        with mq.HeldLock(s):
+            s.queue(second, "--готова", "--после", first, *keys, HEARTBEAT_DIR=str(s.base / "beats"))
+            duty(s)
+        mq.check(f"г9: {name} — из заявок снята, отметка ждёт зависимость", ([], [first]),
+                 (mq.mq_names(s, "заявки"), [mark["после"] for mark in marks(s)]))
+        s.queue(first)
+        duty(s)
+        mq.check(f"г9: {name} — зависимость слита, слита и она", ("b.txt-%sb\n" % name, []), (s.read("b.txt"), marks(s)))
+
+
+def case_ready_new_tip_in_pack(tmp: Path) -> None:
+    # Поломка: отметка на новую вершину снята, потому что прежняя вершина той же ветки в пачке.
+    print("г10) отметка на новую вершину, пока прежняя в пачке")
+    s = stand(tmp, "g10")
+    branch, where, old = helper(s, "g10", "a.txt")
+    s.change(where, "b.txt", "новая вершина\n", "правка после заявки")
+    mq.write_request(s, "взяты", branch, where, orig_sha=old, слиятель=os.getpid())
+    s.queue(branch, "--готова")
+    with mq.HeldLock(s):
+        duty(s)
+    mq.check("г10: отметка цела, тревоги нет", (1, []), (len(marks(s)), alerts(s, "--key=merge-queue:ready:")))
+    (mq.mq_dir(s, "взяты") / mq.mq_names(s, "взяты")[0]).unlink()
+    ended_merged(s, branch)
+    duty(s)
+    mq.check("г10: прежняя слита — новая подана и слита", ("новая вершина\n", []), (s.read("b.txt"), marks(s)))
+
+
+def case_ready_after_returned(tmp: Path) -> None:
+    # Поломка: заявка убитого слиятеля помнит вершину забора, а лежащую очередь возвращает сама — ветка едет
+    # раньше названной ей зависимости; до хода дежурного её забирает любой слиятель.
+    print("г11) заявка вернулась от убитого слиятеля или лежит, ветка отмечена с --после")
+    for name, sub, fields in (("g11o", "заявки", {}), ("g11h", "держатся", {"причина": "мешают-правки", "мешают": []})):
+        s = stand(tmp, name)
+        first, _, _ = helper(s, f"{name}a", "a.txt")
+        second, where, old = helper(s, f"{name}b", "b.txt")
+        mq.write_request(s, sub, second, where, orig_sha=old, **fields)
+        s.change(where, "b.txt", "новая вершина\n", "правка после забора")
+        s.queue(second, "--готова", "--после", first)
+        mq.check(f"г11: {name} — заявка снята самой отметкой", [], mq.mq_names(s, sub))
+        duty(s)
+        mq.check(f"г11: {name} — раньше зависимости не слита, отметка цела", ("b0\n", [first]),
+                 (s.read("b.txt"), [mark["после"] for mark in marks(s)]))
+
+
+def case_ready_amended_in_pack(tmp: Path) -> None:
+    # Поломка: темы коммитов уже в master, и отметка на исправленную той же темой вершину снята молча.
+    print("г12) прежняя вершина слита, новая — тот же коммит с правкой")
+    for name, moved in (("g12", False), ("g12m", True)):
+        s = stand(tmp, name)
+        branch, where, old = helper(s, name, "a.txt")
+        mq.write_request(s, "взяты", branch, where, orig_sha=old, слиятель=os.getpid())
+        mq.Stand.write(where, "b.txt", "исправлено\n")
+        mq.git(where, "add", "b.txt")
+        mq.git(where, "commit", "-q", "--amend", "--no-edit")
+        s.queue(branch, "--готова")
+        mq.git(s.proj, "merge", "-q", "--ff-only", old)
+        (mq.mq_dir(s, "взяты") / mq.mq_names(s, "взяты")[0]).unlink()
+        ended_merged(s, branch)
+        if moved:
+            s.change(where, "c.txt", "без отметки\n", "правка после отметки")
+        duty(s)
+        if moved:
+            mq.check("г12: сдвинулась после отметки — сказано, отметка цела", (1, 1),
+                     (len(alerts(s, "--key=merge-queue:ready:")), len(marks(s))))
+        else:
+            mq.check("г12: правка той же темой слита, отметки нет", ("исправлено\n", []), (s.read("b.txt"), marks(s)))
+
+
+def case_ready_while_rebased(tmp: Path) -> None:
+    # Поломка: ветка и её rb-ветка едут обе: прежние коммиты судятся дважды.
+    print("г13) прежняя вершина перенесена в rb-ветку и ждёт, новая отмечена")
+    s = stand(tmp, "g13")
+    branch, where, old = helper(s, "g13", "a.txt")
+    rebased = "rb-" + branch.removeprefix("worktree-agent-")
+    mq.git(s.proj, "branch", rebased, old)
+    s.change(where, "b.txt", "новая вершина\n", "правка после заявки")
+    mq.write_request(s, "заявки", rebased, Path(""), дерево="")
+    s.queue(branch, "--готова")
+    with mq.HeldLock(s):
+        duty(s)
+        mq.check("г13: в заявках одна rb-ветка, отметка ждёт", ([rebased], 1),
+                 ([mq.read_json(mq.mq_dir(s, "заявки") / name)["ветка"] for name in mq.mq_names(s, "заявки")], len(marks(s))))
+    duty(s)
+    duty(s)
+    mq.check("г13: rb слита — слита и новая вершина", ("новая вершина\n", []), (s.read("b.txt"), marks(s)))
+
+
+def case_ready_takes_manual(tmp: Path) -> None:
+    # Поломка: ждущей подаче сказано «очередь не двигалась», хотя её заявку сняла отметка.
+    print("г14) ручная подача, чью заявку сняла отметка")
+    s = stand(tmp, "g14")
+    first, _, _ = helper(s, "g14a", "a.txt")
+    second, _, _ = helper(s, "g14b", "b.txt")
+    with mq.HeldLock(s, pulse=True):
+        waiting = mq.spawn(s, second, "--json")
+        mq.wait_for(lambda: mq.mq_names(s, "заявки"), 60)
+        s.queue(second, "--готова", "--после", first, "--первой")
+        code, data, said = mq.collect(waiting)
+    mq.check("г14: код 8, причина — отметка, не стоящая очередь и не код ветки", (8, "снята отметкой", True, False),
+             (code, data.get("причина"), first in said, "не двигалась" in said))
+    mq.check("г14: отметка ждёт зависимость", [first], [mark["после"] for mark in marks(s)])
 
 
 def case_ready_poisoned(tmp: Path) -> None:
@@ -656,7 +782,8 @@ def case_urgent_duty_busy(tmp: Path) -> None:
 
 
 CASES = (case_ready_submitted, case_ready_after, case_ready_moved, case_ready_red, case_ready_idle,
-         case_ready_refused, case_ready_poisoned, case_ready_deadlock,
+         case_ready_refused, case_ready_queued_waits, case_ready_new_tip_in_pack, case_ready_after_returned,
+         case_ready_amended_in_pack, case_ready_while_rebased, case_ready_takes_manual, case_ready_poisoned, case_ready_deadlock,
          case_blocked_returns, case_blocked_limits, case_orphan_returns,
          case_drought, case_drought_packs, case_no_drought, case_duty_free_while_merging,
          case_urgent_at_once, case_urgent_cuts_young, case_urgent_cuts_selection, case_urgent_spares_old,
