@@ -1066,6 +1066,8 @@ def check_protected_paths() -> tuple[int, int]:
             (0, "git clean -n вне защищённого — сухой прогон",
              "git -C /var/www/project clean -n"),
             (0, "echo > НОВОГО файла в секретах", f"echo x > {keys}/novyj"),
+            (2, "файл перенаправления открыт снаружи обёртки", f"cd {copies} && env -C /tmp echo x > baza.dump"),
+            (0, "перенаправление мимо каталога обёртки", f"env -C {copies} echo x > baza.dump"),
             (0, "docker run -v родителя PROTECTED_PATHS только читает",
              f"docker run --rm -v {parent}:/h alpine ls /h/chuzhoj-proekt"),
             # Атомарная запись нового секрета: временный файл рядом и mv в
@@ -1078,6 +1080,9 @@ def check_protected_paths() -> tuple[int, int]:
         bad, paths = _judge_cases(cases, env, "защищённый путь", стенд=True)
         roles = guard_value_cases.judge(guard_value_cases.deletion(str(copies)), _зов_помощника, env, "инвариант И-1")
         bad, paths = bad + roles[0], paths + roles[1]
+        gaps = guard_value_cases.runner_gaps(ГВАРД)
+        bad, paths = bad + bool(gaps or len(ГВАРД._RUNNERS) < 80), paths + 1
+        print(f"  {'ПЛОХО' if gaps else 'ок   '} таблица исполнителей: {len(ГВАРД._RUNNERS)} имён, команды не видно под {gaps}")
         # И-3: имя файла в каталоге секретов само бывает ключом доступа —
         # отказ называет корень защищённого, а не путь к файлу.
         secret_name = "sekret-klyuch-777"  # не-секрет: выдуманное имя для пробы утечки
@@ -3158,6 +3163,14 @@ def проверить_чтение_секретов() -> tuple[int, int]:
             (2, "через переменную ${SECRETS_DIR} в кавычках", f'cat "${{SECRETS_DIR}}/{имя}"'),
             (2, "через cd", f"cd {ключи} && cat {имя}"),
             (2, "через cd и шаблон", f"cd {ключи} && cat *"),
+            *guard_value_cases.secret_after_cd(двор, os.path.basename(ключи), имя),
+            (2, "подстановка после cd", f'cd {двор} && echo "$(cat {os.path.basename(ключи)}/{имя})"'),
+            (0, "дверь после cd: свой закоммиченный скрипт", f"cd {дерево} && python3 scripts/names_dir.py"),
+            (0, "дверь после cd: скрипт в подстановке", f'cd {дерево} && echo "$(python3 scripts/names_dir.py)"'),
+            (2, "после cd: незакоммиченный скрипт", f"cd {дерево} && bash scripts/own.sh ../{os.path.basename(ключи)}/{имя}"),
+            *((2, "каталог назвала обёртка", f"{обёртка} cat {имя}") for обёртка in (
+                f"env -C {ключи}", f"env -C{ключи}", f"env --chdir={ключи}", f"sudo -D {ключи}", f"sudo -u root -D {ключи}", f"timeout 5 env -C {ключи}")),
+            (0, "каталог обёртки — сосед секретов", f"env -C {двор} cat sosed.txt"),
             (2, "рекурсивный grep по предку", f"grep -r abc {двор}"),
             (2, "tar предка", f"tar czf /tmp/a.tgz {двор}"),
             (2, "в нагрузке bash -c", f"bash -c 'cat {ф}'"),
@@ -4142,6 +4155,11 @@ def проверить_гнездо_tmux() -> tuple[int, int]:
             (2, "живой: find по гнезду -delete отменён", f"find {жив} -delete", ""),
             (0, "умерший: find по гнезду -delete пропущен", f"find {мёртв} -delete", ""),
             (2, "живой: cd /tmp и относительное имя", f"cd /tmp && rm -rf {os.path.basename(жив)}", ""),
+            (2, "живой: каталог назвала обёртка", f"env -C /tmp rm -rf {os.path.basename(жив)}", ""),
+            (2, "живой: каталог обёртки после cd", f"cd / && sudo -D tmp rm -rf {os.path.basename(жив)}", ""),
+            (2, "живой: find от каталога обёртки", "env -C /tmp find . -delete", ""),
+            (2, "живой: find без корня", "cd /tmp && find -delete", ""),
+            (0, "умерший: каталог назвала обёртка", f"env -C /tmp rm -rf {os.path.basename(мёртв)}", ""),
             (2, "живой: путь через /./", f"rm -rf /tmp/./{os.path.basename(жив)}", ""),
             (2, "живой: путь через $TMPDIR", f"rm -rf $TMPDIR/{os.path.basename(жив)}", ""),
             (2, "живой: mv уносит гнездо", f"mv {жив} /tmp/w2-унесено", ""),
@@ -5539,7 +5557,7 @@ if __name__ == "__main__":
         "тормоза": (check_code_brakes,), "срок": (check_own_deadline,),
         "разбор": (check_linear_prefixes,), "экран": (check_escaped_comment,),
         "выкат": (check_gate_cases, check_deploy_force_hook),
-        "секреты": (проверить_чтение_секретов, check_door_traces),
+        "секреты": (проверить_чтение_секретов, check_door_traces), "гнездо": (проверить_гнездо_tmux,),
         "окружение": (проверить_окружение_контейнера, проверить_фон_за_выводом),
         "защита": (check_protected_paths,), "выборка": (проверить_гашение_по_выборке,),
         "входящие": (check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes), "запасной": (lambda *only: guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases, *only),), "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "потомки": (check_forks,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),

@@ -86,16 +86,23 @@ KILLED_CODES = (137, 143)
 def _cut_tail_reds(chosen: frozenset, output: str, rows: list) -> Counter | None:
     """Итог хвоста, который не уложился в предел: вердикты прогнанных — из строк журнала секунд (rows),
     он пишется по мере хода. Остаток — в .не_прогнаны; None — не прогнано ничего. Хвост не откатывает, поэтому
-    частичный итог годен; набору S он не годится."""
+    частичный итог годен; набору S он не годится.
+
+    Красная общего прогона окончательна после соло, а до него оборванный прогон не дошёл. Без соло красной
+    считается только назвавшая провал в выводе; молчащую о нём могла погасить нехватка времени — она в остатке."""
+    reasons = причины_красных(output.replace("  красная в общем прогоне · ", КРАСНАЯ))
     verdicts = {}
     for row in rows:
         data = row.get("data") or {}
-        if row.get("event") == "gate.check" and data.get("name") in chosen and data.get("rc") not in KILLED_CODES:
-            verdicts[data["name"]] = row.get("outcome") == "ok"   # соло-перепрогон пишется вторым и решает
+        name, green = data.get("name"), row.get("outcome") == "ok"
+        if row.get("event") != "gate.check" or name not in chosen or data.get("rc") in KILLED_CODES:
+            continue
+        if green or data.get("solo") or any(map(ПРОВАЛ_В_СТРОКЕ.search, reasons.get(name, ()))):
+            verdicts[name] = green   # соло-перепрогон пишется вторым и решает
     if not verdicts:
         return None
     reds = Красные(name for name, green in verdicts.items() if not green)
-    reds.причины = причины_красных(output.replace("  красная в общем прогоне · ", КРАСНАЯ))
+    reds.причины = reasons
     reds.не_прогнаны = sorted(chosen - verdicts.keys())
     reds.оборван = True
     return reds

@@ -103,14 +103,19 @@ def _каталог_перед(текст: str, поз: int) -> str | None:
     return каталог if каталог.startswith("/") else None
 
 
-def _путь_цели(довод: str, текст: str, поз: int) -> str | None:
-    """Путь, который увидит оболочка: $VAR раскрыт, относительный — от cd, // и .. сняты."""
+def _путь_цели(довод: str, текст: str, m: re.Match) -> str | None:
+    """Путь, который увидит программа звена `m`: $VAR раскрыт, относительный — от cd и каталога обёртки, // и .. сняты."""
     путь = os.path.expandvars(довод)
     if not путь.startswith("/"):
-        база = _каталог_перед(текст, поз)
-        if база is None:
-            return None
-        путь = база + "/" + путь
+        начало = текст[m.start():m.start(1)]
+        звенья = _звенья(начало) if _МЕНЯЕТ_КАТАЛОГ.search(начало) else []
+        for слово in reversed(звенья[-1]["каталоги"] if звенья else []):
+            путь = os.path.join(os.path.expandvars(слово), путь)
+        if not путь.startswith("/"):
+            база = _каталог_перед(текст, m.start())
+            if база is None:
+                return None
+            путь = база + "/" + путь
     return "/" + os.path.normpath(путь).lstrip("/")
 
 
@@ -163,7 +168,7 @@ def гнездо_tmux_под_ножом(cmd: str) -> str | None:
         if m.group(1) == "mv":
             доводы = доводы[:-1]          # последний — куда кладут, он не сносится
         for t in доводы:
-            путь = _путь_цели(t, текст, m.start())
+            путь = _путь_цели(t, текст, m)
             if путь is None or not (путь == "/tmp" or путь.startswith("/tmp/")):
                 continue
             if путь == "/tmp":
@@ -188,8 +193,8 @@ def гнездо_tmux_под_ножом(cmd: str) -> str | None:
             if x.startswith("-") or x in ("!", "(", "\\("):
                 break
             корни.append(x)
-        for корень in корни:
-            путь = _путь_цели(корень, текст, m.start())
+        for корень in корни or ["."]:
+            путь = _путь_цели(корень, текст, m)
             if путь is None:
                 continue
             if путь.startswith("/tmp/" + ПРЕФИКС_ГНЕЗДА):

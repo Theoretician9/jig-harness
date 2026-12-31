@@ -223,7 +223,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--дослужить", action="store_true", dest="duty")
     parser.add_argument("--первой", action="store_true", dest="first",
-                        help="срочная: встаёт в голову очереди и прерывает молодую пачку")
+                        help="срочная: встаёт в голову очереди, едет одна и прерывает молодую пачку")
     parser.add_argument("--доставить-ключи", nargs=2, metavar=("SHA_ДО", "SHA_ПОСЛЕ"), dest="deliver",
                         help="разовый проход ключей образца для уже влитого изменения, без слияния")
     parser.add_argument("--без-предпроверки", metavar="ПРИЧИНА", dest="skip_presubmit",

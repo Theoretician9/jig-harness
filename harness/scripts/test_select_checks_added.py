@@ -32,6 +32,8 @@ CHECK = "устройство"
 ADDED_GATES = f'проверка "{CHECK}" python3 scripts/check-registry.py\n'
 ADDED_FILES = {"scripts/check-registry.py": "print('реестр')\n"}
 ADDED_TRAIN = "новые_файлы_судят:\n  - scripts/check-registry.py\n"
+LIVE_TRAIN = HERE.parent / "harness" / "config" / "release-train.yaml"
+MUTATIONS_CHECK = "пробы без мутаций"
 STALE_TRAIN = "новые_файлы_судят:\n  - scripts/no-such-check.py\n"
 
 checked = failed = 0
@@ -56,15 +58,25 @@ def load_subject():
     return module
 
 
-def stand(sc, root: Path, train_tail: str) -> Path:
+def live_rule(sc) -> tuple[str, dict, str]:
+    """Боевой список `новые_файлы_судят:` на стенде: (объявления его проверок из gates.sh, их файлы, сам список)."""
+    judges = sc.load_yaml(LIVE_TRAIN)["новые_файлы_судят"]
+    gates = (HERE / "gates.sh").read_text(encoding="utf-8")
+    declared = [c for c in sc.parse_checks(gates) if sc.check_file(c.words) in judges]
+    return ("".join(f'проверка "{c.name}" {" ".join(c.words)}\n' for c in declared),
+            {file: "" for file in judges},
+            "новые_файлы_судят:\n" + "".join(f"  - {file}\n" for file in judges))
+
+
+def stand(sc, root: Path, train_tail: str, gates: str = ADDED_GATES, files: dict = ADDED_FILES) -> Path:
     """Основа — коммит на master; ветки added, renamed, modified — по одному коммиту от неё."""
-    sc.make_stand(root, gates=sc.STAND_GATES + ADDED_GATES, train=sc.STAND_TRAIN + train_tail)
-    sc.make_files(root, ADDED_FILES)
+    sc.make_stand(root, gates=sc.STAND_GATES + gates, train=sc.STAND_TRAIN + train_tail)
+    sc.make_files(root, files)
     sc.git_in(root, "init", "-q", "-b", "master")
     sc.git_in(root, "add", "-A")
     sc.git_in(root, "commit", "-q", "-m", "основа")
     branches = {
-        "added": lambda: (root / "scripts/new_thing.py").write_text("X = 1\n", encoding="utf-8"),
+        "added": lambda: (root / "scripts/test_new_thing.py").write_text("X = 1\n", encoding="utf-8"),
         "renamed": lambda: (root / "scripts/zeta.py").rename(root / "scripts/zeta_new.py"),
         "modified": lambda: (root / "scripts/zeta.py").write_text("print('z2')\n", encoding="utf-8"),
     }
@@ -83,11 +95,11 @@ def pick(root: Path, branch: str, *extra: str) -> tuple[int, list, str]:
     return proc.returncode, [n for n in proc.stdout.strip().split("|") if n], proc.stderr
 
 
-def picked(root: Path, branch: str, *extra: str) -> bool:
+def picked(root: Path, branch: str, *extra: str, name: str = CHECK) -> bool:
     code, names, err = pick(root, branch, *extra)
     if code:
         print(f"        код {code}: {err.strip()}")
-    return code == 0 and CHECK in names
+    return code == 0 and name in names
 
 
 def main() -> int:
@@ -116,6 +128,15 @@ def main() -> int:
         code, _, err = pick(stale, "added", "--прямые")
         check("5 ключ без проверки с таким файлом — код 2 и имя", (2, True),
               (code, "scripts/no-such-check.py" in err))
+
+        print("── боевой список ──")
+        gates, files, train = live_rule(sc)
+        live = stand(sc, base / "боевой-список", train, gates, files)
+        for keys in ((), ("--прямые",)):
+            check(f"6 БОЛЬНОЙ: добавлена проба{' ' + keys[0] if keys else ''} — «{MUTATIONS_CHECK}» выбраны", True,
+                  picked(live, "added", *keys, name=MUTATIONS_CHECK))
+        check("7 проба только изменена — «пробы без мутаций» не выбраны", False,
+              picked(live, "modified", "--прямые", name=MUTATIONS_CHECK))
 
     print(f"проверено {checked}, плохих {failed}")
     return 1 if failed else 0

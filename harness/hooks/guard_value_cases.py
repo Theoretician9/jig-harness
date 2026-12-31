@@ -38,8 +38,80 @@ def deletion(root: str) -> list[tuple[str, int, str]]:
         ("o", 0, f'B={root}; cp "$B/f" /tmp/x'),
         ("h", 0, 'B=/tmp/q; bash -c "rm -rf \\"$B\\""'),
         ("o", 0, 'timeout 60 bash -c "until test -f \\"/tmp/a\\"; do sleep 1; done"'),
-        *_unseen(root),
+        *_unseen(root), *_wrapped_place(root), *_runners(root),
     ]
+
+
+def _wrapped_place(root: str) -> list[tuple[str, int, str]]:
+    """Каталог команды назвала обёртка: env -C, sudo -D, systemd-run. Судится, как после cd."""
+    above, name = os.path.split(root)
+    wrappers = (
+        f"env -C {root}", f"env --chdir={root}", f"env --chdir {root}", f"env --chd={root}", f"env -C{root}", f"env -iC {root}", f"env -C '{root}'", f"/usr/bin/env -u X -C {root}",
+        f"sudo -D {root}", f"sudo --chdir={root}", f"sudo -nD {root}", f"sudo -u root -D{root}", f"sudo A=1 -D {root}", f"env -C /tmp -C {root}", f"env -C /tmp env -C {root}",
+        f"env -C {above} env -C {name}", f"sudo env -C {root}", f"timeout 5 env -C {root}", f"cd {above} && env -C {name}", f"cd {above}; sudo --chdir=./{name}",
+        f"systemd-run --working-directory={root}", f"systemd-run --working-directory {root}", f"systemd-run --scope -p WorkingDirectory={root}",
+        f"systemd-run -p WorkingDirectory=/tmp --property=WorkingDirectory={root}", f"sudo systemd-run -pWorkingDirectory=-{root}", f'D={root}; env -C "$D"', f"env -C $(echo {root})")
+    bad = (
+        *(f"{wrapper} rm -rf a" for wrapper in wrappers), f"env -C {root} find . -delete", f"sudo -D {root} mv a /tmp/x", f"env -C {root} git clean -fdx",
+        f'env --"chdir"={root} bash -c "rm -rf a"', f"env --c {root} rm -rf a",
+        # Без корня find обходит текущий каталог.
+        f"cd {root} && find -delete", f"cd {root} && find -type f -mtime +3 -delete", f"env -C {root} find -name a -exec rm {{}} +",
+        f"env -C {root} bash -c 'rm -rf a'", f"sudo -D {root} su -c 'rm -rf a'", f"env -C {root} bash <<'E'\nrm -rf a\nE", f"echo 'rm -rf a' | env -C {root} bash",
+        f"echo a | xargs env -C {root} rm -rf", f"for d in /tmp {root}; do env -C $d rm -rf a; done", f"env -C {above} rm -rf {name}/a",
+        # Подстановку раскрывает оболочка снаружи обёртки, и на следующее звено каталог не переходит.
+        f'cd {root} && env -C /tmp echo "$(rm -rf a)"', f'cd {root} && env -C /tmp echo "$(rm -rf $NEIZV)"', f'cd {root} && env -C /tmp rm -rf "$(pwd)/a"', f"cd {root} && env -C /tmp true && rm -rf a")
+    good = (
+        "cd /tmp/proba && find -delete", f"cd {root} && find -type f", "env -C /tmp/proba rm -rf a", "env --chdir=/tmp/proba rm -rf a", "sudo -D /tmp/proba rm -rf a", "systemd-run --working-directory=/tmp/proba rm -rf a", "env -C /tmp/proba bash -c 'rm -rf a'",
+        'D=$(mktemp -d); env -C "$D" rm -rf a', f"env -C {root} ls", f"env -C {root} tar -czf /tmp/x.tgz .", f"env -C {root} true; rm -rf /tmp/a", "env -C /srv/app git status", "sudo -nu root ls /srv")
+    return [*(("o", 2, text) for text in bad), *(("o", 0, text) for text in good)]
+
+
+def _runners(root: str) -> list[tuple[str, int, str]]:
+    """Команду запускает чужая программа: словами, строкой, из входа, под новым корнем. Всю таблицу проходит runner_gaps."""
+    wipe, above, name = f"rm -rf {root}/a", *os.path.split(root)
+    bad = (
+        f"env -S '{wipe}'", f"env -S'{wipe}'", f"env --split-string='{wipe}'", f"env -iS '{wipe}'", f"env -S '-C {root} rm -rf' a", f"env -S '-u X {wipe}'",
+        f"unshare {wipe}", f"unshare -r -m -- {wipe}", f"unshare --setuid 0 {wipe}", f"unshare --wd={root} rm -rf a", f"unshare -w {root} bash -c 'rm -rf a'",
+        f"nsenter -t 1 -m {wipe}", f"nsenter --target 1 sh -c '{wipe}'", f"nsenter -t 1 --wd={root} rm -rf a",
+        # Под новым корнем: и прежний путь, и путь снаружи корня; где встанет относительный, не видно.
+        f"chroot / {wipe}", f"chroot --userspec=0:0 / sh -c '{wipe}'", f"chroot {root} rm -rf /a", f"chroot {above} sh -c 'rm -rf /{name}/a'", f"chroot {root} rm -rf a", f"unshare --root={root} rm -rf /a",
+        f"runuser -u x -- {wipe}", f"runuser x -c '{wipe}'", f"runuser -l x --command='{wipe}'", f"su - x -c '{wipe}'", f"su -c'{wipe}'", f"su x -- -c '{wipe}'", f"pkexec --user x {wipe}",
+        f"setpriv --reuid 0 {wipe}", f"sudo unshare {wipe}", f"unshare nsenter -t 1 {wipe}", f"cd {root} && unshare rm -rf a", f"watch -n 1 '{wipe}'", f"parallel rm -rf ::: {root}/a", f"echo {root}/a | parallel rm -rf",
+        f"fd x /tmp -x {wipe}", f"busybox sh -c '{wipe}'", f"bash -o errexit -c '{wipe}'", f"tmux new -d -s x '{wipe}'", f"trap '{wipe}' EXIT", f"echo '{wipe}' | at now", f"unshare bash <<< '{wipe}'",
+        # Знакомая обёртка: ключ не того вида, связка, ключ, которого таблица не знает.
+        f"command -p {wipe}", f"sudo --command-timeout 5 {wipe}", f"flock -nc '{wipe}' /tmp/l", f"flock /tmp/l -nc '{wipe}'", f"sudo --novyj-klyuch 5 {wipe}", f"nohup env -i {wipe}",
+        f"stdbuf --novyj x {wipe}", f"X=$(date) unshare {wipe}", f"case a in a) ksh -c '{wipe}';; esac",
+        f"unshare bash <<'E'\n{wipe}\nE")
+    good = (
+        "env -S 'rm -rf /tmp/a'", "env -S 'A=1 ls' /srv", "unshare -r rm -rf /tmp/a", f"unshare ls {root}", f"nsenter -t 1 -m ls {root}", "chroot / rm -rf /tmp/a", f"chroot {root} ls /", "runuser -u x -- ls /srv",
+        "runuser x -c 'rm -f /tmp/a'", "pkexec systemctl status x", "watch -n 5 'ls /tmp'", "find /tmp/proba -name x | parallel rm -f", "parallel rm -f ::: /tmp/a /tmp/b", "tmux new -d -s x 'sleep 5'", "tmux list-sessions",
+        "trap 'rm -f /tmp/a' EXIT", f"unshare git commit -m '{wipe}'", "perf stat ls", "script -qc 'ls' /dev/null", "ssh-agent -s", "screen -ls", "command -p ls", "command -v rm", f"sudo --non-interactive ls {root}", f"flock -n /tmp/l ls {root}",
+        "flock -nc 'ls /srv' /tmp/l", "sudo --preserve-env rm -f /tmp/a")
+    return [*(("o", 2, text) for text in bad), *(("o", 0, text) for text in good)]
+
+
+def secret_after_cd(yard, keys: str, name: str) -> list[tuple[int, str, str]]:
+    """Относительный путь к секрету: `keys` — имя каталога секретов в `yard`, `name` — файл в нём. (код, название, команда)."""
+    above, last = os.path.split(str(yard))
+    tails = (f"cat {keys}/{name}", f"cat ./{keys}/{name}", f"cat < {keys}/{name}", f"grep -r x {keys}", f"cp {keys}/{name} /tmp/x", "tar czf /tmp/a.tgz .")
+    return [*((2, "относительный путь после cd", f"cd {yard} && {tail}") for tail in tails),
+            (2, "относительный путь от каталога обёртки", f"env -C {yard} cat {keys}/{name}"),
+            (2, "относительный путь после двух cd", f"cd {above} && cd {last} && cat {keys}/{name}"),
+            (0, "сосед секретов после cd", f"cd {yard} && cat sosed.txt"), (0, "имя без чтения после cd", f"cd {yard} && ls {keys}")]
+
+
+def runner_gaps(guard) -> list[str]:
+    """Имена из таблицы исполнителей, под которыми сторож команды не видит; список берётся из самой таблицы."""
+    gaps = []
+    for name, runner in guard._RUNNERS.items():
+        own = "x " * runner.words
+        forms = [f"{name} {own}reboot now"] if runner.runs and not runner.after else []
+        forms += [f"{name} {own}{key} 'reboot now'" for key in runner.script] + [f"{name} {own}{key} reboot now" for key in runner.after]
+        forms += [f"{name} {own}'reboot now'"] if runner.strings else []
+        forms += [f"{name} {key} / {own}reboot now" for key in (*runner.place, *runner.root) if key]
+        gaps += [form for form in forms if not any(text.split() == ["reboot", "now"] for text, *_ in guard.вложенные_нагрузки(form))]
+        gaps += [name] if not forms else []
+    return gaps
 
 
 def _unseen(root: str) -> list[tuple[str, int, str]]:

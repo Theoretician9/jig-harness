@@ -347,6 +347,13 @@ def journal_rows(path: Path) -> list:
         return []
 
 
+def lines_naming(path: Path, ids: tuple) -> list:
+    """Строки журнала с одним из ids. Текстом, а не разбором: живой журнал после перезагрузки машины несёт
+    строку из нулевых байт, а судит проба только свои id."""
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    return [line for line in text.splitlines() if any(name in line for name in ids)]
+
+
 def live_log_dir() -> Path:
     env = {k: v for k, v in os.environ.items() if k not in ("LOG_DIR", "HARNESS_HOME")}
     done = subprocess.run(["bash", "-c", 'source "$1"; konf_zagruzit; printf %s "$LOG_DIR"', "_",
@@ -365,6 +372,10 @@ def judge_wrapper(stand: Path, base_yaml: dict, base_json: dict) -> None:
     json_path.write_text(json.dumps(library_json, ensure_ascii=False), encoding="utf-8")
     yaml_path.write_text(yaml.safe_dump(base_yaml, allow_unicode=True, sort_keys=False), encoding="utf-8")
     live_journal = live_log_dir() / "process-runs.jsonl"
+    torn = stand / "torn-journal.jsonl"
+    torn.write_text("\0" * 523 + "\n" + json.dumps({"data": {"id": signed}}) + "\n", encoding="utf-8")
+    report([len(lines_naming(path, (signed, plain))) for path in (torn, stand / "нет-журнала.jsonl")] == [1, 0],
+           "4 чужая битая строка живого журнала пробу не роняет, запись стенда за ней видна")
 
     for number, (conf_state, conf_body) in enumerate((("off", "BACKGROUND_PROCESSES=off\n"), ("конфига нет", None))):
         run = stand / f"w-{number}"
@@ -390,7 +401,7 @@ def judge_wrapper(stand: Path, base_yaml: dict, base_json: dict) -> None:
             else:
                 report(not trace.exists() and events == ["process.skip"],
                        f"4 {conf_state}: запись без признака — process.skip, следа нет", [got])
-    leaked = [r for r in journal_rows(live_journal) if (r.get("data") or {}).get("id") in (signed, plain)]
+    leaked = lines_naming(live_journal, (signed, plain))
     report(not leaked, f"4 живой {live_journal} не получил записей стенда", [f"записей {len(leaked)}"])
 
 

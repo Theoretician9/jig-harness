@@ -317,7 +317,7 @@
 #   "<уборщик>"` печатает «где<TAB>маска<TAB>потолок_мб».
 создатели:
   - имя: дампы-выката
-    создатель: "scripts/lib/door_stages.sh: dump_before_migrations при BACKUP_DBS → backup.sh --базы-в"
+    создатель: "scripts/lib/door_stages_rollback.sh: dump_before_migrations при BACKUP_DBS → backup.sh --базы-в"
     где: "$BACKUP_DIR/перед-выкатом"
     маска: "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
     вид: каталог
@@ -325,7 +325,7 @@
     хранить: "BACKUP_PRE_DEPLOY_KEEP новейших целых по дате в имени (печать copy_seal.py)"
   # Вторая раскладка того же создателя: дамп одной командой STACK_DB_DUMP_CMD.
   - имя: дамп-выката-одной-командой
-    создатель: "scripts/lib/door_stages.sh: dump_before_migrations при STACK_DB_DUMP_CMD (тег name_release_tag)"
+    создатель: "scripts/lib/door_stages_rollback.sh: dump_before_migrations при STACK_DB_DUMP_CMD (тег name_release_tag)"
     где: "$BACKUP_DIR"
     маска: "перед-выкатом-deploy-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]"
     вид: каталог
@@ -341,7 +341,7 @@
     уборщик: "harness/demons/disk-cleanup.sh: шаг 8в"
     хранить: "BACKUP_UPDATE_KEEP новейших целых (печать copy_seal.py); дата из будущего не считается и не снимается"
   - имя: теги-выката
-    создатель: "scripts/lib/door_stages.sh: set_image_sha12 (тег :<sha12> сборки и --проверки)"
+    создатель: "scripts/lib/door_stages_build.sh: set_image_sha12 (тег :<sha12> сборки и --проверки)"
     где: "docker images"
     маска: "[0-9a-f]{12}"
     вид: тег
@@ -373,7 +373,7 @@
     хранить: "сверх потолка повторы mangled сворачиваются в строку с числом; lost и ack — как есть"
     потолок_мб: 20
   - имя: временные-каталоги-проб
-    создатель: "scripts/test_tmp_sweep.py: tree_creators (mkdtemp/mktemp с префиксом)"
+    создатель: "scripts/test_tmp_registry.py: tree_creators (mkdtemp/mktemp с префиксом)"
     где: "/tmp"
     маска: "harness/config/tmp-sweep.yaml: отходы_проб"
     вид: реестр
@@ -382,7 +382,7 @@
   # Создатели в /var/tmp: место переживает перезагрузку, уборка /tmp туда не ходит. Уборщик
   # снимает только эти имена; прочее в /var/tmp — чужое, его размер называет тревога диска.
   - имя: копии-проверок-выката
-    создатель: "scripts/lib/door_checks.sh: dchk_copy (копия продукта, её .tar и .results)"
+    создатель: "scripts/lib/door_checks_run.sh: dchk_copy (копия продукта, её .tar и .results)"
     где: "/var/tmp/door-checks"
     маска: '[0-9a-f]{8}-[0-9]+-[0-9]{10}(\.results|\.tar)?'
     вид: стенд
@@ -424,7 +424,7 @@
   # Сети docker: снимается только сеть без единого контейнера (остановленный — тоже контейнер).
   # Сети compose продукта и клонов помощников харнес не создаёт: уборка называет их число.
   - имя: сети-проверок-выката
-    создатель: "scripts/lib/door_checks.sh: dchk_stand_up (<PROJECT_NAME>-check-<pid>-<секунды>-<набор>)"
+    создатель: "scripts/lib/door_checks_stand.sh: dchk_stand_up (<PROJECT_NAME>-check-<pid>-<секунды>-<набор>)"
     где: "docker networks"
     маска: '[A-Za-z0-9][A-Za-z0-9_-]*-check-[0-9]+-[0-9]{10}-[A-Za-z0-9_-]+'
     вид: сеть

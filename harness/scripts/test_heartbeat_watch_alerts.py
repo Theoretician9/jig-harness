@@ -421,10 +421,14 @@ def case_door_codes(tmp: Path) -> None:
 def case_summary_kind(tmp: Path) -> None:
     """S7: вид сводки судит вся сводка: «⚠» при живых демонах — авария, а не отчёт под капот."""
     print("— S7: беда в сводке при живых метках уходит аварией, спокойная — отчётом —")
+    slow, door, fall = (json.dumps({"ts": 1.5, "reason": reason, "detail": '"reason": "сторож не успел"'}, ensure_ascii=False)
+                        for reason in ("сторож не успел", "дверь: удаление данных", "исключение внутри сторожа"))
     for name, unit_state, guard_log, want, phrase in (
-            ("спокойная", "active", False, "отчёт", "НЕ active"),
-            ("диспетчер не active", "failed", False, "авария", "НЕ active"),
-            ("сторож команд падал", "active", True, "авария", "сторож команд падал 2")):
+            ("спокойная", "active", "", "отчёт", "НЕ active"),
+            ("диспетчер не active", "failed", "", "авария", "НЕ active"),
+            ("сторож команд падал", "active", "сбой 1\nсбой 2\n", "авария", "сторож команд падал 2"),
+            ("сторож не успел", "active", f"{slow}\n{slow}\n{door}\n", "отчёт", "сторож команд"),
+            ("сторож падал и не успел", "active", f"{slow}\n{fall}\n{door}\n", "авария", "сторож команд падал 1 раз")):
         stand = tmp / ("s7-" + name.replace(" ", "-"))
         stand.mkdir()
         tree = build_tree(stand, door_code=0)
@@ -441,7 +445,7 @@ def case_summary_kind(tmp: Path) -> None:
         systemctl.write_text(f"#!/bin/sh\necho {unit_state}\n", encoding="utf-8")
         systemctl.chmod(0o755)
         if guard_log:
-            (log_dir / "guard_exceptions.log").write_text("сбой 1\nсбой 2\n", encoding="utf-8")
+            (log_dir / "guard_exceptions.log").write_text(guard_log, encoding="utf-8")
         env = base_env(stand) | {"HARNESS_INSTALL_CONF": str(stand / "install.conf"),
                                  "HARNESS_CONF": str(stand / "harness.conf")}
         env["PATH"] = f"{tools}:{env['PATH']}"
@@ -451,6 +455,9 @@ def case_summary_kind(tmp: Path) -> None:
         detail = f"rc={rc}; дверь: {said[:500]}; вывод: {out[-300:]}"
         check(f"S7·{name}: условие создано — «{phrase}» {'нет' if want == 'отчёт' else 'есть'} в вести",
               "Утренняя сводка" in said and (phrase in said) == (want == "авария"), detail)
+        if "не успел" in name:
+            check(f"S7·{name}: смене — числом в журнале, владельцу — ни слова",
+                  f"сторож команд: не успел за срок {guard_log.count(slow)} раз" in out and "не успел" not in said, detail)
         check(f"S7·{name}: --вид {want}", said.count("--вид ") == 1 and f"--вид {want}" in said, detail)
 
 

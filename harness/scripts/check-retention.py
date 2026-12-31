@@ -14,7 +14,7 @@
 
 Раздел «создатели» того же файла — артефакты диска вне $LOG_DIR (дампы выката,
 теги образов, клоны помощников, журнал потерь): у создателя и уборщика путь в
-дереве обязан существовать, у строки — все поля. Демоны берут маски отсюда:
+дереве обязан существовать и держать названное имя, у строки — все поля. Демоны берут маски отсюда:
 --маски "<уборщик>" печатает строки «где<TAB>маска<TAB>потолок_мб».
 
 Запуск: python3 scripts/check-retention.py [--подробно] [--selftest]
@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 import yaml
 
@@ -236,9 +237,36 @@ def путь_в_дереве(запись: str) -> str | None:
     return None if путь == "вне харнеса" else путь
 
 
+def holds_name(text: str, name: str) -> bool:
+    """Имя с подчёркиванием — функция или константа: текст обязан её ОПРЕДЕЛЯТЬ, зов не в счёт.
+    Прочее («шаг 8б», «mktemp») — слово, которое в тексте есть."""
+    if "_" in name:
+        return re.search(rf"^[ \t]*(?:async )?(?:def )?{re.escape(name)}[ \t]*[(=]", text, re.M) is not None
+    return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+
+def name_problem(field: str, entry: str) -> str | None:
+    """Файл разрезали, а запись осталась на прежнем: названного имени в нём уже нет.
+
+    Создатель — ровно тот файл, который создаёт. Уборщик — ключ, по которому демоны берут
+    маску: он зовётся точкой входа, поэтому ищется и в её частях."""
+    import demon_parts
+    rel, _, rest = entry.partition(":")
+    word = re.match(r"\w+", rest.strip())
+    if word is None:
+        return None
+    name, path = word.group(), Path(КОРЕНЬ) / rel.strip()
+    text = demon_parts.text_at(path) if field == "уборщик" else path.read_text(encoding="utf-8", errors="replace")
+    if holds_name(text, name):
+        return None
+    moved = [p.relative_to(КОРЕНЬ).as_posix() for p in demon_parts.parts_of(Path(КОРЕНЬ), rel.strip())
+             if holds_name(p.read_text(encoding="utf-8", errors="replace"), name)]
+    return f"{field}: «{name}» в {rel.strip()} нет" + (f", оно в {', '.join(moved)}" if moved else "")
+
+
 def проверить_создателей(создатели: list) -> list[str]:
     """Красные строки раздела «создатели»: нет поля, путь создателя или уборщика
-    не найден в дереве. Пустой раздел — тоже красный: судить нечего."""
+    не найден в дереве, названного имени в файле нет. Пустой раздел — тоже красный: судить нечего."""
     if not создатели:
         return ["раздел «создатели» пуст или его нет — маски уборщикам взять неоткуда"]
     # Здесь, а не вверху файла: читатель масок (--маски) идёт и в стенде без библиотек.
@@ -259,6 +287,8 @@ def проверить_создателей(создатели: list) -> list[st
             путь = путь_в_дереве(str(с.get(поле) or ""))
             if путь and not os.path.exists(os.path.join(КОРЕНЬ, путь)):
                 красные.append(f"{имя}: {поле} «{путь}» — такого файла в дереве нет")
+            elif путь and (problem := name_problem(поле, str(с[поле]))):
+                красные.append(f"{имя}: {problem}")
     return красные
 
 

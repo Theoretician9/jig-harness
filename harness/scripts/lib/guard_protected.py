@@ -54,6 +54,8 @@ class _Scene(typing.NamedTuple):
     paths: bool             # названы ли в команде защищённые пути: без этого путей не судим
     product: _Live          # живой проект продукта: `unread` непуст — не все его контейнеры известны
     judged: set             # уже судимые вложенные команды с их каталогом и значениями переменных
+    given: tuple = ()       # окружения docker compose, заданные мимо его звена: _compose_given
+    values: dict = {}       # значения переменных команды: ими раскрывается окружение самого звена
 
 
 def _docker_at_glance(cmd: str, projects: set[str]) -> bool:
@@ -160,6 +162,10 @@ def _own_filters(options: list[tuple[str, str]], scene: _Scene) -> bool:
 def _printed(pipeline: list[list[str]], scene: _Scene) -> list[str] | None:
     """Слова, которые напечатает труба; [_OWN] — только свои контейнеры; None — не видно."""
     head = pipeline[0] if pipeline and pipeline[0] else [""]
+    named = list(itertools.takewhile(_ПРИСВАИВАНИЕ.match, head))        # их поставил _with_compose_names
+    env, head = dict(word.split("=", 1) for word in named), head[len(named):] or [""]
+    place = env.pop(_WRAPPED_PLACE, scene.place)
+    inside = scene._replace(place=place if place != "$" else None)
     program, words = os.path.basename(head[0]), None
     if program in _DOCKER_LIKE:
         compose = _compose(head)
@@ -167,7 +173,11 @@ def _printed(pipeline: list[list[str]], scene: _Scene) -> list[str] | None:
         if noun == "container" and args:
             noun, *args = args
         if compose:
-            own = noun == "ps" and _compose_project(compose[0], {}, scene)[0] is None
+            envs = [{name: _подставить(value, reading) for name, value in env.items()} for reading in _readings([*env.values()], scene.values)]
+            envs = [{**given, **known} for given in ({}, *scene.given) for known in envs]
+            # Последним — без окружения и обёртки: из каталога продукта выборка своей не считается, как бы её ни назвали.
+            own = noun == "ps" and all(_compose_project(compose[0], known, inside)[0] is None for known in envs) and (
+                _compose_project(compose[0], {}, scene)[0] is None)
         elif noun in ("run", "create"):
             own = True
         else:
@@ -248,16 +258,40 @@ def _substituted(number: int, scene: _Scene) -> list[str] | None:
     return _printed(pipeline, scene) if pipeline else None
 
 
+_WRAPPED_PLACE = "__place"       # каталог из обёртки (env -C) рядом с окружением звена
+
+
+def _with_compose_names(argv: list[str], env: dict[str, str]) -> list[str]:
+    """Проект, файл compose и каталог обёртки — словами перед docker: труба хранит одни слова, а без них
+    выборка живого проекта сошла бы за выборку из своего каталога."""
+    if not argv or os.path.basename(argv[0]) not in _DOCKER_LIKE:
+        return argv
+    return [*(f"{name}={env[name]}" for name in (*sorted(_NAMES_PROJECT), _WRAPPED_PLACE) if name in env), *argv]
+
+
+def _compose_given(text: str) -> tuple[tuple[dict[str, str], ...], dict[str, list]]:
+    """(окружения, которые команда могла дать docker compose мимо его звена, значения всех её переменных): export, set -a,
+    read, подключённый файл.
+
+    По одному на значение: порядок не судится, как и у присваиваний. «$» — чем стало имя, не видно."""
+    links = [link for link in _звенья(text) if link["argv"][:1] != ["unset"]]
+    values = _значения_в_команде(text, links)
+    given = [{name: "$" if value is None else _подставить(value, reading)} for name in _NAMES_PROJECT for value in (*values.get(name, ()), *values.get(name + "=", ()))
+             for reading in _readings([value or ""], values)]
+    return tuple(given), values
+
+
 def _pipelines(text: str, place: str | None):
     """Звенья текста: (звено, argv, env, каталог, труба до него вместе с ним)."""
     pipeline: list[list[str]] = []
     for link, argv, env, here, *_ in _звенья_на_местах(text, place):
+        words = _with_compose_names(argv, {**env, _WRAPPED_PLACE: here or "$"} if link["каталоги"] else env)
         if link["повтор"] and pipeline:
-            pipeline = [*pipeline[:-1], argv]
+            pipeline = [*pipeline[:-1], words]
         elif _после_трубы(link["переход"]):
-            pipeline = [*pipeline, argv]
+            pipeline = [*pipeline, words]
         else:
-            pipeline = [argv]
+            pipeline = [words]
         yield link, argv, env, here, pipeline
 
 
@@ -326,7 +360,7 @@ def _as_written(cmd: str, place: str | None) -> typing.Iterator[tuple]:
     code, spans = _без_комментариев(heredoc_вырезан(cmd)), []
     кавычки_погашены(code, spans)
     for start, end in spans:
-        yield from _as_written(code[start:end], _место_после(code[:start], place))
+        yield from _as_written(code[start:end], _место_после(code[:start], place, подстановка=True))
     for opening, body in _heredoc_разобран(cmd)[1]:
         if re.search(r"`|\$\(", body) and not _МАРКЕР_В_КАВЫЧКАХ.search(opening):
             yield from _as_written('"' + body.replace('"', "") + '"', place)
@@ -349,11 +383,11 @@ def _unfold(cmd: str, place: str | None, substitutions: list):
                            not in values.values and name not in os.environ and name not in _SHELL_SETS and not name.startswith("__"))
     for link, argv, env, here, pipeline in links:
         scene = scene._replace(place=here)
-        source = _fed_by(link, pipeline, scene) if argv and os.path.basename(argv[0]) in ("xargs", "read") else ""
+        source = _fed_by(link, pipeline, scene) if argv and os.path.basename(argv[0]) in ("xargs", "parallel", "read") else ""
         if argv[:1] == ["read"] or argv[:1] in (["mapfile"], ["readarray"]) or argv[:2] == ["printf", "-v"]:
             scene.reads.update((name, source or "${__stdin}") for name in argv[1:] if name.isidentifier())
-        by_xargs = bool(argv) and os.path.basename(argv[0]) == "xargs"
-        argv = _run_by_xargs(argv, source) if by_xargs else argv
+        by_xargs = bool(argv) and os.path.basename(argv[0]) in ("xargs", "parallel")
+        argv, here = _run_by_xargs(argv, source, here) if by_xargs else (argv, here)
         with values:                # подстановка и труба видят переменные этой команды
             # Пустое слово без кавычек оболочка выбрасывает: `unset X; rm -f $X`.
             # У docker пустым имя не считать: в sh -c '…$PGDATA' значение ему даст контейнер.
@@ -388,7 +422,7 @@ def _with_plain_words(text: str, numbers, scene: _Scene) -> str:
 
 def _places(text: str, place: str | None) -> dict[int, str | None]:
     """Каталог, в котором исполнится каждая подстановка; без cd все они идут там, где началась команда."""
-    return {int(number): here for link, _, _, here, *_ in (_звенья_на_местах(text, place) if _МЕНЯЕТ_КАТАЛОГ.search(text) else ())
+    return {int(number): link["снаружи"][0] for link, *_ in (_звенья_на_местах(text, place) if _МЕНЯЕТ_КАТАЛОГ.search(text) else ())
             for word in [*link["argv"], *link["env"].values(), *link["пишет"]] for number in _SUBSTITUTION.findall(word)}
 
 
@@ -421,16 +455,27 @@ def _fed_by(link: dict, pipeline: list[list[str]], scene: _Scene) -> str:
     return f"${{__sub{len(scene.substitutions) - 1}}}"
 
 
-def _run_by_xargs(argv: list[str], source: str) -> list[str]:
-    """Команда, которую запустит xargs: вместо метки или в конце — слово со входа."""
-    options, inner = _split_options(argv[1:], _XARGS_СО_ЗНАЧЕНИЕМ)
+_PARALLEL_VALUED = frozenset({"-j", "--jobs", "-P", "-n", "-N", "-L", "-a", "-I", "-S", "-d", "--wd", "--workdir", "--delay", "--timeout", "--joblog", "--retries", "--tmpdir"})
+
+
+def _run_by_xargs(argv: list[str], source: str, place: str | None) -> tuple[list[str], str | None]:
+    """(команда, которую запустит xargs: вместо метки или в конце — слово со входа; её каталог)."""
+    parallel = os.path.basename(argv[0]) == "parallel"
+    if parallel and set(_SOURCES) & set(argv):          # входа не читает: цели названы в команде, её судит _run_by
+        return ["echo"], place
+    options, inner = _split_options(argv[1:], _PARALLEL_VALUED if parallel else _XARGS_СО_ЗНАЧЕНИЕМ)
     flags = dict(options)
+    if parallel:
+        flags.setdefault("-I", "{}" if any("{}" in word for word in inner) else "")
+        if len(inner) == 1 and " " in inner[0]:           # шаблон строкой исполняет оболочка
+            inner = ["sh", "-c", inner[0] if flags["-I"] else inner[0] + " {}"]
+            flags["-I"] = "{}"
     source = "${__stdin}" if {"-a", "--arg-file"} & set(flags) else source
     mark = flags.get("-I") or flags.get("--replace") or ("{}" if {"-i", "--replace"} & set(flags) else "")
     argv = [word.replace(mark, source) for word in inner] if mark else [*inner, source] if inner else ["echo"]
     if os.path.basename(argv[0]) in _ОБЁРТКИ:       # xargs sudo rm
-        return next((link["argv"] for link in _звенья(shlex.join(argv))), argv)
-    return argv
+        return next(((found or ["echo"], here) for _, found, _, here, *_ in _звенья_на_местах(shlex.join(argv), place)), (argv, place))
+    return argv, place
 
 
 def _shell_script(argv: list[str]) -> str:
@@ -635,7 +680,8 @@ def _strict_danger(cmd: str, place: str | None, scene: _Scene, depth: int = 0) -
     scene.judged.add(key)
     text, substitutions = _cut_substitutions(cmd, len(scene.substitutions))
     scene.substitutions.extend((sub, place) for sub in substitutions)
-    scene = scene._replace(reads={}, exported=dict(scene.exported), place=place)
+    given, values = _compose_given(text)
+    scene = scene._replace(reads={}, exported=dict(scene.exported), place=place, given=(*scene.given, *given), values={**scene.values, **values})
     bodies = _heredoc_разобран(cmd)[1]
     dangers, inner, aliases, shell = [], [], {}, {}
     links = list(_pipelines(text, place))
@@ -686,6 +732,12 @@ _STRICT_REFUSALS = {
 }
 
 
+def _guarded_names(product: _Live, projects: set[str]) -> set[str]:
+    """Имена из файлов compose продукта: боевые, только когда продукт и есть защищённый проект.
+    Файл не прочитан — имя проекта могло пропасть вместе с ним."""
+    return product.containers | product.volumes if product.projects & projects or product.unread else set()
+
+
 def protected_refusal(cmd: str, место: str | None = "") -> str | None:
     """Отказ строгого режима или None. Зовётся на всей команде: вложенные он разбирает сам."""
     projects = _protected_projects()
@@ -699,9 +751,7 @@ def protected_refusal(cmd: str, место: str | None = "") -> str | None:
     if not (paths or _docker_at_glance(cmd, projects)):
         return None
     product = _live_project(_product_names())
-    # Имена из файлов compose продукта боевые, только когда продукт и есть защищённый проект.
-    # Файл не прочитан — имя проекта могло пропасть вместе с ним.
-    names = product.containers | product.volumes if product.projects & projects or product.unread else set()
+    names = _guarded_names(product, projects)
     own = {name for name in re.findall(r"\w+", conf.get("PROTECTED_PROJECTS_OWN_VARS") or "")
            if not re.search(_CHANGES_VARIABLE.format(re.escape(name)), cmd)}
     place = (МЕСТО_СЕССИИ or os.getcwd()) if место == "" else место

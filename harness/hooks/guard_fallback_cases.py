@@ -71,6 +71,22 @@ HIDDEN_FREE = (
     "docker build -t mine . && rm -rf /tmp/build-1",
 )
 
+# Защищён сам продукт: боевой контейнер узнаётся лишь по container_name.
+GUARDED_CHANGES = (
+    "docker exec -i pay_main_pg psql < drop.sql", "docker exec -i pay_main_pg pg_restore --clean -d app < a.dump", "docker exec pay_main_pg redis-cli FLUSHALL",
+    "docker exec pay_main_pg mongo --eval 'db.dropDatabase()'", "docker exec pay_main_pg alembic downgrade base", "docker exec pay_main_pg psql -c 'UPDATE users SET name = 1'",
+    "docker stop pay_main_pg", "docker stop stand-x-db-1 pay_main_pg", "docker restart -t 5 pay_main_pg", "docker stop pay_main_pg; rm -f /tmp/x",
+    "docker run --rm --network container:pay_main_pg alpine redis-cli FLUSHALL",
+    # Имени проекта в словах нет: его даёт каталог или файл из окружения.
+    "cd www/proda && docker compose exec -T db redis-cli FLUSHALL", "cd www/proda && docker compose stop",
+    "export COMPOSE_FILE=hidden/proda/compose.yaml; docker compose exec -T db redis-cli FLUSHALL",
+)
+GUARDED_FREE = (
+    "docker logs pay_main_pg", "docker port pay_main_pg", "docker exec -i stand-x-db-1 psql < drop.sql", "docker exec stand-x-db-1 redis-cli FLUSHALL",
+    "docker stop stand-x-db-1", "docker restart stand-x-db-1", "docker compose -p stand-x stop", "docker run --rm alpine ls", "docker build -t mine .",
+    "grep -rn 'docker exec' scripts", "git commit -m 'docker stop нельзя'",
+)
+
 # Кусок, из которого складываются 100 КБ: повторы слов, с которых начинаются признаки.
 LONG = ("docker x rmi ", "docker cp -a ", "docker prune ", "docker cp a\n", "rm a/../b ", "/a/b/../", "psql -a ", "rm /*/*/$X/* ", "rm '\"",
         "cat <<E\n$(docker rm x)\nE\n", "docker ps\nrm -f x\n", "rm @ETALON@x ", "x=/a; rm $x/b\n", "/dev/", "$TOKE ", "emit ", "a", "export a\n", "export a=1 ", "claude a\n", "find -L x ", "find x\n", "rm $(a) ", "xargs a ", "a=$(b); rm $a ", "read a\nrm $b ", "sudo claud ", "абв ", "x/")
@@ -109,8 +125,9 @@ def commands(yard: pathlib.Path, product: pathlib.Path, tables: list, nest: str)
     return sorted(listed | images | named | _strings([f"{yard}/srv/shop-data", nest]))
 
 
-def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict, dict, dict]:
-    """(каталог продукта, среда со строгим режимом, среда только с продуктом, обе же с непрочитанным файлом compose)."""
+def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict, dict, dict, dict, dict]:
+    """(каталог продукта, среда со строгим режимом, среда только с продуктом, обе же с непрочитанным файлом compose,
+    две среды, где защищён сам продукт: файл прочитан и нет)."""
     product = yard / "www/proda"
     for folder in ("srv/shop-data/postgres", "conf/shop-etc/env", "conf/shop-etc/keys", "log", "vault", "store", "shop", "own", "www/proda"):
         (yard / folder).mkdir(parents=True)
@@ -139,8 +156,10 @@ def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict, dict, dict]:
     # Файл compose есть, а прочесть его нельзя: оборванная ссылка.
     (yard / "hidden/proda").mkdir(parents=True)
     (yard / "hidden/proda/compose.yaml").symlink_to("net.yaml")
+    own = 'PROTECTED_PROJECTS="paylive"\n'
     hidden, shop = keys.replace(f'PRODUCT_PATH="{product}"', f'PRODUCT_PATH="{yard}/hidden/proda"'), 'PROTECTED_PROJECTS="shop"\n'
-    for name, text in (("strict", keys + shop), ("product", keys), ("hidden-strict", hidden + shop), ("hidden", hidden)):
+    for name, text in (("strict", keys + shop), ("product", keys), ("hidden-strict", hidden + shop), ("hidden", hidden),
+                       ("guarded", keys + own), ("hidden-guarded", hidden + own)):
         (yard / f"{name}.conf").write_text(text, encoding="utf-8")
         envs.append(env | {"HARNESS_CONF": str(yard / f"{name}.conf")})
     return product, *envs
@@ -174,7 +193,7 @@ def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple
         server.bind(f"{nest}/default")
         server.listen(1)
         yard = pathlib.Path(os.path.realpath(raw))
-        product, strict, declared, hidden_strict, hidden = _yard(yard)
+        product, strict, declared, hidden_strict, hidden, guarded, hidden_guarded = _yard(yard)
         why = "HARNESS_DATA_DELETE_WHY='слово'"
         tables = [*cases, *volume_cases(why, product), *push_cases(why, "git push -f")]
         listed = [text for text in commands(yard, product, tables, nest) if only in text]
@@ -235,14 +254,16 @@ def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple
                         with broken():
                             codes.append(judged(command)[0])
                     report(codes == [0, 0, 0], f"обычная работа проходит везде, вышло {codes}: {command[:80]!r}")
-            for name, env in (("строгий", hidden_strict), ("назван продукт", hidden)):
+            hidden_rows, guarded_rows = ((2, HIDDEN_ERASES), (0, HIDDEN_FREE)), ((2, GUARDED_CHANGES), (0, GUARDED_FREE))
+            for name, env, rows in (("файл не прочитан, строгий", hidden_strict, hidden_rows), ("файл не прочитан, назван продукт", hidden, hidden_rows),
+                                    ("защищён сам продукт", guarded, guarded_rows), ("файл не прочитан, защищён сам продукт", hidden_guarded, guarded_rows)):
                 with mock.patch.dict(os.environ, env, clear=True):
-                    for want, texts in ((2, HIDDEN_ERASES), (0, HIDDEN_FREE)):
+                    for want, texts in rows:
                         for command in texts:
                             codes = [judged(command)[0]]
                             with conditions["срок 0"]():
                                 codes.append(judged(command)[0])
-                            report(codes == [want, want], f"файл не прочитан, {name}: ждали {want}, вышло {codes}: {command[:80]!r}")
+                            report(codes == [want, want], f"{name}: ждали {want}, вышло {codes}: {command[:80]!r}")
             with mock.patch.dict(os.environ, hidden, clear=True):
                 started = time.process_time()
                 guard._необратимое_на_вид(("docker rm -f x-stand-1 " * 5000)[:100_000] + "$x")

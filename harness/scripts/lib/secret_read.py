@@ -48,6 +48,8 @@ SEPARATORS = {";", "&&", "||", "|", "&", "|&", "(", ")"}
 SKIPPED_REDIRECTS = {">", ">>", ">|", ">&", "&>", "&>>", "<<<", "<<", "<<-"}  # запись или heredoc: не чтение
 SECRETS_VAR = re.compile(r"\$\{SECRETS_DIR\}|\$SECRETS_DIR\b")
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+# Ключ, с которым обёртка исполняет команду в другом каталоге: env -C /d, sudo -D/d, --chdir=/d.
+WRAPPER_PLACE = re.compile(r"-\w*?[CD](?=[/~.$]|$)|--ch\w*(?:=|$)")
 PATH_PIECE = re.compile(r"[\w{}$~.\-/*?\[\]]+")
 SCRIPT_TEXT_LIMIT = 1 << 20   # скрипт-механизм невелик; бинарник читать целиком незачем
 GIT_ENV = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR")
@@ -405,16 +407,50 @@ def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str,
     return True
 
 
+def places_after(words: list[str], links: list[tuple[list[str], list[str]]], cwd: str) -> list[str]:
+    """Каталоги, в которых могут пойти звенья, кроме исходного. Порядок и скобки не судятся: лишнее место — лишь лишняя строгость."""
+    named = [word for argv, _ in links if argv[:1] in (["cd"], ["pushd"]) for word in argv[1:] if not word.startswith("-")]
+    named += [word[found.end():] or following for word, following in zip(words, [*words[1:], ""]) if (found := WRAPPER_PLACE.match(word))]
+    places = [cwd]
+    for word in named[:20]:
+        if not re.search(r"[$`]|SUBST", word):
+            path = os.path.expanduser(word)
+            places += [new for new in dict.fromkeys(os.path.realpath(os.path.join(place, path)) for place in (places[-1], cwd)) if new not in places]
+    return [place for place in places[1:] if os.path.isdir(place)]
+
+
+def moved_reads(argv: list[str], reads_from: list[str], secrets: str, place: str, cwd: str, mechanism: Callable[[str], bool]) -> bool:
+    """Читает ли звено секрет относительным путём от `place`; полные пути уже рассудил link_reads от исходного места."""
+    def here(tokens: list[str]) -> list[str]:
+        kept = [token for token in tokens if not touched(token, secrets, cwd)]
+        # «cat keys» без «/» — тоже путь, если такой есть.
+        return [f"./{token}" if "/" not in token and os.path.lexists(os.path.join(place, token)) else token for token in kept]
+
+    return link_reads([*argv[:1], *here(argv[1:])], here(reads_from), secrets, place, judged_from(place, mechanism))
+
+
+def judged_from(place: str, mechanism: Callable[[str], bool]) -> Callable[[str], bool]:
+    """Дверь для скрипта, названного от `place`: сама она считает относительный путь от исходного каталога."""
+    return lambda script: mechanism(os.path.join(place, script))
+
+
 def reads(text: str, secrets: str, cwd: str, mechanism: Callable[[str], bool]) -> str:
     """Звено, которое читает секрет, — словами для отказа; пусто — такого нет."""
     outer, inner = split_substitutions(text)
-    for sub in inner:
-        if found := reads(sub, secrets, cwd, mechanism):
-            return f"{found} внутри подстановки"
     words = to_words(outer)
+    links = [link for link in split_links(words or []) if any(link)]
+    places = places_after(words or [], links, cwd)
+    for sub in inner:
+        if found := next(filter(None, (reads(sub, secrets, place, judged_from(place, mechanism)) for place in (cwd, *places))), ""):
+            return f"{found} внутри подстановки"
     if words is None:       # не разобрали — судим строго, по тексту
         return "команда целиком: на звенья она не разобрана" if mentions_text(text, secrets) else ""
-    links = [link for link in split_links(words) if any(link)]
+    if any(touched(word[found.end():] or following, secrets, cwd) == "inside" for word, following in zip(words, [*words[1:], ""])
+           if (found := WRAPPER_PLACE.match(word))):
+        return "с каталогом секретов в ключе обёртки"
+    for place in places:
+        if any(moved_reads(argv, r, secrets, place, cwd, mechanism) for argv, r in links):
+            return "с путём от каталога, куда ведёт cd или обёртка"
     return next((f"звено {number} ({link_title(argv, secrets, cwd)})" for number, (argv, r) in enumerate(links, 1)
                  if link_reads(argv, r, secrets, cwd, mechanism)), "")
 

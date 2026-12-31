@@ -43,6 +43,7 @@ LIVE_ROOT = HERE.parent
 SUBJECT = Path(os.environ.get("SELECT_CHECKS") or HERE / "select-checks.py")
 PERIODS = "сроки присмотра"
 REGISTRY = "устройство"
+MUTATIONS = "пробы без мутаций"
 CONF = "harness/config/harness.conf"
 MECHANISMS = "harness/config/mechanisms.yaml"
 JOBS = "harness/config/system-jobs.yaml"
@@ -175,15 +176,16 @@ def main() -> int:
 
         print("── предпроверка: дешёвые правила по списку предпроверка_по_входам ──")
         listed = sc.load_yaml(root / sc.TRAIN).get("предпроверка_по_входам") or []
-        check("5 список предпроверки называет обе сверки", True, {PERIODS, REGISTRY} <= set(listed))
+        check("5 список предпроверки называет три сверки", True, {PERIODS, REGISTRY, MUTATIONS} <= set(listed))
 
         def cheap(files: list, added: set = frozenset()) -> list:
             return sc.picked_cheaply(root, listed, files, set(added))
         check("6 БОЛЬНОЙ: срок в harness.conf — предпроверка зовёт «сроки присмотра»", [PERIODS], cheap([CONF]))
         check("7 mechanisms.yaml — обе", [REGISTRY, PERIODS], cheap([MECHANISMS]))
         check("8 system-jobs.yaml — «сроки присмотра»", [PERIODS], cheap([JOBS]))
-        check("9 новая проба без хозяина — «устройство»", [REGISTRY],
-              cheap(["scripts/test_stand_new.py"], {"scripts/test_stand_new.py"}))
+        for probe in ("scripts/test_stand_new.py", "harness/panel/test_stand_new.py"):
+            check(f"9 БОЛЬНОЙ: новая проба {probe} — «{REGISTRY}» и «{MUTATIONS}»", {REGISTRY, MUTATIONS},
+                  set(cheap([probe], {probe})))
         check("10 посторонний файл — никого", [], cheap([UNRELATED]))
 
         print("── остановки поезда: правка берёт проверку, которая от неё краснеет ──")

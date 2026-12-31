@@ -13,7 +13,8 @@
 #   (б2) дверь снимает теги сверх последних выпусков: пустой ключ — 3, 0 — ничего, повтор одного
 #       sha — один выпуск, «был живым» и прошлый выпуск остаются (откат возможен); образ под
 #       DOCKER_SWEEP_PROTECT цел по правилу уборщика docker, не назвал он защищённых — не снято ничего;
-#   (д) гейт удержания судит раздел «создатели»: создатель и уборщик — файлы дерева;
+#   (д) гейт удержания судит раздел «создатели»: создатель и уборщик — файлы дерева, и
+#       названное имя в файле есть; уборщика ищут и в частях точки входа;
 #   (е) журнал снимка ворот в каталоге, который называет gates-snapshot.sh, попадает под
 #       свою политику: его размер посчитан, хозяин есть;
 #   (е) шаг 1 монтирует каталог docker, только если есть контейнер без предела журнала, и
@@ -32,7 +33,7 @@ export LC_ALL=C.UTF-8
 
 KOREN="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 DISK="${HARNESS_DISK_CLEANUP:-$KOREN/harness/demons/disk-cleanup.sh}"
-READER="$KOREN/scripts/check-retention.py"
+READER="${HARNESS_CHECK_RETENTION:-$KOREN/scripts/check-retention.py}"
 REGISTRY="${HARNESS_RETENTION_YAML:-$KOREN/harness/config/retention.yaml}"
 BACKUP_CLEANER="harness/demons/backup.sh: ротация_перед_выкатом"
 # shellcheck disable=SC1091
@@ -267,6 +268,25 @@ BAD=$(timeout 30 python3 "$READER" --создатели --данные "$T/sloma
 case_check "(д): раздел «создатели» живого реестра цел — код 0" "0" "$GOOD"
 case_check "БОЛЬНОЙ (д): уборщик — несуществующий файл → красный, файл назван" \
     "да" "$(est 'printf "%s" "$BAD" | grep -q "нет-такого-уборщика"')"
+# $1 = поле, $2 = значение: живой реестр, где у первой записи поле подменено → код и вывод гейта
+judge_field() {
+    python3 - "$REGISTRY" "$T/podmena.yaml" "$1" "$2" <<'PY'
+import sys, yaml
+data = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+data["создатели"][0][sys.argv[3]] = sys.argv[4]
+open(sys.argv[2], "w", encoding="utf-8").write(yaml.safe_dump(data, allow_unicode=True))
+PY
+    timeout 30 python3 "$READER" --создатели --данные "$T/podmena.yaml" 2>&1; echo "код $?"
+}
+MOVED=$(judge_field создатель "scripts/lib/door_checks.sh: dchk_stand_up (сеть)")
+case_check "БОЛЬНОЙ (д): функция создателя уехала в часть → красный, часть названа" "да" \
+    "$(est 'grep -q "dchk_stand_up.*door_checks_stand\.sh" <<< "$MOVED" && grep -qx "код 1" <<< "$MOVED"')"
+CALLED=$(judge_field создатель "scripts/lib/door_checks_run.sh: dchk_stand_up")
+case_check "БОЛЬНОЙ (д): файл функцию только зовёт, а не держит → красный" "код 1" "$(tail -n 1 <<< "$CALLED")"
+case_check "(д): уборщик назван точкой входа, функция в её части — код 0" "код 0" \
+    "$(judge_field уборщик "scripts/lib/door_stages.sh: prune_release_tags" | tail -n 1)"
+GONE=$(judge_field уборщик "scripts/lib/door_stages.sh: net_takoj_funkcii")
+case_check "БОЛЬНОЙ (д): функции уборщика нет ни в точке входа, ни в частях → красный" "код 1" "$(tail -n 1 <<< "$GONE")"
 NAMES=$(python3 - "$REGISTRY" <<'PY'
 import sys, yaml
 print(" ".join(sorted(c.get("имя", "?") for c in yaml.safe_load(open(sys.argv[1], encoding="utf-8")).get("создатели") or [])))

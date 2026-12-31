@@ -183,7 +183,7 @@ def log_fail_open(reason: str, detail: str) -> None:
 if __name__ == "__main__":
     # Прямой запуск, мимо входа: код 1 от падения оболочка читает как «хук упал, команду пускаем».
     sys.excepthook = lambda *беда: (sys.__excepthook__(*беда), sys.stderr.flush(), os._exit(2))
-PARTS = ("syntax", "docker", "ledger", "data", "volumes", "consent", "release", "live_project", "protected", "protected_paths", "session", "runs", "secrets", "sight")
+PARTS = ("syntax", "places", "docker", "ledger", "data", "volumes", "consent", "release", "live_project", "protected", "protected_paths", "session", "runs", "secrets", "sight")
 for _part in PARTS:
     _path = os.path.normpath(os.path.join(_LIB, f"guard_{_part}.py"))
     with open(_path, "rb") as _source:

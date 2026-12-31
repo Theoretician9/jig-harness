@@ -6338,7 +6338,7 @@
     - 'читатель видит записанный отказ — писатель и читатель на одном имени'
     - 'свод не разбирает карту целиком'
   scripts/hooks/test_guard_bash.py:
-    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_consent.py, scripts/lib/guard_release.py, scripts/lib/guard_runs.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_consent.py, scripts/lib/guard_release.py, scripts/lib/guard_runs.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py
     подмена: из-копии
     мутация:
@@ -6450,7 +6450,7 @@
   # Доказательство — только случай «поезд»: весь набор не нужен для этих строк.
   # Цель удаления не словом: место подстановки, имена из файла и eval, метка xargs в sh -c, фильтры трубы.
   scripts/hooks/test_guard_bash.py#unseen_goal:
-    механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_syntax.py]
+    механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_syntax.py, scripts/lib/guard_places.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай защита
     подмена: из-копии
     мутация:
@@ -6461,6 +6461,18 @@
     - 's# if by_xargs and (script := _shell_script(argv)) else \[\]$# if False else []#'
     - 's#(m\["op"\] or "").endswith("?") and m\["braced"\] in values.values#False#'
     - 's#^    return not all(map(_keeps_lines, .*$#    return False#'
+    - 's#^        каталоги.append(выбран)$#        pass#'
+    - 's#^                пишет = \[os.path.join(каталог or .*$#                pass#'
+    - 's#звенья\[-1\]\[0\]\["снаружи"\]\[2\] if подстановка else ##'
+    - 's#^        if "-" + буква in со_значением:$#        if "-" + буква in со_значением and номер == 2:#'
+    - 's#^        итог += _runner_commands(.*$#        pass#'
+    - 's#^    return text if root == "/" else .*$#    return text#'
+    - 's#^            if флаг in строкой:$#            if False:#'
+    - 's#^            if of_flag:$#            if False:#'
+    - 's#^    wheres = \[place, .*$#    wheres = [place]#'
+    - 's#^    if имя in _RUNNERS and имя not in _SHELLS: .*$#    if False:#'
+    - 's#{\*\*_ФЛАГ_СО_ЗНАЧЕНИЕМ_У, \*\*_КЛЮЧИ_РАЗБОРА}#_ФЛАГ_СО_ЗНАЧЕНИЕМ_У#'
+    - 's#^                нагрузки.append(shlex.join(\[обёртка, .*$#                pass#'
     мутация_случай:
     - '&& rm -rf "$NEIZV"'
     - '&& rm -rf "$(pwd)/kopii"'
@@ -6469,14 +6481,26 @@
     - 'cat /tmp/spisok | xargs -I{} sh -c ''rm -rf {}'''
     - 'read -r B < /tmp/spisok; rm -rf "${B:?}"'
     - '| cut -d: -f2)'
+    - 'env --chdir='
+    - 'файл перенаправления открыт снаружи обёртки'
+    - '&& env -C /tmp echo "$(rm -rf $NEIZV)"'
+    - 'env -iC '
+    - 'unshare -r -m -- rm -rf '
+    - 'chroot '
+    - 'env --split-string='
+    - 'unshare --setuid 0 rm -rf '
+    - 'unshare --wd='
+    - 'unshare bash <<< '
+    - 'command -p rm -rf '
+    - 'sudo --novyj-klyuch 5 rm -rf '
   scripts/hooks/test_guard_bash.py#train_wrapper:
-    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_consent.py]
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_consent.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай поезд
     подмена: из-копии
     мутация:
     - 's/^    _ОБЁРТКА_МЕСТА: _после_разделителя,$//'
     - 's/("write", "withdraw", "inbox") for а in argv\[1:\]/("write", "withdraw") for а in argv[1:]/'
-    - 's/итог.append((нагрузка, имя == _ОБЁРТКА_МЕСТА, каталог))/итог.append((нагрузка, False, каталог))/'
+    - 's/(нагрузка, имя == _ОБЁРТКА_МЕСТА, каталог)/(нагрузка, False, каталог)/'
     мутация_случай:
     - 'двери поезда под обёрткой (оркестратор): heavy-slot.sh -- python3 train_consent.py write'
     - 'двери поезда под обёрткой: F7: python3 train_consent.py inbox'
@@ -6508,7 +6532,7 @@
     - 'согласия через переменную: отметка прочитанного: маска прямо в mv'
   # Сброс дерева git'ом: каталог cd живёт в своей подоболочке, продолжение строки склеено, срок по словам.
   scripts/hooks/test_guard_bash.py#git_reset_places:
-    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_data.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай сброс
     подмена: из-копии
     мутация:
@@ -6536,7 +6560,7 @@
     - 'К-р1: '
   # Дорога к docker (docker_road.sh) судится как docker: и по звеньям, и правилами по тексту.
   scripts/hooks/test_guard_bash.py#docker_road:
-    механизм: scripts/lib/guard_syntax.py
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай дорога
     подмена: из-копии
     мутация:
@@ -6555,7 +6579,7 @@
     - 'dk() { sh scripts/lib/docker_road.sh "$@"; }; dk volume rm x'
   # Окружение контейнера и процесса целиком в вывод не уходит.
   scripts/hooks/test_guard_bash.py#container_env:
-    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_secrets.py, scripts/lib/guard_sight.py]
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_secrets.py, scripts/lib/guard_sight.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай окружение
     подмена: из-копии
     мутация:
@@ -6613,6 +6637,59 @@
     - 'тома и push силой: свой стенд, DOCKER_HOST в окружении'
     - 'тома и push силой: свой стенд, .env с COMPOSE_FILE'
     - "тома и push силой: ждали=2 получили=0  'git push -f'"
+  # find без корня обходит текущий каталог.
+  scripts/hooks/test_guard_bash.py#rootless_find:
+    механизм: scripts/lib/guard_data.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай защита
+    подмена: из-копии
+    мутация:
+    - 's#^            for т in _голова_find(argv) or \["."\]:$#            for т in _голова_find(argv):#'
+    мутация_случай:
+    - '&& find -delete'
+  # Проект compose, поставленный перед оболочкой, виден вложенной команде.
+  scripts/hooks/test_guard_bash.py#nested_compose:
+    механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py]
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай живой
+    подмена: из-копии
+    мутация:
+    - 's#^                for name in _NAMES_PROJECT & .*$#                for name in ():#'
+    мутация_случай:
+    - 'COMPOSE_PROJECT_NAME=paylive bash -c ''docker compose down'''
+  # Отбор find не прячет данные продукта: ни названные им самим, ни стёртые соседней командой.
+  scripts/hooks/test_guard_bash.py#product_sift:
+    механизм: scripts/lib/guard_live_project.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай живой
+    подмена: из-копии
+    мутация:
+    - 's#^    return os.path.basename(words\[0\]) == "find" and bool(chosen) and .*$#    return bool(chosen)#'
+    - 's# for found in env_files for reading in _readings(\[found\], values)))$# for found in env_files for reading in ({},)))#'
+    мутация_случай:
+    - '-name data -exec'
+    - '. $P/conf/live.env; docker compose down'
+  # Каталог секретов в ключе обёртки.
+  scripts/hooks/test_guard_bash.py#secret_wrapper:
+    механизм: scripts/lib/secret_read.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай секреты
+    подмена: из-копии
+    мутация:
+    - 's#^           if (found := WRAPPER_PLACE.match(word))):$#           if (found := None)):#'
+    - 's#mechanism(os.path.join(place, script))$#mechanism(script)#'
+    - 's#^    places = places_after(.*$#    places = []#'
+    мутация_случай:
+    - 'каталог назвала обёртка'
+    - 'дверь после cd: свой закоммиченный скрипт'
+    - 'подстановка после cd'
+  # Гнездо tmux от каталога обёртки и find без корня.
+  scripts/hooks/test_guard_bash.py#nest_wrapper:
+    механизм: scripts/lib/guard_session.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай гнездо
+    подмена: из-копии
+    мутация:
+    - 's#^        for слово in reversed(.*$#        for слово in ():#'
+    - 's#^        for корень in корни or \["."\]:$#        for корень in корни:#'
+    мутация_случай:
+    - 'живой: каталог назвала обёртка'
+    - 'живой: find без корня'
   # Живой проект продукта: каждое из четырёх правил снято по одному.
   scripts/hooks/test_guard_bash.py#live_project:
     механизм: [scripts/lib/guard_live_project.py, scripts/lib/guard_docker.py, scripts/lib/guard_release.py, scripts/lib/guard_volumes.py, scripts/lib/guard_protected_paths.py, scripts/lib/guard_protected.py]
@@ -6675,6 +6752,11 @@
     - 's/^    if not live.guessed or .*$/    if True:/'
     - 's/^        return _live_container(word, live)$/        return False/'
     - 's/^            in_docker = .*$/            in_docker = False/'
+    - 's/^    return \[\*(f"{name}={env\[name\]}".*$/    return argv/'
+    - 's/ for given in ({}, \*scene.given) for known in envs\]$/ for given in ({},) for known in envs]/'
+    - 's/^        envs = \[env, \*({.*$/        envs = [env]/'
+    - 's/^        elif host := _product_folder(source, place):$/        elif host := None:/'
+    - 's/^        read = \[named for path in files .*$/        read = []/'
     мутация_случай:
     - "живой проект: ждали=2 получили=0  'docker compose -p proda down'"
     - "живой проект: ждали=2 получили=0  'docker rm -f proda-db-1'"
@@ -6732,6 +6814,11 @@
     - 'дорога для стенда, основной есть'
     - 'docker exec proda-db-1 sh -c ''rm -rf $PGDATA'''
     - 'docker exec 3f2a1b9c77de sh -c ''rm -rf $PGDATA'''
+    - 'COMPOSE_PROJECT_NAME=paylive docker compose ps -q db'
+    - 'export COMPOSE_PROJECT_NAME=paylive; docker exec $(docker compose ps -q db)'
+    - '. ./env; docker compose exec -T db psql'
+    - ':/x alpine rm -rf /x/data'
+    - '/conf/live.env && docker compose down'
   # Строгий режим PROTECTED_PROJECTS: каждое правило снято по одному.
   scripts/hooks/test_guard_bash.py#protected_projects:
     механизм: [scripts/lib/guard_protected.py, scripts/lib/guard_protected_paths.py, scripts/lib/guard_release.py, scripts/lib/guard_syntax.py]
@@ -12778,10 +12865,14 @@
     - 's@        \[\[ "$known" == \*" $key "\* \]\] || alert_task --resolve "$key"@        :@'
     - 's@        case "$key" in heartbeat-watch:dead:\*) ;; \*) continue ;; esac@        :@'
     - 's@^    WARNED=1$@    :@'
+    - 's@"\$GUARD_SLOW|\$GUARD_TRACE"@"$GUARD_TRACE"@'
+    - 's@"\$GUARD_SLOW|\$GUARD_TRACE"@"$GUARD_SLOW"@'
     мутация_случай:
     - 'S2·открытая heartbeat-watch:dead:ghost (имени нет в HEARTBEAT_PERIODS) погашена'
     - 'S2·тревога чужого сторожа other-watch:dead:ghost не тронута'
     - 'S7·диспетчер не active: --вид авария'
+    - 'S7·сторож не успел: --вид отчёт'
+    - 'S7·сторож не успел: --вид отчёт'
   scripts/test_heartbeat_held_line.py:
     # hr.priderzhannoe-ne-vidno-v-svodke: окно 24 ч, верхняя граница, «без досыла» только при досыл=false.
     механизм: harness/demons/heartbeat-watch.sh
@@ -19646,7 +19737,7 @@
     - 's@^    return \[c.name for c in checks if any(rule(c, f, inputs) for _, rule in CHEAP_RULES for f in files)\]$@    return []@'
     мутация_случай:
     - '6 БОЛЬНОЙ: срок в harness.conf — предпроверка зовёт'
-    - '9 новая проба без хозяина'
+    - '9 БОЛЬНОЙ: новая проба scripts/test_stand_new.py'
     - '7 mechanisms.yaml — обе'
   # Быстрые проверки выбора судятся до заявки: красная — отказ, красная и на master — нет, потолок действует.
   scripts/test_merge_queue_presubmit.py#quick:
@@ -20197,6 +20288,15 @@
     - '1 БОЛЬНОЙ: --прямые, ветка добавила файл'
     - '2 --прямые, ветка переименовала файл'
     - '5 ключ без проверки'
+  # Боевой список новые_файлы_судят: — данные, поэтому мутируется копия release-train.yaml.
+  scripts/test_select_checks_added.py#live-list:
+    механизм: harness/config/release-train.yaml
+    доказательство: python3 scripts/test_select_checks_added.py
+    подмена: из-копии
+    мутация:
+    - 's@^  - scripts/check-probe-mutations.py$@@'
+    мутация_случай:
+    - '6 БОЛЬНОЙ: добавлена проба --прямые — «пробы без мутаций» выбраны'
   # Правило «сходимость»: весь список на файл пакета, тяжёлые тоже, и в --прямые; не при --поезд.
   scripts/test_select_checks_converge.py:
     механизм: scripts/select-checks.py
@@ -22094,6 +22194,21 @@
     - 's@маска: "gates-snapshots/\*"$@маска: "gates-snapshots"@'
     мутация_случай:
     - 'БОЛЬНОЙ (е): журнал снимка ворот посчитан своей политикой (3.0 МБ), путей без хозяина нет'
+  # Гейт удержания верит файлу, где названного имени нет: разрез уносит функцию, запись остаётся.
+  scripts/test_retention_creators.sh#names:
+    механизм: scripts/check-retention.py
+    доказательство: bash scripts/test_retention_creators.sh
+    подмена: HARNESS_CHECK_RETENTION
+    мутация:
+    - 's@^            elif путь and (problem := .*@            elif False:@'
+    - 's@^    if "_" in name:$@    if False:@'
+    - 's@ if field == "уборщик" else @ if False else @'
+    - 's@ if field == "уборщик" else @ if True else @'
+    мутация_случай:
+    - 'БОЛЬНОЙ (д): функции уборщика нет ни в точке входа, ни в частях → красный'
+    - 'БОЛЬНОЙ (д): файл функцию только зовёт, а не держит → красный'
+    - '(д): уборщик назван точкой входа, функция в её части — код 0'
+    - 'БОЛЬНОЙ (д): функция создателя уехала в часть → красный, часть названа'
   # Проба восстановления заливает в psql только дамп PostgreSQL (restore-probe.sh).
   scripts/test_restore_probe_pick_dump.sh:
     механизм: scripts/restore-probe.sh
@@ -23586,8 +23701,11 @@
     - 's@^    (_SQL_AT_SIGHT.pattern, @    (r''нет-такого'', @'
     - 's@ or _SEAL_AT_SIGHT.match(link)$@@'
     - 's@(_BLOCK_DEVICE.search(link) or re@(re@'
-    - 's@ and _UNSEEN_AT_SIGHT.search(text):@ and False:@'
-    - 's@^        if live.unread and _hidden_target_at_sight(text):$@        if False:@'
+    - 's@ and (_UNSEEN_AT_SIGHT.search(text) or _unnamed@ and (_unnamed@'
+    - 's@ or _unnamed_compose_at_sight(text)):@):@'
+    - 's@^        if live.unread and _hidden_target_at_sight(.*$@        if False:@'
+    - 's@^    if erases or strict:$@    if erases:@'
+    - 's@ or strict and _CHANGES_CONTAINER_AT_SIGHT.search(link))@)@'
     - 's@ or not all(map(_names_a_stand, names)):$@ or not any(map(_names_a_stand, names)):@'
     - 's@live.projects | live.containers | live.volumes@live.projects@'
     - 's@above = erases and word != kept@above = False@'
@@ -23640,7 +23758,10 @@
     - 'срок 0, '
     - 'срок 0, '
     - 'срок 0, '
+    - 'защищён сам продукт: ждали 2, вышло'
     - 'файл не прочитан, назван продукт: ждали 2, вышло [2, 0]: ''docker rm -f pay_main_pg'''
+    - 'защищён сам продукт: ждали 2, вышло'
+    - 'файл не прочитан, защищён сам продукт: ждали 2, вышло'
     - 'файл не прочитан, назван продукт: ждали 2, вышло [2, 0]: ''docker rm -f stand-x-db-1 pay_main_pg'''
     - 'срок 0, '
     - 'срок 0, '
@@ -23769,7 +23890,7 @@
     - 'сон: ''git push origin main'' — нет следа'
   # Префикс команды читается одним способом: два способа на знак — степень двойки разборов.
   scripts/hooks/test_guard_bash.py#linear:
-    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py]
+    механизм: [scripts/hooks/guard_bash.py, scripts/lib/guard_syntax.py, scripts/lib/guard_places.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай разбор
     подмена: из-копии
     мутация:
@@ -25217,12 +25338,16 @@
     мутация:
     - 's@^    return красные if красные is not None else _cut_tail_reds(.*$@    return красные@'
     - 's@_строки_jsonl(секунды)\[прежних:\])$@_строки_jsonl(секунды))@'
-    - 's@ and data.get("rc") not in KILLED_CODES:$@:@'
+    - 's@ or data.get("rc") in KILLED_CODES:$@:@'
+    - 's@^        if green or data.get("solo") or any(.*$@        if True:@'
+    - 's@^        if green or data.get("solo") or any(@        if green or any(@'
     - 's@^            _простить_флейки(проверить, красные, основа)$@            pass@'
     мутация_случай:
     - 'Оборванный хвост (предел обновлятора): красные прогнанных и имена остатка — частичного итога нет'
     - 'Оборванный хвост (предел обновлятора): чужой прогон не в счёт — строки прошлого прогона в счёте'
     - 'Оборванный хвост (предел обновлятора): имена остатка — погашенная пределом названа красной'
+    - 'Оборванный хвост (предел обновлятора): имена остатка — недосчитанная названа красной'
+    - 'Оборванный хвост (предел обновлятора): красные прогнанных — красная и соло ушла в остаток'
     - 'Оборванный хвост: красная, зелёная при повторе, в карантин не идёт — повтора нет'
   scripts/test_update_layout_commit.py#agent_cards:
     # Карточки помощников собраны после раскладки: в коммит идёт только равная сборке.
@@ -26513,7 +26638,7 @@
     - 's@^        return not mechanism(script)$@        return True@'
     - 's@^        whole = piece == token or token.endswith("=" + piece)$@        whole = True@'
     - 's@^        whole = piece == token or token.endswith(.*@        whole = piece == token@'
-    - 's@^        if found := reads(sub, secrets, cwd, mechanism):@        if found := None:@'
+    - 's@^        if found := next(filter(None, (reads(sub, .*$@        if found := None:@'
     мутация_случай:
     - 'рекурсивный grep по предку'
     - 'тело heredoc интерпретатору'

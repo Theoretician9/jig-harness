@@ -291,6 +291,39 @@ def _live_source(source: str, place: str, live: _Live) -> bool:
     return _строго_внутри(path, product) and _protected_component(os.path.relpath(path, product))
 
 
+def _product_folder(source: str, place: str) -> str | None:
+    """Каталог продукта или место над ним, отданные контейнеру целиком: данные лежат внутри, рядом с кодом."""
+    source = re.sub(r"^\$(?:\(pwd\)|PWD\b|\{PWD\})", lambda _: place, source)
+    if not source.startswith(("/", ".", "~")) or not путь_продукта():
+        return None
+    path, product = _реальный_путь(source, place), os.path.realpath(путь_продукта())
+    return path if _внутри(path, product) or _внутри(product, path) else None
+
+
+class _Mount(str):
+    """Куда смонтировано; `host` — каталог машины под ним, если живое в нём не всё, а лишь данные продукта."""
+    host: str | None = None
+
+
+def _sifts_code_only(words: list[str]) -> bool:
+    """find с отбором по именам, которые данных не называют: `-name '*.pyc'`, но не '*' и не data."""
+    chosen = [word for flag, word in zip(words, words[1:]) if flag in ("-name", "-iname", "-path", "-regex")]
+    return os.path.basename(words[0]) == "find" and bool(chosen) and all(re.search(r"\w", word) and not _protected_component(word) for word in chosen)
+
+
+def _erases_product_data(path: str, mount: _Mount, sifted: bool = False) -> bool:
+    """Стирание `path` в контейнере, как его видит машина: сам продукт, место над ним или его каталог данных.
+    `sifted` — обход с отбором: из места над данными он их не заденет."""
+    product, inside = os.path.realpath(путь_продукта()), os.path.relpath(path, os.path.normpath(mount))
+    if inside.startswith(".."):                 # стирают место над точкой монтирования — уходит и она
+        return not sifted and _внутри(os.path.normpath(mount), path)
+    fixed = re.split(r"[*?\[{$]", inside)[0]
+    # Маска или переменная: известен лишь каталог до неё.
+    host = os.path.normpath(os.path.join(mount.host, inside if fixed == inside else os.path.dirname(fixed)))
+    # Имя из переменной контейнера — не «всё, что в каталоге»: само по себе оно данных не называет.
+    return not sifted and "$" not in inside and _внутри(product, host) or _внутри(host, product) and _protected_component(os.path.relpath(host, product))
+
+
 def _flag_value(argv: list[str], *flags: str) -> str | None:
     """Последнее значение ключа: `-w /d`, `-w/d`, `--workdir=/d`; ключа нет — None."""
     found = None
@@ -320,8 +353,13 @@ def _live_mounts(argv: list[str], place: str, live: _Live) -> list[str]:
             options = ",".join(options).split(",")
         else:
             continue
-        if name != "--volumes-from" and not {"ro", "readonly"} & set(options) and _live_source(source, place, live):
+        if name == "--volumes-from" or {"ro", "readonly"} & set(options):
+            continue
+        if _live_source(source, place, live):
             mounts.append(target)
+        elif host := _product_folder(source, place):
+            mounts.append(_Mount(target))
+            mounts[-1].host = host
     return mounts
 
 
@@ -349,7 +387,8 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live,
     if compose:
         options, words = compose
         named = (options.get("-p") or [env.get("COMPOSE_PROJECT_NAME", "")])[-1]
-        unseen = scene.substitutions is not None and "$" in named and words[:1] in (["exec"], ["run"])
+        files = options.get("-f") or [env.get("COMPOSE_FILE", "")]
+        unseen = scene.substitutions is not None and "$" in (named or " ".join(files)) and words[:1] in (["exec"], ["run"])
         if not words or not (unseen or _maybe_live(named, live) or _проект_compose_боевой(
                 options, {"env": env, "каталог": place}, live.projects, путь_продукта())):
             return
@@ -368,7 +407,7 @@ def _live_entries(argv: list[str], env: dict[str, str], place: str, live: _Live,
                 for target, *inner in _after_options(args):
                     if _live_goal(target, live, scene):
                         yield "docker exec", inner, None
-            elif verb == "run" and (mounts := _live_mounts(args, place, live)):
+            elif verb in ("run", "create") and (mounts := _live_mounts(args, place, live)):
                 for _, *inner in _after_options(args):
                     yield "docker run", [*entry, *inner], mounts
 
@@ -405,9 +444,9 @@ def _inner_links(text: str, place: str | None, fed: list[str]):
         elif name in ("gosu", "su-exec"):
             payload = shlex.join(args[1:])
         else:
-            payload = _НАГРУЗКА_ИСПОЛНИТЕЛЯ[name](args) if name in _НАГРУЗКА_ИСПОЛНИТЕЛЯ else ""
-        if payload:
-            yield from _inner_links(payload, here, fed + _fed_texts(payload))
+            payload = ""
+        for text in filter(None, [payload] if payload else _payloads(name, args)):
+            yield from _inner_links(text, here, fed + _fed_texts(text))
 
 
 def _erased(argv: list[str]) -> list[str | None]:
@@ -419,16 +458,21 @@ def _erased(argv: list[str]) -> list[str | None]:
     return [f"{root}/*" for root in targets] if os.path.basename(argv[0]) == "find" else targets
 
 
-def _hits_live_files(target: str | None, place: str | None, mounts: list[str] | None) -> bool:
+def _hits_live_files(target: str | None, place: str | None, mounts: list[str] | None, sifted: bool = False) -> bool:
     """Задевает ли стирание боевые файлы. Недоказуемая цель — задевает; в боевом контейнере свободен только /tmp."""
+    if target is not None and place is None and not target.startswith("/") and mounts and all(isinstance(mount, _Mount) for mount in mounts):
+        # Рабочий каталог образа не виден; каталог продукта монтируют обычно в него.
+        return any(_erases_product_data(os.path.join(mount, target), mount, sifted) for mount in mounts)
     if target is None or place is None and not target.startswith("/"):
-        return True
+        return mounts is None or bool(mounts)
     path = os.path.normpath(os.path.join(place or "/", target))
     if mounts is None:
         return not any(_строго_внутри(path, root) for root in ("/tmp", "/var/tmp"))
     fixed = re.split(r"[*?\[{]", path)[0]
-    return "$" in path or any(
-        _внутри(path, mount) or _внутри(mount, path) or fixed != path and mount.startswith(fixed) for mount in map(os.path.normpath, mounts))
+    folders = [mount for mount in mounts if isinstance(mount, _Mount)]
+    whole = [os.path.normpath(mount) for mount in mounts if not isinstance(mount, _Mount)]
+    return bool(whole) and "$" in path or any(_erases_product_data(path, mount, sifted) for mount in folders) or any(
+        _внутри(path, mount) or _внутри(mount, path) or fixed != path and mount.startswith(fixed) for mount in whole)
 
 
 def _wipes_rows(sql: str) -> bool:
@@ -458,10 +502,28 @@ def _removed_by_list(cmd: str, compose_listed: bool, live: _Live) -> bool:
                 and _stopped_selection(text, "", _COMPOSE_CONTAINERS))
 
 
+_ENV_FILE_NAMED = re.compile(r"(?:^|[\s;&|(])(?:\.|source)\s+[\"']?([^\s;&|()\"'<>]+)|(?:\bcat|\b(?:grep|sed|awk)\b[^|;)]{0,300}?|<)\s*[\"']?([^\s;&|()\"'<>]*env[^\s;&|()\"'<>]*)")
+
+
+def _project_of(path: str, place: str, live: _Live) -> dict[str, str]:
+    """Чем файл .env называет проект compose; файл продукта не прочесть — именем живого проекта."""
+    path = _реальный_путь(path, place)
+    values = _dotenv(path) if "$" not in path else {}
+    if values is None:
+        hidden = _внутри(path, os.path.realpath(путь_продукта() or "/нет")) and os.path.lexists(path)
+        return {"COMPOSE_PROJECT_NAME": min(live.projects)} if hidden else {}
+    return {name: values[name] for name in _NAMES_PROJECT if values.get(name)}
+
+
 def _live_damage(cmd: str, место: str | None, live: _Live) -> tuple[str, str] | None:
     """(действие, что теряется: контейнеры | файлы | строки) первого звена, которое бьёт по живому проекту."""
     exported = [value for value in _значения_в_команде(cmd, _звенья(cmd)).get("COMPOSE_PROJECT_NAME", []) if value]
-    compose_listed = False
+    compose_listed, (given, values) = False, _compose_given(_plain_text(cmd))
+    env_files = [found for pair in _ENV_FILE_NAMED.findall(cmd) for found in pair if found] if "compose" in cmd else []
+    env_files += [found for value in values.get("COMPOSE_ENV_FILES", ()) for found in (value or "").split(",") if found]
+    env_files = list(dict.fromkeys(_подставить(found, reading) for found in env_files for reading in _readings([found], values)))
+    # Относительный файл ищется во всех каталогах команды: где его назвали, по тексту не различить.
+    env_files = [os.path.join(where or "", found) for where in dict.fromkeys(here for *_, here, _, _ in _звенья_на_местах(cmd, место)) for found in env_files] if env_files else []
     for _, argv, env, place, substitutions in _both_readings(cmd, место):
         program = os.path.basename(argv[0]) if argv else ""
         # Снос томов уже рассудил volume_wipe_refusal: сюда он доходит только открытым кнопкой.
@@ -470,17 +532,20 @@ def _live_damage(cmd: str, место: str | None, live: _Live) -> tuple[str, st
         env = {"COMPOSE_PROJECT_NAME": exported[-1], **env} if exported else env
         place = place or МЕСТО_СЕССИИ or os.getcwd()
         options, words = _compose(argv) or ({}, [])
-        compose_listed |= words[:1] == ["ps"] and _проект_compose_боевой(
-            options, {"env": env, "каталог": place}, live.projects, путь_продукта())
-        scene = _Scene(live.projects, live.containers | live.volumes, [], set(), {}, substitutions, {}, place, False, live, set())
-        for action, inner, mounts in _live_entries(argv, env, place, live, scene):
+        files = [*env_files, *options.get("--env-file", []), *filter(None, env.get("COMPOSE_ENV_FILES", "").split(","))] if words else []
+        read = [named for path in files if (named := _project_of(path, place, live))]
+        envs = [env, *({**named, **env} for named in (*given, *read))] if words else [env]
+        compose_listed |= words[:1] == ["ps"] and any(_проект_compose_боевой(
+            options, {"env": known, "каталог": place}, live.projects, путь_продукта()) for known in envs)
+        scene = _Scene(live.projects, live.containers | live.volumes, [], set(), {}, substitutions, {}, place, False, live, set(), given, values)
+        for action, inner, mounts in (entry for known in envs for entry in _live_entries(argv, known, place, live, scene)):
             if inner is None:
                 if argv[-1] == "--help" and "--" not in argv:
                     continue
                 return action, "имя" if action == "docker rename" else "контейнеры"
             workdir = _flag_value(argv, "-w", "--workdir")
             for words, here, fed in _inner_links(shlex.join(inner), workdir, _fed_texts(cmd)):
-                if any(_hits_live_files(target, here, mounts) for target in _erased(words)):
+                if any(_hits_live_files(target, here, mounts, _sifts_code_only(words)) for target in _erased(words)):
                     return action, "файлы"
                 if mounts is None and os.path.basename(words[0]) in _SQL_CLIENTS and any(map(_wipes_rows, [*words[1:], *fed])):
                     return action, "строки"

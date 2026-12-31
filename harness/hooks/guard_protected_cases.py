@@ -61,7 +61,7 @@ def own_cases(yard: str) -> list[tuple[int, str]]:
             "docker compose -p stand-x exec -T db psql -c 'TRUNCATE a'", "N=mine-db; docker exec $N pg_isready", "docker rm -f mine-$i",
             "docker stop $(docker ps -q --filter name=^mine-) 2>/dev/null || true", "docker rm $(docker create alpine)",
             "docker rmi $(docker images -f dangling=true -q)", "docker network rm mine-net", "docker update --restart no mine-db",
-            "docker compose -p stand-x run --rm api pytest -k shop", "cd own && docker compose down", "docker rm -f e-2-e-db", "docker rm -f db",
+            "docker stop $(COMPOSE_PROJECT_NAME=stand-x docker compose ps -q)", "docker compose -p stand-x run --rm api pytest -k shop", "cd own && docker compose down", "docker rm -f e-2-e-db", "docker rm -f db",
             "docker run --name shopping-1 alpine", "docker commit --change 'CMD [\"sh\"]' mine-1 mine/x:p", 'docker exec -it mine-1 bash -c "echo $(date)"', "docker exec mine-db sh -c 'rm -rf /tmp/x'",
             # Подстановка внешней команды во вложенной: свои выборки не путаются с чужими.
             'P=$(docker ps -q --filter name=^mine-); bash -c "echo $(date); docker stop $P"',
@@ -89,6 +89,9 @@ def own_cases(yard: str) -> list[tuple[int, str]]:
             f"docker compose -f {yard}/bad/volume.yaml up -d", f"docker compose -f {yard}/bad/strange.yaml up -d",
             f"docker cp mine-1:/x {data}/x", f"touch {data}/new", f"mkdir {data}/n", f"cd {data} && touch x", f"chmod 700 {data}",
             f"wget -O {data}/x http://x",
+            # Проект выборки назван окружением, а не ключом.
+            "docker stop $(COMPOSE_PROJECT_NAME=shop docker compose ps -q)", "COMPOSE_PROJECT_NAME=shop docker compose ps -q | xargs docker stop",
+            "declare -x COMPOSE_PROJECT_NAME=shop; docker stop $(docker compose ps -q)", ". ./env; docker stop $(docker compose ps -q)",
             # Служба docker гасит все контейнеры машины; путь назван от каталога над защищённым.
             "systemctl stop docker", "sudo systemctl restart docker.service", "service docker restart",
             "cp a conf/shop-etc/b", "echo x > ./conf/shop-etc/a", "mv conf/shop-etc/env conf/old")),

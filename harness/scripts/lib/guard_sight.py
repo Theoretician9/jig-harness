@@ -107,7 +107,7 @@ _СБРОС_НА_ВИД = (
 )
 # `git checkout слово`: путь это или ветка, по словам не видно — решает, есть ли такое на диске.
 _ОДНО_СЛОВО_CHECKOUT = re.compile(r"\scheckout(?:\s+-[a-zA-Z-]+)*\s+[\"']?([^\s\"'<>-][^\s\"'<>]*)")
-_КАТАЛОГИ_НА_ВИД = re.compile(r"(?:\bcd|\s-C)\s+[\"']?([^\s\"';&|]+)")
+_КАТАЛОГИ_НА_ВИД = re.compile(r"(?:\bcd\s|\s-\w*[CD]|--chd\w*|--work[\w-]*|WorkingDirectory=)[\s=]*[\"']?([^\s\"';&|]+)")
 
 
 def _сброс_на_вид(cmd: str) -> bool:
@@ -166,7 +166,7 @@ _CHANGE_AT_SIGHT = re.compile(r"(?<![\w-])(?:stop|start|restart|exec|pause|unpau
 # Строгий режим: цели в тексте нет — переменная, выборка, номер контейнера, файл compose, — либо открыт доступ ко всей машине.
 _UNSEEN_AT_SIGHT = re.compile(
     r"[$`{]|\b(?:xargs|prune|load|ctr|runc|crictl)\b|(?<![\w./:-])(?=[a-f]*\d)[0-9a-f]{2,64}(?![\w.:/-])"
-    r"|\s--(?:file|project-directory|env-file|privileged|device|cap-add|pid)\b|\bcompose\s+-f\b")
+    r"|\s--(?:file|project-directory|env-file|privileged|device|cap-add|pid)\b|\bcompose\s+-f\b|\bCOMPOSE_FILE=")
 _DOCKER_SERVICE_AT_SIGHT = (
     re.compile(r"\b(?:systemctl|service)\s"), re.compile(r"(?<![\w-])docker(?:\.service|\.socket)?(?![\w.-])"),
     re.compile(r"(?<![\w-])(?:stop|restart|try-restart|reload-or-restart|force-reload|kill)(?![\w-])"))
@@ -292,6 +292,8 @@ def _path_at_sight(text: str) -> bool:
             continue
         words = [word for raw in _WORD_END.split(link)
                  if (word := (raw if "{" in raw else raw.replace("}", "")).strip("\\\"'`")) and not word.startswith("-")]
+        if re.search(r"\bfind\s+-", link):         # без корня find обходит текущий каталог
+            words.append(".")
         # Последнее слово mv — куда кладут: каталог над корнем там цел.
         kept = words[-1] if re.search(r"\bmv\b", link) and words else None
         for word in words:
@@ -311,8 +313,10 @@ def _path_at_sight(text: str) -> bool:
 
 # Кого звено docker стирает: `rm` и `kill` — все слова после глагола, `exec` — первое, compose — имя после -p.
 _INTO_CONTAINER_AT_SIGHT = re.compile(r"(?<![\w./-])(?:down|rm|remove|kill|rename|exec)(?![\w-])|\srun\s.*\s(?:-\w*v|--volume|--mount)")
+_CHANGES_CONTAINER_AT_SIGHT = re.compile(
+    r"(?<![\w./-])(?:stop|start|restart|pause|unpause)(?![\w-])|\srun\s.*(?:\s--volumes-from|\bcontainer:)")
 _TARGETS_AT_SIGHT = tuple(re.compile(r"[\s({]*(?:sudo\s+)?docker" + form) for form in (
-    r"\s+(?:container\s+)?(?:rm|remove|kill|rename)((?:\s+(?!\d>)[\w./-]+)+)\s*(?:\d?>\s*(?:/dev/null)?\s*)?$",
+    r"\s+(?:container\s+)?(?:rm|remove|kill|rename|stop|start|restart|pause|unpause)((?:\s+(?!\d>)[\w./-]+)+)\s*(?:\d?>\s*(?:/dev/null)?\s*)?$",
     r"\s+(?:container\s+)?exec(?:\s+-(?:[uwe]\s+\S+|[itd]+))*(\s+[\w.-]+)\s",
     r"(?:\s+|-)compose\s+-p(\s+[\w.-]+)(?=\s)(?!.*\s(?:-p|--project-name))"))
 
@@ -320,12 +324,15 @@ _TARGETS_AT_SIGHT = tuple(re.compile(r"[\s({]*(?:sudo\s+)?docker" + form) for fo
 _FED_DOCKER = (re.compile(r"\bxargs\b"), re.compile(r"\bdocker\s*$"))        # и глагол, и цель придут со входа
 
 
-def _hidden_target_at_sight(text: str) -> bool:
-    """Есть ли звено docker, которое сносит контейнер или входит в него, а из слов не видно, что все его цели — стенды."""
+def _hidden_target_at_sight(text: str, strict: bool, erases: bool) -> bool:
+    """Есть ли звено docker, которое сносит контейнер или входит в него, у `strict` — и останавливает,
+    а из слов не видно, что все его цели — стенды. Стирающего слова нет — рассказ о команде (grep, git) свободен."""
     for link in re.split(r"[\n;|&]", text.translate(_QUOTES_AT_SIGHT)):
         # Глагол и саму программу прячет и переменная: `$D rm -f x`, `docker $v x`.
-        if not (("docker" in link or _RUNS_VARIABLE.search(link)) and _INTO_CONTAINER_AT_SIGHT.search(link) or re.search(r"\bdocker\s+\$", link)
+        if not (("docker" in link or _RUNS_VARIABLE.search(link)) and (_INTO_CONTAINER_AT_SIGHT.search(link) or strict and _CHANGES_CONTAINER_AT_SIGHT.search(link)) or re.search(r"\bdocker\s+\$", link)
                 or _words_in_order(link, _FED_DOCKER)):
+            continue
+        if not erases and os.path.basename(link.split()[0]) in _TEXT_PROGRAMS:
             continue
         found = next(filter(None, (form.match(link) for form in _TARGETS_AT_SIGHT)), None)
         names = [word for word in found[1].split() if not word.startswith("-")] if found else []
@@ -334,7 +341,17 @@ def _hidden_target_at_sight(text: str) -> bool:
     return False
 
 
-_INSIDE_AT_SIGHT = (re.compile(r"\bdocker\b"), _UNSEEN_AT_SIGHT, _LIVE_AT_SIGHT)
+_INSIDE_AT_SIGHT = ((re.compile(r"\bdocker\b"), _UNSEEN_AT_SIGHT, _LIVE_AT_SIGHT),
+                    (re.compile(r"\bCOMPOSE_(?:PROJECT_NAME|FILE)=[\"']?[$`]"), re.compile(r"\bdocker\b"), _LIVE_AT_SIGHT))
+
+
+_PROJECT_AT_SIGHT = re.compile(r"\bcompose\s+-p|--project-name\b|\bCOMPOSE_PROJECT_NAME=")
+
+
+def _unnamed_compose_at_sight(text: str) -> bool:
+    """Меняющий compose без имени проекта: его скажет файл из каталога запуска, а читать его по сроку некогда."""
+    return any(re.search(r"\bcompose\b", link) and (_CHANGE_AT_SIGHT.search(link) or _LIVE_AT_SIGHT.search(link))
+               and not _PROJECT_AT_SIGHT.search(link) and os.path.basename(link.split()[0]) not in _TEXT_PROGRAMS for link in re.split(r"[\n;|&]", text))
 
 
 def _live_project_at_sight(cmd: str) -> bool:
@@ -345,17 +362,18 @@ def _live_project_at_sight(cmd: str) -> bool:
         return True
     if not ("docker" in text or strict and (_STRICT_AT_SIGHT.search(text) or _RUNS_VARIABLE.search(text))) or not (erases or changes):
         return False
-    if strict and _STRICT_AT_SIGHT.search(text) and _UNSEEN_AT_SIGHT.search(text):
+    if strict and _STRICT_AT_SIGHT.search(text) and (_UNSEEN_AT_SIGHT.search(text) or _unnamed_compose_at_sight(text)):
         return True
     names = strict
-    if erases:
-        live = _live_project()
-        if live.unread and _hidden_target_at_sight(text):
+    if erases or strict:
+        # Меняющую команду без стирания полный суд отменяет, только когда продукт и есть защищённый проект.
+        live = _live_project(None if erases else _product_names())
+        if live.unread and _hidden_target_at_sight(text, bool(strict), bool(erases)):
             return True
         # Стирают внутри контейнера, а какого — выборка, переменная или номер.
-        if live.projects and any(_words_in_order(link, _INSIDE_AT_SIGHT) for link in _PIPELINE_END.split(text)):
+        if live.projects and any(_words_in_order(link, words) for link in _PIPELINE_END.split(text) for words in _INSIDE_AT_SIGHT):
             return True
-        names = {name.lower() for name in live.projects | live.containers | live.volumes}
+        names = strict | {name.lower() for name in (live.projects | live.containers | live.volumes if erases else _guarded_names(live, strict))}
     places = f"{text}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}".lower()
     return any(re.search(rf"(?:(?<![a-z0-9])|(?<=\s-p)){re.escape(name)}(?![a-z0-9])", places) for name in names)
 

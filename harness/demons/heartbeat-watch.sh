@@ -803,9 +803,12 @@ if [ "$OFF_N" -gt 0 ]; then
 fi
 
 # ── прирост guard_exceptions.log: падения сторожа команд видны в сводке ─────
-# Сторож fail-open: упав, он пропускает команду и лишь пишет след в лог.
-# Без этой сверки след никто не читает — молчаливый fail-open неотличим от
+# Без этой сверки след никто не читает — молчаливый сбой неотличим от
 # здорового сторожа. Прирост НЕ делает прогон красным: демоны-то живы.
+# Падение — любая строка, кроме названных причин: «не успел» решил запасной, более
+# строгий суд, остальные — след разрешённого. Незнакомая причина и битая строка — падение.
+GUARD_SLOW='^\{"ts": [0-9.]+, "reason": "сторож не успел"'
+GUARD_TRACE='^\{"ts": [0-9.]+, "reason": "(дверь: |корень защиты проигнорирован)'
 GUARD_LOG="${LOG_DIR}/guard_exceptions.log"
 SIZE_FILE="$HEARTBEAT_DIR/.guard_exceptions.size"
 GUARD_NEWSIZE=""
@@ -814,8 +817,11 @@ if [ -f "$GUARD_LOG" ]; then
     case "$prev" in (''|*[!0-9]*) prev=0;; esac
     cur=$(stat -c '%s' "$GUARD_LOG")
     if [ "$cur" -gt "$prev" ]; then
-        n=$(tail -c +"$((prev + 1))" "$GUARD_LOG" | wc -l)
-        summary_warn "сторож команд падал $n раз с прошлой сводки — смотреть guard_exceptions.log"
+        fresh=$(tail -c +"$((prev + 1))" "$GUARD_LOG" | tr -d '\0')
+        slow=$(grep -acE "$GUARD_SLOW" <<< "$fresh" || true)
+        n=$(grep -acvE "$GUARD_SLOW|$GUARD_TRACE" <<< "$fresh" || true)
+        [ "$slow" = 0 ] || say "сторож команд: не успел за срок $slow раз с прошлой сводки, решал запасной суд"
+        [ "$n" = 0 ] || summary_warn "сторож команд падал $n раз с прошлой сводки — смотреть guard_exceptions.log"
     fi
     GUARD_NEWSIZE="$cur"
 fi

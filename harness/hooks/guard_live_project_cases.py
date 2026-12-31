@@ -13,6 +13,45 @@ import time
 from unittest import mock
 
 
+def _nested_environment(product: pathlib.Path, removes: str) -> list[tuple[int, str, str]]:
+    """Окружение звена достаётся и оболочке, которую оно запускает."""
+    bad = (
+        "COMPOSE_PROJECT_NAME=paylive bash -c 'docker compose down'", "env COMPOSE_PROJECT_NAME=paylive sh -c 'docker compose rm -sf db'",
+        f"COMPOSE_FILE={product}/compose.yaml bash -c 'docker compose down'", "COMPOSE_PROJECT_NAME=paylive bash -c \"bash -c 'docker compose down'\"",
+        f"COMPOSE_PROJECT_NAME=stand-x true; cd {product} && bash -c 'docker compose down'")
+    good = ("COMPOSE_PROJECT_NAME=stand-x bash -c 'docker compose down'", "COMPOSE_PROJECT_NAME=paylive bash -c 'docker compose ps'",
+            "COMPOSE_PROJECT_NAME=paylive docker compose ps; bash -c 'docker compose down'")
+    return [*((2, removes, text) for text in bad), *((0, "", text) for text in good)]
+
+
+def _product_mounts(product: pathlib.Path, erases: str) -> list[tuple[int, str, str]]:
+    """Каталог продукта отдан чужому контейнеру: стирать в нём можно всё, кроме данных."""
+    run = "docker run --rm -v"
+    bad = (
+        f"{run} {product}:/x alpine rm -rf /x/data", f"{run} {product}:/x alpine sh -c 'rm -rf /x/data/pg'", f"{run} {product}:/x alpine rm -rf /x", f"{run} {product}:/x alpine sh -c 'rm -rf /x/*'",
+        f"{run} {product.parent}:/x alpine rm -rf /x/{product.name}/data", f"{run} {product.parent}:/x alpine rm -rf /x/{product.name}", f"{run} {product}:/x -w /x alpine rm -rf data",
+        f"docker run --rm --mount type=bind,source={product},target=/x alpine find /x/data -delete", f"cd {product} && {run} .:/x alpine rm -rf /x/data", f'cd {product} && {run} "$PWD:/x" alpine rm -rf /x/data',
+        f"{run} {product}:/x alpine find /x -delete", f"{run} {product}:/x/y alpine rm -rf /x",
+        # Отбор по имени извиняет лишь сам обход, и только если имя данных не называет.
+        f"{run} {product}:/x alpine sh -c 'find /x -name \"*.pyc\" -delete; rm -rf /x'", f"{run} {product}:/x alpine find /x/data -name '*.wal' -delete",
+        f"{run} {product}:/x alpine find /x -name data -exec rm -rf {{}} +", f"{run} {product}:/x alpine find /x -name '*' -delete", f"docker create -v {product}:/x alpine rm -rf /x/data")
+    good = (
+        f"{run} {product}:/x:ro alpine rm -rf /x/data", f"{run} {product}:/x alpine ls /x/data", f"{run} {product}:/x node rm -rf /x/node_modules /x/dist", f"{run} {product}:/x node sh -c 'rm -rf /x/dist/*'",
+        f"{run} {product}:/x alpine find /x -name '*.pyc' -delete", f"{run} {product}:/x alpine rm -rf /tmp/y", f"{run} {product}:/x node sh -c 'rm -rf $TMP'", f"{run} {product}:/x node rm -rf dist", f"{run} {product}:/x node npm ci", f"{run} /srv/other:/x alpine rm -rf /x/data1")
+    return [*((2, erases, text) for text in bad), *((0, "", text) for text in good)]
+
+
+def _named_env_files(product: pathlib.Path, removes: str) -> list[tuple[int, str, str]]:
+    """Имя проекта — в файле, который команда назвала: сторож его читает. live.env называет живой проект, stand.env — стенд."""
+    live, stand = product / "conf/live.env", product / "conf/stand.env"
+    bad = (
+        f". {live} && docker compose down", f"set -a; source {live}; set +a; docker compose down", f"export $(cat {live}); docker compose down", f"env $(cat {live}) docker compose down",
+        f"export $(grep -v '^#' {live} | xargs); docker compose rm -sf db", f"docker compose --env-file {live} down", f"COMPOSE_ENV_FILES={live} docker compose down", f"cd {product}/conf && . ./live.env && cd / && docker compose down",
+        f"P={product}; . $P/conf/live.env; docker compose down", f"export COMPOSE_ENV_FILES={live}; docker compose down", f"export $(sed 's/#.*//' {live}); docker compose down")
+    good = (f". {stand} && docker compose down", f"docker compose --env-file {stand} down", ". ./net-takogo.env && docker compose down", f". {live} && docker compose -p stand-x down", f". {live} && docker compose ps")
+    return [*((2, removes, text) for text in bad), *((0, "", text) for text in good)]
+
+
 def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
     """(код, примета отказа, команда) по четырём правилам: у каждого плохие случаи и соседние хорошие."""
     removes, erases, wipes = "сносит контейнеры живого проекта", "стирает файлы живого проекта", "стирает строки базы живого проекта"
@@ -54,6 +93,11 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             "docker rm -f $(docker ps -aq --filter name=other)", "docker rm -f $(docker ps -aqf name=^main_p)", "docker ps -aq --filter status=exited | xargs docker rm",
             "docker ps -a | grep other | xargs docker rm -f", "grep -rn 'docker rm -f $(docker ps -aq)' docs", "docker ps -aq; docker rm -f other-db-1",
             "cat > x.md <<'E'\ndocker compose -p proda down\nE")),
+        # Каталог проекта назвала обёртка.
+        *((2, removes, f"{wrapper} docker compose down") for wrapper in (
+            f"env -C {product}", f"env --chdir={product}", f"sudo -D {product}", f"systemd-run --working-directory={product}", f"cd {product.parent} && env -C {product.name}")),
+        *((0, "", command) for command in ("env -C /srv/other docker compose down", f"env -C {product} docker compose ps", f"env -C {product} docker compose -p stand-x down")),
+        *_nested_environment(product, removes), *_product_mounts(product, erases), *_named_env_files(product, removes),
         # 2. Файлы внутри контейнера.
         *((2, erases, command) for command in (
             "docker exec proda-db-1 rm -rf /var/lib/postgresql/x", "docker exec -u root -it proda-db-1 rm -f /app/x",
@@ -119,9 +163,28 @@ def cases(product: pathlib.Path) -> list[tuple[int, str, str]]:
             "docker ps -qf name=pay_main_pg | xargs -I@ docker exec @ psql -c 'TRUNCATE users'", "docker exec 3f2a1b9c77de psql -c 'TRUNCATE users'",
             "echo 'TRUNCATE users' | docker exec -i $(docker ps -qf name=pay_main_pg) psql", "docker compose -p $(cat p) exec -T db psql -c 'TRUNCATE users'")),
         *((2, wipes, command) for command in (f'{psql} -c "$(echo TRUNCATE users)"', f'{psql} -c "TRUNCATE $T"')),
+        # Проект выборки назван окружением: у самого звена, раньше в команде или там, где его не прочесть.
+        *((2, wipes, f"{before}docker exec {chosen} psql -c 'TRUNCATE users'") for before, chosen in (
+            ("", "$(COMPOSE_PROJECT_NAME=paylive docker compose ps -q db)"), ("", f"$(COMPOSE_FILE={product}/compose.yaml docker compose ps -q db)"),
+            ("", "`env COMPOSE_PROJECT_NAME=paylive docker-compose ps -q db | head -1`"), ("", "$(COMPOSE_PROJECT_NAME=$NEIZV docker compose ps -q db)"),
+            ("", f"$(env -C {product} docker compose ps -q db)"), ("", "$(env -C $NEIZV docker compose ps -q db)"),
+            ("P=paylive; ", "$(COMPOSE_PROJECT_NAME=$P docker compose ps -q db)"), ("C=$(COMPOSE_PROJECT_NAME=paylive docker compose ps -q db); ", "$C"),
+            ("for P in paylive stand-x; do ", "$(COMPOSE_PROJECT_NAME=$P docker compose ps -q db)"),
+            ("export COMPOSE_PROJECT_NAME=paylive; ", "$(docker compose ps -q db)"), (f"export COMPOSE_FILE={product}/compose.yaml; ", "$(docker compose ps -q db)"),
+            ("set -a; COMPOSE_PROJECT_NAME=paylive; ", "$(docker compose ps -q db)"), ("declare -x COMPOSE_PROJECT_NAME=paylive; ", "$(docker compose ps -q db)"),
+            ("read COMPOSE_PROJECT_NAME < p; export COMPOSE_PROJECT_NAME; ", "$(docker compose ps -q db)"), (". ./env; ", "$(docker compose ps -q db)"))),
+        *((2, wipes, command) for command in (
+            f"export COMPOSE_FILE={product}/compose.yaml; docker compose exec -T db psql -c 'TRUNCATE users'", ". ./env; docker compose exec -T db psql -c 'TRUNCATE users'",
+            "docker compose -f $NEIZV exec -T db psql -c 'TRUNCATE users'", "COMPOSE_FILE=$(cat f) docker compose exec -T db psql -c 'TRUNCATE users'",
+            ". ./env; bash -c \"docker exec \\$(docker compose ps -q db) psql -c 'TRUNCATE users'\"")),
+        *((0, "", f"{before}docker exec {chosen} psql -c 'TRUNCATE users'") for before, chosen in (
+            ("", "$(COMPOSE_PROJECT_NAME=stand-x docker compose ps -q db)"), ("", "$(docker compose ps -q db)"), ("", "$(env -C /srv docker compose ps -q db)"),
+            ("P=stand-x; ", "$(COMPOSE_PROJECT_NAME=$P docker compose ps -q db)"), ("export COMPOSE_PROJECT_NAME=stand-x; ", "$(docker compose ps -q db)"),
+            (". ./env; ", "$(docker compose -p stand-x ps -q db)"), ("unset COMPOSE_PROJECT_NAME; ", "$(docker compose ps -q db)"))),
         *((0, "", command) for command in ("docker exec other-db-1 sh -c 'rm -rf $PGDATA'", "docker exec proda-stand-db-1 sh -c 'rm -rf $PGDATA'",
                                            "docker exec proda-db-1 sh -c 'ls $PGDATA'", "docker exec proda-db-1 sh -c 'rm -rf /tmp/$X'",
-                                           "docker exec proda-db-1 sh -c 'cd /tmp && rm -rf \"$D\"'", "docker exec $(docker ps -qf name=^other-db) sh -c 'rm -rf $PGDATA'")),
+                                           "docker exec proda-db-1 sh -c 'cd /tmp && rm -rf \"$D\"'", "docker exec $(docker ps -qf name=^other-db) sh -c 'rm -rf $PGDATA'",
+                                           ". ./env; docker exec $(docker ps -qf name=^other-db) sh -c 'rm -rf $PGDATA'")),
         *((2, erases, command) for command in ("docker exec $(docker ps -qf name=pay_main_pg) rm -rf /var/lib/postgresql/x",
                                                "docker exec $(docker ps -q | head -1) sh -c 'rm -rf /app'")),
         *((0, "", command) for command in (
@@ -385,6 +448,9 @@ def check(run, guard) -> tuple[int, int]:
         yard = pathlib.Path(os.path.realpath(raw_yard))
         product = yard / "www" / "proda"
         product.mkdir(parents=True)
+        (product / "conf").mkdir()
+        for name, project in (("live", "paylive"), ("stand", "stand-x")):
+            (product / f"conf/{name}.env").write_text(f"# имя проекта\nCOMPOSE_PROJECT_NAME={project}\n", encoding="utf-8")
         compose_file = product / "compose.yaml"
         compose_file.write_text(
             "name: paylive\nservices: {db: {container_name: pay_main_pg}, web: {container_name: '${WEB}', ports: !reset [], labels: !override {a: b}}, celery-worker: {}}\n"

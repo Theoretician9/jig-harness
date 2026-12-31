@@ -7,6 +7,7 @@ import functools
 import os
 import re
 import shlex
+import typing
 
 # Команда узнаётся ТОЛЬКО в позиции команды: в начале строки, после разделителя
 # или внутри подстановки. Иначе хук срабатывает на тексте, который про эту команду
@@ -75,14 +76,28 @@ _ФЛАГ_СО_ЗНАЧЕНИЕМ_У = {
     # в таблице — разбор регулярки при каждом запуске хука (замер ревью: +25 % цены суда).
     "chrt": frozenset({"-T", "-P", "-D"}),
     "taskset": frozenset(),
-    "setpriv": frozenset(),
+    "setpriv": frozenset({"--reuid", "--ruid", "--euid", "--regid", "--rgid", "--egid", "--groups", "--inh-caps", "--ambient-caps", "--bounding-set",
+                          "--securebits", "--pdeathsig", "--ptracer", "--selinux-label", "--apparmor-profile"}),
     "strace": frozenset({"-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-X"}),
     "unbuffer": frozenset(),
+}
+# Разбор звеньев знает обёртки точнее регулярки: каждая длинная запись в ней удорожала бы любой зов.
+_КЛЮЧИ_РАЗБОРА = {
+    **dict.fromkeys(("command", "builtin", "nohup", "setsid", "busybox"), frozenset()),
+    "env": frozenset({"-u", "-C", "-a", "--unset", "--chdir", "--argv0"}),
+    "sudo": _ОБЁРТКА_ФЛАГ_СО_ЗНАЧЕНИЕМ | {"--command-timeout", "--auth-type", "--login-class"},
 }
 # doas и cgexec — с флагами sudo (-u, -a, -C, -g берут довод и там): отдельная ветвь им не нужна.
 _КАК_SUDO = "sudo|nohup|setsid|env|doas|cgexec"
 # Флаг, чей довод — команда строкой: flock её отдаёт sh -c. Её судит рекурсия, как нагрузку bash -c.
 _ФЛАГ_С_КОМАНДОЙ_У = {"flock": frozenset({"-c", "--command"})}
+# Ключ, с которым обёртка исполняет команду в другом каталоге. У прочих обёрток из таблицы такого нет: -C у doas — файл
+# настроек, -D у chrt — срок. systemd-run ставит каталог и свойством: -p WorkingDirectory=/d.
+_КАТАЛОГ_ОБЁРТКИ = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir"), "systemd-run": ("-p", "--property", "--working-directory")}
+_СВОЙСТВО_КАТАЛОГА = "WorkingDirectory="
+_СТРОКА_ОБЁРТКИ = {"env": ("-S", "--split-string")}        # довод — ключи и команда одной строкой
+# Чем окружение называет проект docker compose.
+_NAMES_PROJECT = frozenset({"COMPOSE_PROJECT_NAME", "COMPOSE_FILE"})
 _DOCKER_С_ДОВОДОМ = frozenset({"-c", "--context", "-H", "--host", "--config", "-l", "--log-level"})
 _COMPOSE_С_ДОВОДОМ = frozenset({"-f", "--file", "-p", "--project-name", "--project-directory",
                                 "--env-file", "--profile", "--ansi", "--progress", "--parallel"})
@@ -566,10 +581,15 @@ def _звенья(cmd: str) -> list[dict]:
         else:
             текущий.append(т)
     куски.append(текущий)
-    итог, оболочки = [], _ПоОболочкам(os.getcwd())
+    итог, оболочки, подстановки = [], _ПоОболочкам(os.getcwd()), []
     for номер, кусок in enumerate(куски):
         оболочки.перейти(после[номер])
+        # docker exec $(…) sh -c x: слова после подстановки — доводы прежней команды, а после X=$(…) — своя команда.
+        if после[номер] == "(":
+            подстановки.append(куски[номер - 1][-1:] != [] and куски[номер - 1][-1].endswith("$") and not all(map(_ПРИСВАИВАНИЕ.match, куски[номер - 1])))
+        доводы_прежней = после[номер] == ")" and bool(подстановки) and подстановки.pop()
         argv, пишет, читает, env, i, строка_на_вход, нагрузки = [], [], [], {}, 0, None, []
+        каталоги, снята = [], ""           # куда ведут обёртки, снаружи внутрь; последняя снятая
         условное = после[номер] in ("&&", "||", ")")    # «)» прямо перед командой — ветка case или тело функции
         while i < len(кусок):
             т = кусок[i]
@@ -595,38 +615,79 @@ def _звенья(cmd: str) -> list[dict]:
                 условное |= голова in ("then", "do", "else")
                 argv = argv[1:]
             elif os.path.basename(голова) in _ОБЁРТКИ:
-                argv = _без_обёртки(os.path.basename(голова), argv[1:], нагрузки)
+                снята = os.path.basename(голова)
+                argv = _без_обёртки(снята, argv[1:], нагрузки, каталоги)
+            elif снята == "sudo" and голова.startswith("-"):          # sudo A=1 -D /d rm: ключи идут и после присваиваний
+                argv = _без_обёртки(снята, argv, нагрузки, каталоги)
             else:
                 break
+        if argv and os.path.basename(argv[0]) == "systemd-run":        # исполнитель: команду его судят как нагрузку
+            _без_обёртки("systemd-run", argv[1:], [], каталоги)
         argv = _road_as_docker(argv)
         if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
             оболочки.место = _реальный_путь(argv[1], оболочки.место)
         из_трубы = итог[-1]["argv"] if _после_трубы(после[номер]) and итог else None
-        итог.append({"argv": argv, "пишет": пишет, "читает": читает, "env": env, "каталог": оболочки.место, "переход": после[номер], "условное": условное,
-                     "строка_на_вход": строка_на_вход, "из_трубы": из_трубы, "нагрузки": нагрузки})
+        место = functools.reduce(lambda здесь, слово: _реальный_путь(слово, здесь), каталоги, оболочки.место)
+        итог.append({"argv": argv, "пишет": пишет, "читает": читает, "env": env, "каталог": место, "каталоги": каталоги, "переход": после[номер], "условное": условное,
+                     "строка_на_вход": строка_на_вход, "из_трубы": из_трубы, "нагрузки": нагрузки, "доводы_прежней": доводы_прежней})
     return итог
 
 
-def _без_обёртки(обёртка: str, доводы: list[str], нагрузки: list[str]) -> list[str]:
-    """Доводы обёртки без её флагов и позиционного слова; команды из флагов (flock -c) — в нагрузки.
+def _wrapper_flag(слова: list[str], со_значением: frozenset, каталога: tuple) -> tuple[str, str, int]:
+    """(флаг, его довод, сколько слов заняли). Короткие бывают связкой и слитно с доводом: -iC /d, -C/d; длинный с каталогом
+    getopt узнаёт и по началу: --c /d."""
+    слово, следующее = слова[0], слова[1] if len(слова) > 1 else ""
+    if слово.startswith("--"):
+        флаг, равно, довод = слово.partition("=")
+        флаг = next((ключ for ключ in каталога if len(флаг) > 2 and ключ.startswith(флаг)), флаг)
+        return (флаг, довод, 1) if равно or флаг not in со_значением | set(каталога) else (флаг, следующее, 2)
+    for номер, буква in enumerate(слово[1:], start=2):
+        if "-" + буква in со_значением:
+            return ("-" + буква, слово[номер:], 1) if слово[номер:] else ("-" + буква, следующее, 2)
+    return слово, "", 1
+
+
+def _без_обёртки(обёртка: str, доводы: list[str], нагрузки: list[str], каталоги: list[str] | None = None) -> list[str]:
+    """Доводы обёртки без её флагов и позиционного слова; команды из флагов (flock -c) — в нагрузки, каталог, в котором
+    обёртка исполнит команду, — в каталоги: из повторных ключей действует последний.
 
     Флаг с командой ищется и после файла замка: «flock /tmp/x -c "…"» — та форма, что исполняется.
     """
-    со_значением = _ФЛАГ_СО_ЗНАЧЕНИЕМ_У.get(обёртка, _ОБЁРТКА_ФЛАГ_СО_ЗНАЧЕНИЕМ)
-    с_командой = _ФЛАГ_С_КОМАНДОЙ_У.get(обёртка, frozenset())
+    со_значением = {**_ФЛАГ_СО_ЗНАЧЕНИЕМ_У, **_КЛЮЧИ_РАЗБОРА}.get(обёртка, _ОБЁРТКА_ФЛАГ_СО_ЗНАЧЕНИЕМ)
+    с_командой = tuple(_ФЛАГ_С_КОМАНДОЙ_У.get(обёртка, ()))
+    каталога, выбран, строкой = _КАТАЛОГ_ОБЁРТКИ.get(обёртка, ()), None, _СТРОКА_ОБЁРТКИ.get(обёртка, ())
     позиций = обёртка in _ХВОСТ_ОБЁРТКИ
     while доводы:
-        флаг, со_знаком, значение = доводы[0].partition("=")
-        if флаг in с_командой:
-            нагрузки += [значение] if со_знаком else доводы[1:2]
-            доводы = доводы[1 if со_знаком else 2:]
+        строка = _flag_text(доводы[0], "".join(доводы[1:2]), с_командой)      # flock -nc "…": ключ бывает и в связке
+        if строка is not None:
+            нагрузки.append(строка)
+            доводы = доводы[2 if доводы[1:2] == [строка] else 1:]
+        elif доводы[0] == "--":
+            доводы = доводы[1:]
+            if not позиций:
+                break
         elif доводы[0].startswith("-"):
-            доводы = доводы[2:] if доводы[0] in со_значением else доводы[1:]
+            флаг, довод, занято = _wrapper_flag(доводы, со_значением | set(строкой), каталога + строкой)
+            if флаг.startswith("--") and занято == 1 and "=" not in доводы[0] and доводы[2:]:
+                # Ключа нет в таблице: слово за ним — может быть, его довод, и команда начинается дальше.
+                нагрузки.append(shlex.join([обёртка, *доводы[2:]]))
+            if флаг in строкой:
+                нагрузки.append(f"{обёртка} {довод} {shlex.join(доводы[занято:])}".replace("\\_", " "))
+                доводы = []
+                break
+            if флаг in ("-p", "--property") and каталога:
+                # «-» перед путём свойства: каталога может и не быть.
+                выбран = довод.removeprefix(_СВОЙСТВО_КАТАЛОГА).removeprefix("-") if довод.startswith(_СВОЙСТВО_КАТАЛОГА) else выбран
+            elif флаг in каталога:
+                выбран = довод
+            доводы = доводы[занято:]
         elif позиций:
             позиций = False
             доводы = доводы[1:]
         else:
             break
+    if выбран and каталоги is not None:
+        каталоги.append(выбран)
     return доводы
 
 
@@ -702,17 +763,6 @@ def _до_конца_exec(доводы: list[str]) -> list[str]:
     return команда[:конец]
 
 
-def _строка_script(доводы: list[str]) -> list[str]:
-    """script -c <строка> / -qc <строка> / --command <строка>: строка — команда, её слова."""
-    строки = [доводы[i + 1] for i, а in enumerate(доводы[:-1])
-              if а == "--command" or re.fullmatch(r"-[A-Za-z]*c", а)]
-    строки += [а.split("=", 1)[1] for а in доводы if а.startswith("--command=")]
-    try:
-        return shlex.split(строки[0]) if строки else []
-    except ValueError:
-        return []        # кавычки не сошлись: оболочка такую строку не выполнит
-
-
 # Флаги с доводом у xargs и systemd-run — из общей таблицы обёрток: вторая копия отставала
 # («systemd-run --nice 5 reboot» терял команду за доводом).
 _XARGS_СО_ЗНАЧЕНИЕМ = _ФЛАГ_СО_ЗНАЧЕНИЕМ_У["xargs"]
@@ -762,8 +812,6 @@ _НАГРУЗКА_СПИСКОМ = {
     "xargs": lambda д: _флаги_пропущены(д, _XARGS_СО_ЗНАЧЕНИЕМ),
     "find": _до_конца_exec,
     "systemd-run": lambda д: _флаги_пропущены(д, _SYSTEMD_RUN_СО_ЗНАЧЕНИЕМ),
-    "watch": lambda д: _флаги_пропущены(д, frozenset({"-n", "--interval"})),
-    "script": _строка_script,
     "source": lambda д: ["bash", *д] if д else [],
     ".": lambda д: ["bash", *д] if д else [],
 }
@@ -772,6 +820,126 @@ _НАГРУЗКА_ИСПОЛНИТЕЛЯ = {
     "ssh": lambda д: _ssh_команда(д) or "",
 }
 _ОБОЛОЧКИ_СО_ВХОДОМ = {"bash", "sh", "dash", "zsh"}
+_SHELLS = _ОБОЛОЧКИ_СО_ВХОДОМ | {"ash", "ksh", "mksh", "lksh", "rbash", "yash", "fish", "csh", "tcsh"}
+
+
+class _Runner(typing.NamedTuple):
+    """Как программа запускает чужую команду. Ключей с доводом таблица не знает: слово после ключа — может быть, его довод,
+    а может, и команда, и судятся оба прочтения."""
+    words: int = 0              # своих слов перед командой: пользователь, срок, подкоманда
+    script: tuple = ()          # ключи, чей довод — команда строкой
+    place: tuple = ()           # ключи каталога, в котором пойдёт команда
+    root: tuple = ()            # ключи нового корня; "" — корнем служит слово перед командой
+    after: tuple = ()           # команда идёт только после этого ключа
+    strings: bool = False       # слово с пробелами — тоже команда строкой
+    per_flag: int = 1           # сколько слов берёт один ключ
+    runs: bool = True           # False — слова не команда, а файл сценария
+
+
+_COMMAND = ("-c", "--command")
+_PLAIN = _Runner()
+_RUNNERS = {
+    **dict.fromkeys(
+        "prlimit uclampset choom enosys pipesz linux32 linux64 i386 x86_64 "                                        # util-linux
+        "pkexec fakeroot please super chpst softlimit pgrphack systemd-inhibit systemd-cat dbus-launch dbus-run-session "
+        "xvfb-run ssh-agent sshpass toybox ld.so ld-linux-x86-64.so.2 tini dumb-init catatonit eatmydata nocache chronic ifne retry "
+        "run-one run-this-one run-one-constantly run-one-until-success run-one-until-failure tsp nq dtach abduco daemon "
+        "ltrace valgrind heaptrack gdb rlwrap cpulimit numactl catchsegv firejail nsjail torsocks proxychains proxychains4 trickle fakechroot".split(), _PLAIN),
+    **dict.fromkeys("runcon setarch coresched gosu su-exec setuidgid envuidgid envdir calife faketime perf coproc lckdo setlock".split(), _Runner(words=1)),
+    **dict.fromkeys(_SHELLS, _Runner(script=("-c",), runs=False)),
+    "chroot": _Runner(words=1, root=("",)),
+    "unshare": _Runner(place=("-w", "--wd"), root=("-R", "--root")),
+    "nsenter": _Runner(place=("-w", "--wd", "-W", "--wdns"), root=("-r", "--root")),
+    "systemd-nspawn": _Runner(place=("--chdir",), root=("-D", "--directory")),
+    "proot": _Runner(place=("-w", "--pwd", "--cwd"), root=("-r", "--rootfs")),
+    "bwrap": _Runner(place=("--chdir",), per_flag=2),
+    "run0": _Runner(place=("-D", "--chdir")),
+    "daemonize": _Runner(place=("-c",)),
+    "su": _Runner(words=1, script=(*_COMMAND, "--session-command"), runs=False),
+    "runuser": _Runner(words=1, script=(*_COMMAND, "--session-command")),
+    "sg": _Runner(words=1, script=_COMMAND, strings=True),
+    "newgrp": _Runner(words=1, script=_COMMAND),
+    "capsh": _Runner(script=("-c",), runs=False),
+    "script": _Runner(script=_COMMAND, runs=False),
+    "machinectl": _Runner(words=2),
+    "watch": _Runner(strings=True), "parallel": _Runner(place=("--wd", "--workdir"), strings=True), "entr": _Runner(strings=True),
+    "hyperfine": _Runner(strings=True), "trap": _Runner(strings=True, runs=False), "screen": _Runner(strings=True),
+    "tmux": _Runner(words=1, place=("-c",), strings=True),
+    "fd": _Runner(after=("-x", "-X", "--exec", "--exec-batch")), "fdfind": _Runner(after=("-x", "-X", "--exec", "--exec-batch")),
+}
+_SOURCES = (":::", ":::+", "::::", "::::+")         # parallel: дальше не команда, а то, что в неё подставят
+
+
+class _Run(typing.NamedTuple):
+    """Что запустит исполнитель: тексты команды с корнем, под которым она пойдёт (None — корень прежний), и каталоги."""
+    commands: list[tuple[str, str | None]]
+    places: list[str]
+
+
+def _flag_text(word: str, following: str, keys: tuple) -> str | None:
+    """Довод ключа из `keys` в слове: -c x, -lc x, -cx, --command x, --command=x; ключа нет — None."""
+    for key in filter(None, keys):
+        if key.startswith("--"):
+            if word.partition("=")[0] == key:
+                return word.partition("=")[2] if "=" in word else following
+        elif found := re.fullmatch(rf"-(?!-)[A-Za-z]*?{key[1]}(.*)", word, re.DOTALL):
+            return found[1] or following
+    return None
+
+
+def _run_by(name: str, args: list[str]) -> _Run:
+    """Разбор доводов исполнителя из таблицы _RUNNERS."""
+    runner, cut = _RUNNERS[name], next((i for i, word in enumerate(args) if word in _SOURCES), len(args))
+    args, sources = args[:cut] if name == "parallel" else args, args[cut + 1:] if name == "parallel" else []
+    commands, places, roots, root = [], [], [], None
+    own_words, of_flag, starts = runner.words, 0, []
+    if runner.after:
+        return _Run([(shlex.join(args[i:]), None) for i, word in enumerate(args, start=1) if word in runner.after and args[i:]], [])
+    for i, word in enumerate(args):
+        if word in ("--", "-"):
+            of_flag = 0
+        elif word.startswith("-"):
+            following = args[i + 1] if i + 1 < len(args) else ""
+            found = [_flag_text(word, following, keys) for keys in (runner.script, runner.place, runner.root)]
+            for value, kept in zip(found, (commands, places, roots)):
+                if value:
+                    kept.append((value, None) if kept is commands else value)
+            of_flag = 0 if word.startswith("--") and "=" in word else runner.per_flag
+        else:
+            starts.append((i, root))
+            root = word if "" in runner.root else None
+            if of_flag:
+                of_flag -= 1
+            elif own_words:
+                own_words -= 1
+            else:
+                break
+    if runner.runs:
+        commands += [(shlex.join(args[i:]), own_root) for i, own_root in starts]
+    if runner.strings:
+        commands += [(word, None) for word in args if re.search(r"\s", word)]
+    commands += [(text, new_root) for text, _ in commands for new_root in roots]
+    if sources:
+        commands = [(text.replace("{}", source) if "{}" in text else f"{text} {shlex.quote(source)}", new_root)
+                    for text, new_root in commands for source in sources[:50]]
+    return _Run(commands, places)
+
+
+def _under_root(text: str, root: str) -> str:
+    """Команда так, как её пути видны снаружи нового корня."""
+    return text if root == "/" else re.sub(r"(?<![\w./~$})*?-])/(?=[\w.*$])", lambda _: root.rstrip("/") + "/", text)
+
+
+def _payloads(name: str, args: list[str]) -> list[str]:
+    """Команды, которые запустит исполнитель, — текстами; каталог и корень тут не важны."""
+    if name == "start-stop-daemon":
+        program = next((value for i, word in enumerate(args) if (value := _flag_text(word, (args[i + 1:] or [""])[0], ("-x", "-a", "--exec", "--startas")))), "")
+        return [shlex.join([program, *_после_разделителя(args)])] if program else []
+    if name == "eval":
+        return [" ".join(args)]
+    if name in _НАГРУЗКА_ИСПОЛНИТЕЛЯ:
+        return [_НАГРУЗКА_ИСПОЛНИТЕЛЯ[name](args)]
+    return [text for text, _ in _run_by(name, args).commands] if name in _RUNNERS else []
 
 
 def _исполнитель(argv: list[str]) -> tuple[str, list[str]]:
@@ -796,81 +964,14 @@ def _текст_печати(argv: list[str]) -> str:
 
 def _читает_вход(argv: list[str]) -> bool:
     """Оболочка без -c и скрипта, либо ssh без команды: вход исполняется как код."""
-    if os.path.basename(argv[0]) == "ssh":
+    имя = os.path.basename(argv[0])
+    if имя == "ssh":
         return _ssh_команда(argv[1:]) == ""
-    return (os.path.basename(argv[0]) in _ОБОЛОЧКИ_СО_ВХОДОМ
-            and not any(а == "-c" or not а.startswith("-") for а in argv[1:]))
-
-
-def _вход_оболочки(звено: dict) -> str | None:
-    """Текст, который bash/sh без -c и скрипта читает со входа: here-string или echo/printf в трубе."""
-    argv = звено["argv"]
-    if not _читает_вход(argv):
-        return None
-    if звено["строка_на_вход"] is not None:
-        return звено["строка_на_вход"]
-    источник = звено["из_трубы"]
-    if источник and os.path.basename(источник[0]) in ("echo", "printf"):
-        return _текст_печати(источник)
-    return None
-
-
-def нагрузки_исполнителей(cmd: str, место: str | None = "") -> list[tuple[str, bool, str | None]]:
-    """Команды, которые звенья запускают строкой или чужим процессом: (текст, место_взято, каталог).
-
-    heavy-slot.sh --, xargs, find -exec, systemd-run, watch, script -c, flock -c, source, а также
-    bash/sh со входом из echo/printf, here-string или heredoc. Звено их не видит как
-    своё: судит рекурсия check(). место_взято — нагрузка идёт под общим пулом тяжёлых прогонов.
-    """
-    итог = [(тело, False, _место_после(cmd.partition(тело)[0], место)) for тело in тела_для_оболочки(cmd) if тело]
-    for звено, *_, каталог in _звенья_на_местах(cmd, место):
-        if звено["повтор"]:         # то же звено с другим значением переменной: нагрузка та же
-            continue
-        итог += [(команда, False, каталог) for команда in звено["нагрузки"]]
-        if not звено["argv"]:
-            continue
-        if звено["переход"] == "&" and звено["пишет"] and _ФОН_И_ВЫВОД.search(cmd):
-            # «true &>f rm …» в sh — фон и `>f rm …`: регулярки команду за перенаправлением не видят.
-            итог.append((shlex.join(звено["argv"]), False, каталог))
-        имя, доводы = _исполнитель(звено["argv"])
-        достать = _НАГРУЗКА_ИСПОЛНИТЕЛЯ.get(имя)
-        нагрузка = достать(доводы) if достать else ""
-        if нагрузка:
-            итог.append((нагрузка, имя == _ОБЁРТКА_МЕСТА, каталог))
-        вход = _вход_оболочки(звено)
-        if вход:
-            итог.append((вход, False, каталог))
-    return итог
-
-
-_ФОН_И_ВЫВОД = re.compile(r"&\s*>")
-_МАРКЕР_В_КАВЫЧКАХ = re.compile(r"<<-?\s*[\"'\\]")
-
-
-def вложенные_нагрузки(cmd: str, место: str | None = "") -> list[tuple[str, bool, str | None, bool]]:
-    """Все нагрузки команды, разбираемые как команды: (текст, место_взято, каталог, где пойдёт, рассказ).
-
-    Рассказ — форма из тела heredoc с маркером в кавычках: оболочка его не раскрывает. Прежние правила
-    судят и его, сброс git'ом — нет: иначе отказ получает запись текста о самом сбросе.
-    """
-    оболочки = []
-    тела = "\n".join(тело for открытие, тело in _heredoc_разобран(cmd)[1] if _МАРКЕР_В_КАВЫЧКАХ.search(открытие))
-    код = heredoc_вырезан(cmd) if тела else ""
-    for правило in (SHELL_C, EVAL_C):
-        for m in правило.finditer(cmd):
-            raw = m.group(1)
-            # В двойных кавычках внешняя оболочка снимает экран: \"$B\" внутренняя читает как "$B".
-            текст = re.sub(r'\\(["\\$`])', r"\1", raw[1:-1]) if raw[:1] == '"' else raw.strip("'")
-            оболочки.append((текст, False, _место_после(cmd[:m.start(1)], место),
-                             raw in тела and raw not in код))
-    # Пустая нагрузка («bash -s <<X» без тела) нечего судить, а check() режет по ней строку.
-    исполнители = [(*нагрузка, False) for нагрузка in нагрузки_исполнителей(cmd, место)]
-    return [нагрузка for нагрузка in оболочки + исполнители if нагрузка[0].strip()]
-
-
-def nested_shell_payloads(cmd: str) -> list[str]:
-    """Нагрузки bash -c '...' / sh -c "..." / eval "..." и исполнителей — разбираются как команды (В-2)."""
-    return [текст for текст, *_ in вложенные_нагрузки(cmd)]
+    if имя in ("at", "batch"):
+        return not any(re.match(r"-[flrdc]|--", а) for а in argv[1:])
+    if имя in _RUNNERS and имя not in _SHELLS:          # unshare bash <<< …: вход достанется внутренней оболочке
+        return any(внутри and _читает_вход(внутри) for внутри in map(shlex.split, _payloads(имя, argv[1:])))
+    return имя in _SHELLS and not any(а == "-c" or not а.startswith("-") for а in argv[1:])
 
 
 _УРОВНИ_КОДА = (None, "(", "`")
@@ -992,190 +1093,3 @@ def кавычки_погашены(текст: str, подстановки: lis
         доллар = символ == "$" and not доллар
         прежний = символ
     return "".join(итог)
-
-
-_ПЕРЕМЕННАЯ = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
-# ${имя}, ${имя:-слово}, ${имя:?…}, ${имя:+слово}, ${имя%образец}, ${имя#образец}; прочие формы недоказуемы.
-_EXPANSION = re.compile(r"\$(?:\{(?P<braced>[A-Za-z_]\w*)(?:(?P<op>:?[-?=+]|%%?|##?)(?P<word>[^{}]*))?\}"
-                        r"|(?P<plain>[A-Za-z_]\w*))")
-_UNSET = object()           # имя заведомо не задано: ${имя:-слово} даёт слово
-_MAX_WORD = 20_000          # знаков в слове после подстановки
-_MAX_READINGS = 200         # прочтений одного звена: цикл по сотням имён судится первыми
-# Значения переменных команды, внутри которой идёт вложенная (bash -c "…$B…"): ведёт nested_values.
-OUTER_VALUES: dict[str, list] = {}
-_ОБЪЯВЛЕНИЯ = frozenset({"export", "readonly", "declare", "local", "typeset"})
-# `D=$(mktemp -d)` кладёт каталог во временный. С шаблоном — только при -t/--tmpdir:
-# иначе шаблон ляжет в текущий каталог.
-_MKTEMP = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=([\"']?)\$\(\s*mktemp"
-                     r"((?:\s+(?:-[dqtu]+|--directory|--quiet|--dry-run|--tmpdir))*)"
-                     r"(\s+[^\s)/$`]+)?\s*\)\2")
-
-
-def _значения_в_команде(cmd: str, звенья: list[dict]) -> dict[str, list]:
-    """Все значения, которые команда даёт переменным: присваивание, export, mktemp, слова цикла for.
-
-    None среди значений — неизвестное: имя читают read, mapfile, printf -v или цикл без списка. Порядок
-    не судится: цикл возвращает исполнение назад, и верить можно только худшему из значений.
-    """
-    из_mktemp = {m.group(1): os.path.join(tempfile.gettempdir(), "mktemp")
-                 for m in _MKTEMP.finditer(heredoc_вырезан(cmd))
-                 if not m.group(4) or re.search(r"\s-[dqu]*t|--tmpdir", m.group(3))}
-    пары = [*из_mktemp.items(), *((имя, з) for имя, все in OUTER_VALUES.items() for з in все)]
-    for звено in звенья:
-        argv = звено["argv"]
-        if not argv:
-            пары += звено["env"].items()
-        elif argv[0] in _ОБЪЯВЛЕНИЯ:
-            пары += [tuple(а.split("=", 1)) for а in argv[1:] if _ПРИСВАИВАНИЕ.match(а)]
-        elif argv[0] in ("for", "select") and len(argv) > 1:
-            пары += [(argv[1], слово) for слово in argv[3:]] if argv[2:3] == ["in"] else [(argv[1], None)]
-        elif argv[0] in ("read", "mapfile", "readarray", "unset") or argv[:2] == ["printf", "-v"]:
-            пары += [(а, None) for а in argv[1:] if а.isidentifier()]
-    значения: dict[str, list] = {}
-    for имя, значение in пары:
-        if имя in из_mktemp and значение == "$":     # тот же mktemp, разобранный звеном
-            continue
-        if значение not in значения.setdefault(имя, []):
-            значения[имя].append(значение)
-    # Подключённый файл или eval дают значение любому имени, приставка к вызову (`X=… функция`) — своему.
-    любому = any(_sets_unseen_names(звено["argv"]) for звено in звенья)
-    приставки = {имя for звено in звенья if звено["argv"] for имя in звено["env"]}
-    for m in _EXPANSION.finditer(cmd) if любому or приставки else ():
-        имя = m["braced"] or m["plain"]
-        if (любому or имя in приставки) and имя not in значения and имя not in os.environ and not имя.startswith("__"):
-            значения[имя] = [None]
-    return значения
-
-
-def _sets_unseen_names(argv: list[str]) -> bool:
-    """Даёт ли звено значения именам, которых в нём не видно: source, eval, getopts, `export $(cat .env)`."""
-    return argv[:1] in ([["."], ["source"], ["eval"], ["getopts"]]) or argv[:1] != [] and argv[0] in _ОБЪЯВЛЕНИЯ and any(
-        re.search(r"[$`]", word) and not _ПРИСВАИВАНИЕ.match(word) for word in argv[1:])
-
-
-class nested_values:
-    """Пока судится вложенная команда, переменные внешней видны ей: "$B" раскроет ещё внешняя оболочка."""
-
-    def __init__(self, cmd: str):
-        cmd = _plain_text(cmd)
-        self.values = _значения_в_команде(cmd, _звенья(cmd))
-
-    def __enter__(self):
-        self.swap()
-
-    def __exit__(self, *_):
-        self.swap()
-
-    def swap(self):
-        global OUTER_VALUES
-        OUTER_VALUES, self.values = self.values, OUTER_VALUES
-
-
-def _readings(words: list[str], values: dict[str, list]) -> list[dict]:
-    """Прочтения звена: каждое даёт каждому названному в нём имени одно из его значений."""
-    choices, queue = {}, list(words)
-    while queue:
-        for m in _EXPANSION.finditer(queue.pop() or ""):
-            name, known = m["braced"] or m["plain"], values.get(m["braced"] or m["plain"])
-            if (known or [None]) == [None] and name not in os.environ and re.fullmatch(":?[-=+]", m["op"] or ""):
-                choices[name] = [None, _UNSET]
-            elif known and name not in choices:
-                choices[name] = known
-                queue += known
-    return [dict(zip(choices, picked)) for picked in itertools.islice(itertools.product(*choices.values()), _MAX_READINGS)]
-
-
-def _trimmed(value: str, op: str, pattern: str) -> str:
-    """${имя%образец} и ${имя#образец}: удвоенный знак снимает самое длинное совпадение."""
-    cuts = range(len(value) + 1)
-    if op[0] == "%":
-        found = [value[:i] for i in cuts if fnmatch.fnmatchcase(value[i:], pattern)]
-        return min(found, key=len, default=value) if len(op) == 2 else max(found, key=len, default=value)
-    found = [value[i:] for i in cuts if fnmatch.fnmatchcase(value[:i], pattern)]
-    return min(found, key=len, default=value) if len(op) == 2 else max(found, key=len, default=value)
-
-
-def _подставить(токен: str, значения: dict) -> str:
-    """Значения переменных (команды, затем окружения); неизвестная остаётся `$имя`."""
-    def value(m: re.Match) -> str:
-        name, op = m["braced"] or m["plain"], m["op"] or ""
-        known = значения[name] if name in значения else os.environ.get(name)
-        if op.endswith("+"):
-            return "" if known is _UNSET or known == "" and op == ":+" else m["word"]
-        if op.endswith(("-", "=")) and (known is _UNSET or known == "" and op[0] == ":"):
-            return m["word"]
-        if known is None or known is _UNSET:
-            return m[0]
-        return _trimmed(known, op, m["word"]) if op[:1] in ("%", "#") and op and "$" not in known else known
-
-    for _ in range(5):
-        новый = _EXPANSION.sub(value, токен)
-        # Значение, которое называет само себя («T=$T/a:$T/b»), растёт в разы за проход: путь такой длины — не путь.
-        if новый == токен or len(новый) > _MAX_WORD:
-            break
-        токен = новый
-    return токен
-
-
-_МЕНЯЕТ_КАТАЛОГ = re.compile(r"\b(?:cd|pushd|popd)\b")
-
-
-def _звенья_на_местах(cmd: str, место: str | None = "") -> list[tuple[dict, list[str], dict, str | None, bool, str | None]]:
-    """Звенья с подставленными значениями: (звено, argv, env, каталог, был ли cd, каталог вложенной команды).
-
-    У имени несколько значений — звено идёт столько же раз, с каждым из них («повтор» — не первый раз):
-    правило, которое судит звенья подряд, так судит и худшее.
-    `место` — каталог, где начинается команда: "" — место сессии, None — не доказан.
-    Вложенную команду судим от прежнего места, если cd мог и не сработать: каталога нет на диске либо cd
-    стоял под условием, а цепочка && от него уже оборвалась.
-    """
-    звенья, итог = _звенья(cmd), []
-    значения = _значения_в_команде(cmd, звенья)
-    if "CLAUDE_PROJECT_DIR" not in os.environ and (проект := read_conf().get("PROJECT_DIR", "")):
-        значения.setdefault("CLAUDE_PROJECT_DIR", [проект])
-    место = (МЕСТО_СЕССИИ or os.getcwd()) if место == "" else место
-    оболочки = _ПоОболочкам((место, False, место))
-    условное = False
-    for звено in звенья:
-        оболочки.перейти(звено["переход"])
-        каталог, после_cd, вложенной = оболочки.место
-        if условное and звено["переход"] != "&&":
-            вложенной, условное = место, False
-        слова = [*звено["argv"], *звено["пишет"], *звено["env"].values()]
-        # $PWD ведёт сама оболочка: у хука в окружении стоит его собственный.
-        прочтения = [{**п, "PWD": каталог} for п in _readings(слова, значения)]
-        # Куда ведёт cd с несколькими значениями — не доказано: слово остаётся переменной.
-        argv = [_подставить(а, прочтения[0]) for а in звено["argv"]] if len(прочтения) == 1 else звено["argv"]
-        if argv[:1] in (["cd"], ["pushd"], ["popd"]):
-            каталог, после_cd, условное = _каталог_после_cd(argv, каталог), True, звено["условное"]
-            вложенной = каталог if каталог is None or _каталог_будет(каталог) else место
-        оболочки.место = каталог, после_cd, вложенной
-        for номер, здесь in enumerate(прочтения):
-            итог.append(({**звено, "пишет": [_подставить(т, здесь) for т in звено["пишет"]], "повтор": номер > 0},
-                         _road_as_docker([_подставить(а, здесь) for а in звено["argv"]]),
-                         {и: _подставить(з, здесь) for и, з in звено["env"].items()}, *оболочки.место))
-    return итог
-
-
-def _каталог_будет(каталог: str) -> bool:
-    """Есть ли каталог на диске; `mktemp -d` из самой команды создаст свой."""
-    return os.path.isdir(каталог) or _внутри(каталог, os.path.join(tempfile.gettempdir(), "mktemp"))
-
-
-def _место_после(начало: str, место: str | None) -> str | None:
-    """Каталог вложенной команды по началу до неё, последнее звено начала — её запуск; без cd разбор не нужен."""
-    звенья = []
-    if _МЕНЯЕТ_КАТАЛОГ.search(начало):
-        # Начало обрывается и внутри «"$(»: с незакрытой кавычкой разбора нет, пара дописывается.
-        звенья = _звенья_на_местах(начало, место) or _звенья_на_местах(начало + '"', место)
-    return звенья[-1][5] if звенья else место
-
-
-def _каталог_после_cd(argv: list[str], каталог: str | None) -> str | None:
-    """Куда ведёт cd/pushd; None — не доказано (переменная, `cd -`, cd без довода, popd)."""
-    доводы = [а for а in argv[1:] if а not in ("-L", "-P", "--")]
-    if argv[0] == "popd" or len(доводы) != 1 or доводы[0] == "-" or re.search(r"[$`]", доводы[0]):
-        return None
-    if каталог is None and not доводы[0].startswith(("/", "~")):
-        return None
-    return _реальный_путь(доводы[0], каталог or "/")

@@ -129,6 +129,7 @@
   - harness/scripts/lib/guard_docker.py
   - harness/scripts/lib/guard_ledger.py
   - harness/scripts/lib/guard_live_project.py
+  - harness/scripts/lib/guard_places.py
   - harness/scripts/lib/guard_protected.py
   - harness/scripts/lib/guard_protected_paths.py
   - harness/scripts/lib/guard_release.py
