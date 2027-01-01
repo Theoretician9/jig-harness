@@ -1432,6 +1432,107 @@ def case_root_part() -> None:
         путь_плохо(f"R5 root-часть: в выводе --поставить нет команды: {вывод_cli.getvalue()!r}")
 
 
+def case_root_debts() -> None:
+    print("── root-часть: долг, который напечатал судья внешних вызовов ──")
+    # Судья внешних вызовов печатает долг root и отвечает 0: без чтения его вывода долг не видел никто.
+    судьи = Path(tempfile.mkdtemp(prefix="обновление-судьи-"))
+    (судьи / "lib").mkdir()
+    (судьи / "lib" / "prerequisites.sh").write_text("exit 0\n", encoding="utf-8")
+    слово_долга = обновление._соседний("проба_внешние_вызовы", "check-external-callers.py").ДОЛГ
+    долг = f"harness-firewall.service: {слово_долга}, новый файл не применён — restart-firewall.sh правился после запуска"
+
+    def debts_from(тело: str) -> list:
+        (судьи / "check-external-callers.py").write_text(тело, encoding="utf-8")
+        прежние = {имя: getattr(обновление, имя) for имя in ("_SCRIPTS", "root_part_gaps")}
+        обновление._SCRIPTS, обновление.root_part_gaps = судьи, lambda: []
+        try:
+            return обновление.root_part_left()
+        finally:
+            for имя, значение in прежние.items():
+                setattr(обновление, имя, значение)
+
+    итог_судьи = "print('[внешние вызовы] расписания и юниты зовут существующие файлы (0)')\n"
+    с_долгом = debts_from(f"print('    ' + {долг!r})\nprint('    harness-panel.service: работает на старом коде')\n{итог_судьи}")
+    без_долга, упавший = debts_from(итог_судьи), debts_from("raise SystemExit('судья упал')\n")
+    if с_долгом == [долг] and без_долга == [] and len(упавший) == 1 and "не осмотрены" in упавший[0]:
+        путь_ок("R6 root-часть: долг root от судьи внешних вызовов назван, прочее не взято, упавший судья — пробел")
+    else:
+        путь_плохо(f"R6 root-часть: долг судьи: {с_долгом!r} · без долга {без_долга!r} · упавший {упавший!r}")
+    # Установщик службу файрвола не перезапускает: его команда долга не снимет, и звать её незачем.
+    postanovka_stand()
+    только_долг = постановка(Counter(), Counter(), сверить_корень=lambda: [долг, *упавший])["итог"]
+    и_место = постановка(Counter(), Counter(), сверить_корень=lambda: ["нет /etc/logrotate.d/harness", долг])["итог"]
+    if только_долг["root-часть"] == [долг, *упавший] and только_долг["довезти"] is None and и_место["довезти"]:
+        путь_ок("R9 долг службы назван, а команда установщика — только когда не хватает его мест")
+    else:
+        путь_плохо(f"R9 команда установщика при одном долге службы: {только_долг['довезти']!r} · с местом {и_место['довезти']!r}")
+    shutil.rmtree(судьи, ignore_errors=True)
+
+
+def case_install_troubles() -> None:
+    postanovka_stand()
+    print("── доустановка удалась, но назвала беду ──")
+    # Доустановка с кодом 0 и бедой в stderr: обновление стоит, а беда — в журнале и отчёте строителю.
+    двор_бед = Path(tempfile.mkdtemp(prefix="обновление-беды-"))
+    беда_шага = "[доустановка] oom.conf не вступила в силу: нет шины"
+    архивы = (двор_бед / "архив", двор_бед / "архив-откат")
+
+    class СБедой:
+        """subprocess модуля: доустановка удалась и назвала беду, прочее — настоящему subprocess."""
+        def __getattr__(self, имя):
+            return getattr(subprocess, имя)
+
+        def run(self, команда, *доводы, **ключи):
+            if any(str(ч).endswith("install-new.py") for ч in команда):
+                return subprocess.CompletedProcess(команда, 0, "добавлено заданий 0\n", беда_шага + "\n")
+            if команда and Path(str(команда[0])).name == "crontab":
+                return subprocess.CompletedProcess(команда, 1, "", "no crontab for agent\n")
+            return subprocess.run(команда, *доводы, **ключи)
+
+    подмены = {"subprocess": СБедой(), "_launch_layout": lambda *_a, **_k: True, "_напечатать_эталон": lambda: None,
+               "_пересобрать_карточки": lambda: False, "пересобрать_производные": lambda *_a, **_k: [],
+               "_перенести_режим": lambda: None, "_записать_шаги_после_двери": lambda *_a: None}
+    прежние_имена = {имя: getattr(обновление, имя) for имя in (*подмены, "_layout_archives")}
+    журнал, отчёты, послать_было = io.StringIO(), [], обновление._послать_находку
+    try:
+        for имя, значение in подмены.items():
+            setattr(обновление, имя, значение)
+        архивы[0].mkdir()
+        with contextlib.redirect_stdout(журнал):
+            уложено, _ = обновление._разложить_пакет(archive=архивы[0])
+        for имя in подмены:
+            setattr(обновление, имя, прежние_имена[имя])
+        обновление._layout_archives = lambda: архивы
+        р = постановка(Counter(), Counter(), сверить_корень=lambda: [])
+        обновление._послать_находку = lambda текст, *_: отчёты.append(текст) or ""
+        обновление._report_install(р["итог"], "0" * 40, р["сказано"].split(" | "), 1)
+    finally:
+        обновление._послать_находку = послать_было
+        for имя, значение in прежние_имена.items():
+            setattr(обновление, имя, значение)
+        shutil.rmtree(двор_бед, ignore_errors=True)
+    поля = обновление.yaml.safe_load(отчёты[0].split("```yaml\n")[1].split("```")[0])
+    signals, прежний_писатель = [], обновление._позвать_писателя_тревог
+    обновление._позвать_писателя_тревог = signals.append
+    try:
+        обновление._signal_install_troubles([беда_шага])
+        обновление._signal_install_troubles([])
+    finally:
+        обновление._позвать_писателя_тревог = прежний_писатель
+    key = "update:install-troubles"
+    if (len(signals) == 2 and signals[0][:2] == ["--key", key] and беда_шага in signals[0][-1]
+            and signals[1] == ["--resolve", key]):
+        путь_ок("R8 беда доустановки — карточка смене копии; следующее чистое обновление её гасит")
+    else:
+        путь_плохо(f"R8 беда доустановки смене копии не видна: {signals}")
+    if (уложено is True and беда_шага in журнал.getvalue() and поля.get("доустановка") == [беда_шага]
+            and "oom.conf" not in р["сказано"]):
+        путь_ок("R7 доустановка с кодом 0 и бедой в stderr: беда в журнале и в отчёте, владельцу ни слова")
+    else:
+        путь_плохо(f"R7 беда доустановки: уложено {уложено!r} · журнал {журнал.getvalue()!r} · "
+                   f"поле {поля.get('доустановка')!r} · владельцу {'oom.conf' in р['сказано']}")
+
+
 def case_version_written() -> None:
     postanovka_stand()
     print("── версия пишется туда, куда пишет агент; беда записи не глушит весть ──")
@@ -2408,6 +2509,8 @@ CASES = [
     case_put_output,
     case_gates_died,
     case_outcome_journal,
+    case_root_debts,
+    case_install_troubles,
 ]
 
 

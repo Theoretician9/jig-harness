@@ -75,6 +75,7 @@ def обёртка_двери(доводы: list[str]) -> int:
     что у харнеса: stdin, доводы, код выхода.
     """
     import importlib.util
+    import guard_forks
     файл, паспорт, ручки, *свои = доводы
     sys.argv = [файл, *свои]
     spec = importlib.util.spec_from_file_location("дверь_под_пробой", файл)
@@ -86,6 +87,7 @@ def обёртка_двери(доводы: list[str]) -> int:
         print(f"ОБЁРТКА ПРОБЫ: {беда}", file=sys.stderr)
         return КОД_ОБЁРТКИ
     дверь.слово_вл.носитель = lambda: носитель
+    guard_forks.make_patient(дверь)
     return дверь.main()
 
 
@@ -110,9 +112,11 @@ GUARD = ["python3", os.environ.get("GUARD_UNDER_TEST")
 # Настоящие ворота: в пакете лежат в ../scripts/, на сервере — в ../ (scripts/hooks → scripts).
 _BASE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_BASE.parent / "lib"))
+import guard_forks  # noqa: E402
+_ДВОР_УЧЁТА = tempfile.mkdtemp(prefix="проба-сторожа-учёт-")
+guard_forks.own_settings(_ДВОР_УЧЁТА)       # до прочих импортов: судья слова читает настройки при загрузке
 import guard_consent_cases  # noqa: E402
 import guard_fallback_cases  # noqa: E402
-import guard_forks  # noqa: E402
 import guard_live_project_cases  # noqa: E402
 import guard_protected_cases  # noqa: E402
 import guard_value_cases  # noqa: E402
@@ -131,7 +135,6 @@ DEPLOY_GUARD = next(
 # заказчика осталось бы в пакете, который уезжает в публичный гит (слово
 # владельца 13.10.2026). Литералы стенда нарочно выдуманные.
 _ЛИТЕРАЛЫ_УЧЁТА = ("api.erp-obrazec.test", "online.erp-obrazec.test", "erp-token")
-_ДВОР_УЧЁТА = tempfile.mkdtemp(prefix="проба-сторожа-учёт-")
 _КОНФ_УЧЁТА = os.path.join(_ДВОР_УЧЁТА, "product-local.conf")
 with open(_КОНФ_УЧЁТА, "w", encoding="utf-8") as _фх:
     _фх.write('ERP_LIVE_HOSTS="api.erp-obrazec.test online.erp-obrazec.test"\n'
@@ -1706,9 +1709,8 @@ def check_gates_summary_log_writes() -> tuple[int, int]:
             ГВАРД.ПОМОЩНИК = прежний
         # Процессом, как его зовёт оболочка помощника: agent_id во входе хука.
         paths += 1
-        p = subprocess.run(GUARD, capture_output=True, text=True, env=env, input=json.dumps(
-            {"tool_name": "Bash", "agent_id": "a-proba",
-             "tool_input": {"command": f"printf '%s\\n' '{row}' >> {summary}"}}))
+        p = _judged_by_entry({"tool_name": "Bash", "agent_id": "a-proba",
+                              "tool_input": {"command": f"printf '%s\\n' '{row}' >> {summary}"}}, env)
         ok = p.returncode == 2
         bad += not ok
         print(f"  {'ок ' if ok else 'ПЛОХО'} ждали=2 получили={p.returncode}  "
@@ -2956,9 +2958,8 @@ def проверить_пробу_мимо_места() -> tuple[int, int]:
     # Процессом, как его зовёт оболочка помощника: agent_id во входе хука; отказ называет обёртку.
     for agent_id, want, name in (("a-proba", 2, "помощник"), ("", 0, "оркестратор")):
         paths += 1
-        p = subprocess.run(GUARD, capture_output=True, text=True, input=json.dumps(
-            {"tool_name": "Bash", "agent_id": agent_id,
-             "tool_input": {"command": "python3 scripts/test_x.py"}}))
+        p = _judged_by_entry({"tool_name": "Bash", "agent_id": agent_id,
+                              "tool_input": {"command": "python3 scripts/test_x.py"}})
         ok = p.returncode == want and (want == 0 or "оберни: bash scripts/heavy-slot.sh -- python3 scripts/test_x.py"
                                        in (p.stderr or "") + (p.stdout or ""))
         bad += not ok
@@ -2974,7 +2975,7 @@ def проверить_пробу_мимо_места() -> tuple[int, int]:
 
 def _judged_by_entry(call: dict, env: dict | None = None, place: str | None = None) -> subprocess.CompletedProcess:
     """Боевой вход, срок с запасом: судится правило, а не загрузка машины. Коды — сторожа: 0 и 2."""
-    p = guard_forks.run(["python3", str(_BASE / "guard_entry.py"), GUARD[1], "100"], json.dumps(call), env, place)
+    p = guard_forks.run(["python3", str(_BASE / "guard_entry.py"), GUARD[1], str(guard_forks.PATIENCE_S)], json.dumps(call), env, place)
     p.returncode = {40: 0, 42: 2}.get(p.returncode, p.returncode)
     return p
 
@@ -3868,7 +3869,8 @@ def _сторож_сломан(двор: str, имя: str, было: str, ста
         (хуки.parent / "lib").symlink_to(_BASE.parent / "lib")
     текст = _цельный_текст()
     assert текст.count(было) == 1, f"{имя}: место вставки не одно"
-    (хуки / f"{имя}.py").write_text(текст.replace(было, стало), encoding="utf-8")
+    текст = текст.replace(было, стало).replace("\nСРОК_СУДА_СЕК = 10\n", f"\nСРОК_СУДА_СЕК = {guard_forks.PATIENCE_S}\n")
+    (хуки / f"{имя}.py").write_text(текст, encoding="utf-8")
     return "python3", str(хуки / f"{имя}.py")
 
 
@@ -4227,6 +4229,7 @@ def _загрузить_сторожа():
 
 
 ГВАРД = _загрузить_сторожа()
+guard_forks.make_patient(ГВАРД)
 
 def проверить_подсказку_pgrep() -> tuple[int, int]:
     """Подсказка сторожа обязана ДАВАТЬ РАБОЧИЙ шаблон, а не литерал.
@@ -4370,12 +4373,7 @@ def проверить_совет_проходит() -> tuple[int, int]:
 
 def run_процессом(cmd: str, tool: str = "Bash", env: dict | None = None) -> int:
     """Настоящий запуск: проверяет контракт процесса целиком."""
-    p = subprocess.run(
-        GUARD,
-        input=json.dumps({"tool_name": tool, "tool_input": {"command": cmd}}),
-        capture_output=True, text=True, env=env,
-    )
-    return p.returncode
+    return _judged_by_entry({"tool_name": tool, "tool_input": {"command": cmd}}, env).returncode
 
 
 def run_вывод(cmd: str, tool: str = "Bash", env: dict | None = None,
@@ -4547,8 +4545,8 @@ def check_push_subject_hook() -> tuple[int, int]:
 
         def gate_calls(cmd: str, cwd: pathlib.Path) -> tuple[int, list]:
             argv_log.unlink(missing_ok=True)
-            p = subprocess.run(GUARD, input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
-                               capture_output=True, text=True, env=env, cwd=cwd, timeout=60)
+            p = subprocess.run(зов_обёртки(GUARD[1], env), input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                               capture_output=True, text=True, env=env, cwd=cwd)
             rows = ([json.loads(s) for s in argv_log.read_text(encoding="utf-8").splitlines() if s.strip()]
                     if argv_log.exists() else [])
             return p.returncode, rows
@@ -4631,8 +4629,8 @@ def check_deploy_force_hook() -> tuple[int, int]:
                  "./scripts/deploy.sh --силой && ./scripts/deploy.sh", False)):
             paths += 1
             argv_log.unlink(missing_ok=True)
-            p = subprocess.run(GUARD, input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
-                               capture_output=True, text=True, env=env, cwd=root, timeout=60)
+            p = subprocess.run(зов_обёртки(GUARD[1], env), input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                               capture_output=True, text=True, env=env, cwd=root)
             rows = ([json.loads(s) for s in argv_log.read_text(encoding="utf-8").splitlines() if s.strip()]
                     if argv_log.exists() else [])
             deploys = [r for r in rows if r[:2] == ["--действие", "deploy"]]
@@ -4883,7 +4881,7 @@ def check_own_deadline() -> tuple[int, int]:
     до срока 0,3 с, — иначе под нагрузкой срок выходил бы ещё на запуске python, мимо сигнала."""
     source = _цельный_текст()
     in_check = "    global ПРОВЕРЯЕМАЯ\n    if not ПРОВЕРЯЕМАЯ:"
-    sleep = "    time.sleep(120)\n"
+    sleep = f"    time.sleep({2 * guard_forks.PATIENCE_S})\n"
     # Вердикт уже есть — срок обязан быть снят: судит взведённый таймер, а не гонка со временем.
     armed = "    if signal.getitimer(signal.ITIMER_REAL)[0]:\n        raise СрокВышел\n"
     slow = {
@@ -4891,7 +4889,7 @@ def check_own_deadline() -> tuple[int, int]:
         "сломанный признак": (in_check, sleep + in_check),
         "долгая регулярка": (in_check, '    re.search(r"(a+)+$", "a" * 60 + "b")\n' + in_check),
         "сон у помощника": (in_check, sleep + in_check),
-        "срок под except Exception": (in_check, "    try:\n        time.sleep(120)\n"
+        "срок под except Exception": (in_check, f"    try:\n        time.sleep({2 * guard_forks.PATIENCE_S})\n"
                                                 "    except Exception:\n        return 0\n" + in_check),
         "долгий запуск": ("\nCONF_PATH = конф", "\ntime.sleep(1.5)\nCONF_PATH = конф"),
         "долгий предразбор упавшего": (in_check, '    raise RuntimeError("проба")\n' + in_check),
@@ -4977,7 +4975,7 @@ def check_own_deadline() -> tuple[int, int]:
             cmd = cmd.replace("{yard}", yard)
             try:
                 p = subprocess.run(["python3", str(hooks / f"{list(slow).index(name)}.py")], capture_output=True,
-                                   text=True, env={**env, "HARNESS_INSTALL_CONF": str(conf)}, timeout=40,
+                                   text=True, env={**env, "HARNESS_INSTALL_CONF": str(conf)}, timeout=guard_forks.PATIENCE_S / 6,
                                    input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
                                                      "agent_id": "p" if "помощник" in name else ""}))
                 got, said = p.returncode, "не успел рассудить" in p.stderr
@@ -5204,18 +5202,14 @@ def _check_live_pytest() -> tuple[int, int]:
     # В-3 живьём: при РАБОТАЮЩЕМ pytest настоящая команда блокируется,
     # а grep по слову pytest — нет (паттерн заякорен на позицию команды).
     # Здесь ps настоящий: условие создано самой пробой, чужой прогон рядом его не портит.
-    fake = subprocess.Popen(["bash", "-c", "exec -a pytest sleep 60"])
+    fake = subprocess.Popen(["bash", "-c", f"exec -a pytest sleep {guard_forks.PATIENCE_S}"])
     живая_среда = dict(os.environ, PATH=_PATH_МАШИНЫ)
     try:
         time.sleep(0.5)  # ps должен успеть увидеть процесс
         total += 1
         второй = ("setsid nohup python -m pytest tests/ -q "
                   "> /var/log/harness/x.log 2>&1 < /dev/null &")
-        p2 = subprocess.run(
-            GUARD,
-            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": второй}}),
-            capture_output=True, text=True, env=живая_среда,
-        )
+        p2 = _judged_by_entry({"tool_name": "Bash", "tool_input": {"command": второй}}, живая_среда)
         if p2.returncode == 2 and "уже идёт" in p2.stderr:
             print("  ок  живой pytest: настоящий второй прогон блокируется")
         else:
@@ -5387,7 +5381,7 @@ def прогоны_ворот() -> int:
     if мешает:
         print(f"  (машина занята: {мешает} — пути, ждущие «можно», будут пропущены)")
 
-    держатель = subprocess.Popen(["sleep", "60"])  # живой не-предок для локов
+    держатель = subprocess.Popen(["sleep", str(guard_forks.PATIENCE_S)])  # живой не-предок для локов
     try:
         # 1. свободно
         with tempfile.TemporaryDirectory() as t:
@@ -5521,9 +5515,7 @@ def прогоны_ворот() -> int:
             _conf.write_text(f'LOG_DIR="{_tmp}"\nAUTONOMY="semi"\n', encoding="utf-8")
             _env = dict(os.environ, HARNESS_INSTALL_CONF=str(_conf))
             _env.pop("HARNESS_GUARD_NOLOG", None)   # эта проба ЖДЁТ записи следа
-            _p = subprocess.run(GUARD, input=_json.dumps(
-                {"tool_name": "Bash", "tool_input": {"command": "docker compose restart api"}}),
-                capture_output=True, text=True, env=_env)
+            _p = _judged_by_entry({"tool_name": "Bash", "tool_input": {"command": "docker compose restart api"}}, _env)
             след = pathlib.Path(_tmp, "guard.jsonl")
             строки = [_json.loads(l) for l in след.read_text(encoding="utf-8").splitlines()
                       if l.strip()] if след.exists() else []

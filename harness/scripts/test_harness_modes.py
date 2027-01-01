@@ -19,7 +19,7 @@
 HARNESS_HOME / HARNESS_CONF / HARNESS_INSTALL_CONF / STATE_DIR / LOG_DIR / HARNESS_STARTER.
 Боевой /etc и живые журналы не трогаются.
 
-    python3 scripts/test_harness_modes.py [имя-группы …]   # А Б В Г Д Ж З И К Л М Н О П Р С Т
+    python3 scripts/test_harness_modes.py [имя-группы …]   # А Б В Г Д Ж З И К Л М Н О П Р С Т У
 
 Группы Ж–Р — ядро режимов (план docs/plans/2026-12-01-harness-modes-standard.md, Task 1):
 одно «разрешено ли» harness_modes.allowed, картина picture(), цель смены без слепка, печать
@@ -1424,10 +1424,33 @@ def group_t():
             s.cleanup()
 
 
+def group_u():
+    """Живую таблицу моделей обновление не переписывает: ключа, который знает режим, в ней может не быть."""
+    print("У) таблица моделей копии старше режима: ключ дописан в раздел, а не отказ")
+    s = CoreStand()
+    try:
+        path = s.cfg / "models.yaml"
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        old = [line for line in lines if not line.startswith("  разбор_обновлений:")]
+        path.write_text("".join(old), encoding="utf-8")
+        comments = comment_lines(path)
+        run = s.mode(LIGHT)
+        bad = mismatches(s, light_expected(s))
+        check("У1 ключа режима нет в models.yaml копии — смена проходит, ключ в разделе «модели»",
+              len(old) == len(lines) - 1 and run.returncode == 0 and not bad,
+              f"убрано строк {len(lines) - len(old)}; rc={run.returncode} {run.stderr.strip()[-160:]}; {bad[:4]}")
+        check("У2 прибавилась одна строка, комментарии целы",
+              comment_lines(path) == comments
+              and len(path.read_text(encoding="utf-8").splitlines()) == len(old) + 1,
+              f"строк было {len(old)}, стало {len(path.read_text(encoding='utf-8').splitlines())}")
+    finally:
+        s.cleanup()
+
+
 GROUPS = {"А": group_a, "Б": group_b, "В": group_c, "Г": group_d, "Д": group_e,
           "Ж": group_zh, "З": group_z, "И": group_i, "К": group_k, "Л": group_l, "М": group_m,
           "Н": group_n, "О": group_o, "П": group_p, "Р": group_r, "С": group_s,
-          "Т": group_t}
+          "Т": group_t, "У": group_u}
 
 
 def main(argv) -> int:

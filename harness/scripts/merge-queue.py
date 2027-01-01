@@ -67,6 +67,7 @@ except FileNotFoundError as gone:
 sys.path.insert(0, str(LIB_DIR))
 import config  # noqa: E402
 import queue_lock  # noqa: E402
+from roots import project_root  # noqa: E402
 import server_turn  # noqa: E402
 
 

@@ -35,9 +35,8 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(КОРЕНЬ / "scripts"))
-sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                     # noqa: E402
 import spec_approval                                      # noqa: E402
 import hackathon                                          # noqa: E402
@@ -47,6 +46,9 @@ import task_history                                       # noqa: E402
 import record_merge                                       # noqa: E402
 import paper_versions                                     # noqa: E402
 import yaml_fast                                          # noqa: E402
+from roots import project_root                            # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 
 
 def _дерево_коммита() -> Path:
@@ -54,7 +56,7 @@ def _дерево_коммита() -> Path:
 
     Хук — симлинк в основное дерево, и путь гейта всегда ведёт туда, а коммит
     помощника идёт из его git worktree: git зовёт хук с cwd = корень того
-    дерева. Корень кода (импорты, конфиг) остаётся КОРЕНЬ. Вне репозитория
+    дерева. Корень кода (импорты, конфиг) остаётся своим. Вне репозитория
     (прогон руками из чужого каталога) — КОРЕНЬ, как и прежде.
 
     Дверь HARNESS_PAPERS_ROOT — корень бумаг стенда пробы. Стенд не git-дерево,

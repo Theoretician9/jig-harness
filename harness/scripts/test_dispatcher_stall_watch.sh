@@ -226,7 +226,7 @@ st="${PROBA_OR_DIR:?подделка tmux позвана вне стенда}"
 printf '%s\n' "$*" >> "$st/tmux-calls"
 case "$1" in
     has-session)
-        [ ! -e "$st/tmux-hangs" ] || exec sleep 120
+        [ ! -e "$st/tmux-hangs" ] || exec sleep 600
         [ "$(cat "$st/tmux-session")" = есть ] ;;
     display-message)
         [ "$(cat "$st/tmux-answers")" = да ] || exit 1
@@ -245,7 +245,7 @@ cat > "$T/bin/python3" <<PYWRAP
 # остальное отдаёт настоящему python3.
 case "\$*" in *delivery-latency.py*--просрочено*)
     echo "\$*" >> "\${PROBA_OR_DIR:?}/cli-calls"
-    [ ! -e "\$PROBA_OR_DIR/instrument-hangs" ] || exec sleep 120 ;;
+    [ ! -e "\$PROBA_OR_DIR/instrument-hangs" ] || exec sleep 600 ;;
 esac
 exec "$REAL_PY" "\$@"
 PYWRAP
@@ -278,7 +278,8 @@ PANEL_STATE_DIR="$OR/panel"
 CONF
 }
 # Внешний предел — чтобы случай про висящий вызов краснел, а не вешал пробу: сторож
-# обязан уложиться сам, его собственные пределы короче.
+# обязан уложиться сам, его собственные пределы короче. 45 с под нагрузкой обрывали и здорового сторожа
+# (откат обновления копии), поэтому предел с запасом, а висящая подделка спит дольше него.
 run_or() {  # [ENABLED] — прогон стража; «сейчас» = OR_AT (иначе OR_NOW), круг — OR_STALL, tmux — OR_TMUX_LIMIT
     cat > "$OR/harness.conf" <<CONF
 SERVICE_LOCKS_SUBDIR="services"
@@ -287,7 +288,7 @@ DISPATCH_STALL_ENABLED="${OR_STALL:-0}"
 DISPATCH_ACK_CHECK_ENABLED="0"
 DISPATCH_STALL_EMERGENCY="$T/emergency"
 DISPATCH_STALL_SYSTEMCTL="$T/systemctl"
-$([ -z "${OR_TMUX_LIMIT:-}" ] || echo "PANE_TMUX_TIMEOUT=\"$OR_TMUX_LIMIT\"")
+PANE_TMUX_TIMEOUT="${OR_TMUX_LIMIT:-60}"
 OWNER_REPLY_WATCH_ENABLED="${1:-1}"
 OWNER_REPLY_MAX_MIN="5"
 CHANNEL_REPLY_MAX_AGE_MIN="120"
@@ -296,7 +297,7 @@ CONF
         HARNESS_INSTALL_CONF="$OR/install.conf" HARNESS_CONF="$OR/harness.conf" \
         HARNESS_PANEL_STATE="$OR/panel" CLAUDE_PROJECTS_DIR="$T/projects" \
         OWNER_REPLY_NOW="${OR_AT:-$OR_NOW}" TG_API_BASE="http://127.0.0.1:$PORT" \
-        timeout -k 2 45 bash "$WATCH" >> "$OR/watch.out" 2>&1 < /dev/null
+        timeout -k 2 300 bash "$WATCH" >> "$OR/watch.out" 2>&1 < /dev/null
 }
 msg() {  # $1 = inbox|done, $2 = возраст, с (от OR_NOW; минус — позже), $3 = текст → имя файла
     local dir="$OR/log/inbox" at=$(( OR_NOW - $2 ))

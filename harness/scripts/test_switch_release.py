@@ -98,7 +98,8 @@ class Stand:
         path = self.release / "scripts/lib/release_inventory.py"
         text = (ROOT / "scripts/lib/release_inventory.py").read_text(encoding="utf-8")
         path.unlink(missing_ok=True)
-        path.write_text(text if judged else text.replace("\ndef main(", "\nsignature_refusal = lambda folder: ''\n\n\ndef main("),
+        path.write_text(text if judged else text.replace("\ndef main(", "\nsignature_refusal = lambda folder: ''\n\n\n"
+                        "standing_fault = lambda folder: next(iter(release_links.inventory_faults(Path(folder))), '')\n\n\ndef main("),
                         encoding="utf-8")
 
     @staticmethod
@@ -137,6 +138,7 @@ class Stand:
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(hidden)}
         self.env.update(PATH=f"{stubs}:{os.environ['PATH']}", HARNESS_HOME=str(self.folder / "home"),
                         HARNESS_DOOR_STAND_HOME=str(self.folder / "home"),
+                        HARNESS_INSTALL_CONF=str(self.folder / "home/install.conf"),    # журнал сбоев сторожа — из него
                         HARNESS_VERSION_FILE=str(self.folder / "installed-version"),
                         HARNESS_ALERT_TASK=str(stubs / "alert-task"),
                         HARNESS_EVOLUTION_FINDING=str(stubs / "finding"), PYTHONDONTWRITEBYTECODE="1")
@@ -322,6 +324,47 @@ def untranslated_release_refused(stand: Stand) -> None:
     stand.rewrite("v2", "scripts/not-moved.sh", '#!/usr/bin/env bash\ncat "$(dirname "$0")/../dev-map.yaml"\n')
     code, out = stand.run("switch-release.py", "--проверить", "v2")
     expect("новый непереведённый файл назван", code == 1 and "scripts/not-moved.sh" in out, out)
+
+
+ASK_ROOTS = """
+import importlib.util, json, os, sys
+from pathlib import Path
+scripts = Path(sys.argv[1]) / "scripts"
+sys.path[:0] = [str(scripts.joinpath("lib").resolve()), str(scripts.resolve())]
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), (scripts / f"{name}.py").resolve())
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+alert, hackathon, queue, pipeline, update = map(load, ("alert-task", "hackathon", "work-queue", "check-pipeline", "update"))
+import events
+os.environ["ALERT_STAND_ROOT"] = "123"
+print(json.dumps({"план работ": str(queue.ПЛАН_РАБОТ), "карта": events.devmap_path(), "git гейта": str(pipeline.КОРЕНЬ),
+                  "проект обновлятора": str(update.КОРЕНЬ), "дверь стенда на боевой карте": alert.stand_root(alert.Paths()),
+                  "правила хакатона": "\\n" in hackathon._forbidden_text(None).strip(),
+                  "суд хакатона": "scripts/check-pipeline.py" in hackathon.judge_dependencies()}, ensure_ascii=False))
+"""
+
+
+def under_git(stand: Stand) -> None:
+    git(None, "init", "-q", "-b", "master", str(stand.project))
+    links.open_harness_dir(stand.project)
+    git(stand.project, "add", "-A")
+
+
+def translated_files_find_project(stand: Stand) -> None:
+    """Код исполняется из папки версии, а карту, план работ и git ищет в проекте; свои правила — у себя."""
+    stand.place_versions()
+    under_git(stand)
+    done = subprocess.run([sys.executable, "-c", ASK_ROOTS, str(stand.project)], env=stand.env, cwd=stand.folder,
+                          capture_output=True, text=True, timeout=300)
+    said = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 else {}
+    project = str(stand.project)
+    for name, want in (("план работ", f"{project}/work-plan.yaml"), ("карта", f"{project}/dev-map.yaml"),
+                       ("git гейта", project), ("проект обновлятора", project), ("дверь стенда на боевой карте", 0),
+                       ("правила хакатона", True), ("суд хакатона", True)):
+        expect(f"через папку версии: {name}", said.get(name) == want, said.get(name, done.stderr))
 
 
 def held_version_stays(stand: Stand) -> None:
@@ -552,6 +595,37 @@ def current_outside_refused(stand: Stand) -> None:
     links.versions_dir(stand.project).symlink_to(stand.folder / "elsewhere/versions")
     code, out = stand.run("switch-release.py", "--переключить", "v2")
     expect("versions сама стала ссылкой: переключения нет", code == 2 and "мимо versions" in out, out)
+
+
+def edited_standing_version_told(stand: Stand) -> None:
+    """Запрет записи с папки снят, сторож поправлен внутри стоящей версии: ссылки целы, а защита уже не та."""
+    stand.place_versions("v2")
+    for rel in (GUARD, "scripts/deploy.sh"):
+        folder = links.versions_dir(stand.project) / "v1"
+        text = (folder / rel).read_text(encoding="utf-8")
+        (folder / rel).unlink()
+        program(folder / rel, f"{text}# правка\n")
+        for _ in range(2):
+            code, out = stand.run("switch-release.py", "--досмотреть")
+            expect(f"{rel}: досмотр назвал правку стоящей версии", code == 1 and rel in out, out)
+        expect(f"{rel}: письмо владельцу одно", stand.text("letters").count(rel) == 1, stand.text("letters"))
+        (folder / rel).unlink()
+        program(folder / rel, text)
+    code, out = stand.run("switch-release.py", "--досмотреть")
+    expect("файлы возвращены: досмотр чист", code == 0, out)
+
+
+def current_outside_in_watch_told(stand: Stand) -> None:
+    """current увели мимо versions, пока шёл присмотр: владелец обязан узнать, а не журнал."""
+    stand.place_versions("v2")
+    state = links.read_state(stand.project)
+    state["watch"] = {"from": "v1", "to": "v2", "started": time.time() - 999, "not_judged": []}
+    links.write_state(stand.project, state)
+    shutil.copytree(stand.release, stand.folder / "elsewhere/v2", copy_function=os.link)
+    links.replace_link(links.current_link(stand.project), str(stand.folder / "elsewhere/v2"))
+    code, out = stand.run("switch-release.py", "--досмотреть")
+    expect("current мимо versions при присмотре: письмо владельцу", code == 1
+           and "мимо versions" in stand.text("letters"), out)
 
 
 def places_wait_for_switch(stand: Stand) -> None:
@@ -809,11 +883,16 @@ def build_origin(stand: Stand) -> Path:
     return origin
 
 
-def guard_code(stand: Stand, command: str, cwd: Path) -> int:
-    """Код сторожа команд проекта: 0 — пропуск, 2 — отказ."""
+def guard_answer(stand: Stand, command: str, cwd: Path) -> tuple:
+    """(код, слова) сторожа команд проекта: 0 — пропуск, 2 — отказ."""
     call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-    return subprocess.run([sys.executable, str(stand.project / GUARD)], input=call, cwd=cwd, text=True, capture_output=True,
-                          env={**stand.env, "HARNESS_GUARD_NOLOG": "1"}, timeout=200).returncode
+    done = subprocess.run([sys.executable, str(stand.project / GUARD)], input=call, cwd=cwd, text=True, capture_output=True,
+                          env={**stand.env, "HARNESS_GUARD_NOLOG": "1"}, timeout=200)
+    return done.returncode, done.stderr
+
+
+def guard_code(stand: Stand, command: str, cwd: Path) -> int:
+    return guard_answer(stand, command, cwd)[0]
 
 
 def version_script_is_mechanism(stand: Stand) -> None:
@@ -834,11 +913,23 @@ def version_script_is_mechanism(stand: Stand) -> None:
     git(stand.project, "worktree", "add", "-q", str(worktree))
     script, secret = folder / "scripts/tg_send.sh", stand.folder / "secrets/k"
     call = f"bash scripts/tg_send.sh {secret}"
+    bans = stand.folder / "home/agent/guard-bans.local.yaml"
+    bans.write_text("запреты: [", encoding="utf-8")
+    guard_code(stand, "date", stand.project)
+    expect("сбой сторожа лёг в журнал стенда, а не в живой", str(bans) in stand.text("log/guard_exceptions.log"))
+    bans.unlink()
     expect("стоит неподписанная папка: сценарий к секрету не пущен", guard_code(stand, call, stand.project) == 2)
     expect("подписанная, но не стоящая папка: не пущен", guard_code(stand, f"bash {script} {secret}", stand.project) == 2)
     links.point_current(stand.project, "v9.9.1")
-    expect("сценарий стоящего выпуска пущен", guard_code(stand, call, stand.project) == 0)
+    code, said = guard_answer(stand, call, stand.project)
+    expect("сценарий стоящего выпуска пущен", code == 0, said)
     expect("из рабочей папки помощника пущен", guard_code(stand, call, worktree) == 0)
+    later = folder.with_name("v9.9.0")
+    shutil.copytree(folder, later)
+    code, said = guard_answer(stand, f"bash {later}/scripts/tg_send.sh {secret}", stand.project)
+    expect("сценарий не стоящей папки при подписанной стоящей: обычный отказ с причиной", code == 2
+           and "Чтение файла секрета" in said and "ValueError" not in said, said)
+    links.remove_version(later)
     expect("чтение самого секрета закрыто и здесь", guard_code(stand, f"cat {secret}", stand.project) == 2)
     added = script.with_name("added.sh")
     shutil.copy2(script, added)
@@ -859,8 +950,8 @@ def version_script_is_mechanism(stand: Stand) -> None:
     expect("ключа подписи в паспорте нет: не пущен", guard_code(stand, call, stand.project) == 2)
 
 
-def release_taken_and_recorded(stand: Stand) -> None:
-    """Весь путь: подписанный выпуск → сверка → папка версии → переключение → возврат. Без подписи — отказ."""
+def two_releases(stand: Stand) -> tuple:
+    """Хранилище выпусков, пакет копии на прежнем из них и коммит нового."""
     stand.place_versions()
     stand.set_signature(True)
     pin_release_key(stand)
@@ -869,6 +960,12 @@ def release_taken_and_recorded(stand: Stand) -> None:
     package.rmdir()
     git(None, "clone", "-q", str(origin), str(package))
     commit = signed(stand, origin, "9.9.2")
+    return origin, package, commit
+
+
+def release_taken_and_recorded(stand: Stand) -> None:
+    """Весь путь: подписанный выпуск → сверка → папка версии → переключение → возврат. Без подписи — отказ."""
+    origin, package, commit = two_releases(stand)
     passport = stand.folder / "home/install.conf"
     pinned = passport.read_text(encoding="utf-8")
     passport.write_text(pinned.replace("RELEASE_SIGNERS_FILE", "NO_KEY"), encoding="utf-8")
@@ -909,6 +1006,16 @@ def release_taken_and_recorded(stand: Stand) -> None:
         shutil.copytree(pristine, folder)
     code, out = stand.run("switch-release.py", "--переключить", "v9.9.2")
     expect("нетронутая взятая папка включена", code == 0 and stand.now() == "v9.9.2", out)
+    with opened(folder):
+        text = (folder / GUARD).read_text(encoding="utf-8")
+        (folder / GUARD).unlink()
+        program(folder / GUARD, f"{text}# правка\n")
+        Stand.sign(folder)
+    code, out = stand.run("switch-release.py", "--досмотреть")
+    expect("правка стоящей версии вместе с её описью: досмотр назвал", code == 1 and GUARD in out, out)
+    links.point_current(stand.project, "v1")
+    links.remove_version(folder)
+    shutil.copytree(pristine, folder)
     git(package, "update-ref", "refs/tags/v9.9.8", git(package, "rev-parse", "refs/tags/v9.9.2"))
     shutil.copytree(folder, folder.with_name("v9.9.8"))
     code, out = stand.run("switch-release.py", "--проверить", "v9.9.8")
@@ -922,15 +1029,145 @@ def release_taken_and_recorded(stand: Stand) -> None:
            and not (links.versions_dir(stand.project) / "v9.9.3").exists(), out)
 
 
+DIE = "links.{} = lambda *args: os.kill(os.getpid(), 9)"
+
+
+def killed_switch_finished(stand: Stand) -> None:
+    """Переключение убито в каждой своей точке: досмотр доводит его, возврат не ведёт на версию, которая не стояла."""
+    stand.place_versions("v2")
+    stand.rewrite("v2", "scripts/new-in-v2.sh", "#!/usr/bin/env bash\necho v2\n")
+    under_git(stand)
+    git(stand.project, "commit", "-qm", "на папке v1")
+    (stand.project / "data.txt").write_text("незакоммиченное", encoding="utf-8")
+    start = links.read_state(stand.project)
+    stand.run("switch-release.py", "--переключить", "v2")
+    code, out = stand.run_patched("switch-release.py", DIE.format("point_current"), "--вернуть")
+    expect("возврат убит до ссылки", code == -9 and stand.now() == "v2", (code, out))
+    code, out = stand.run("switch-release.py", "--досмотреть")
+    expect("досмотр довёл возврат", code == 0 and stand.now() == "v1" and stand.dirty() == "?? data.txt", (out, stand.dirty()))
+    links.write_state(stand.project, start)
+    for point, stands in (("point_current", "v1"), ("sync_links", "v2")):
+        code, out = stand.run_patched("switch-release.py", DIE.format(point), "--переключить", "v2")
+        expect(f"{point}: процесс убит", code == -9, (code, out))
+        code, out = stand.run("switch-release.py", "--досмотреть")
+        expect(f"{point}: досмотр довёл", code == 0 and stand.now() == stands and "watch" not in links.read_state(stand.project), out)
+        expect(f"{point}: незакоммичено только своё копии", stand.dirty() == "?? data.txt", stand.dirty())
+        code, out = stand.run("switch-release.py", "--вернуть")
+        expect(f"{point}: возврат руками — на стоявшую версию", stand.now() == "v1" and code == (2 if stands == "v1" else 0), out)
+        links.write_state(stand.project, start)
+
+
+def killed_take_retaken(stand: Stand) -> None:
+    """Укладка выпуска убита: полузакрытая папка без записи о коммите не остаётся под именем выпуска."""
+    commit = two_releases(stand)[2]
+    folder = links.versions_dir(stand.project) / "v9.9.2"
+    for point in ("seal", "write_state"):
+        code, out = stand.run_patched("switch-release.py", DIE.format(point), "--взять")
+        expect(f"{point}: процесс убит, выпуска под его именем нет", code == -9 and not folder.exists(), (code, out))
+    code, out = stand.run("switch-release.py", "--взять")
+    expect("укладка повторена: папка закрыта, коммит записан", code == 0 and folder.is_dir() and not folder.stat().st_mode & 0o222
+           and links.read_state(stand.project).get("commits", {}).get("v9.9.2") == commit, out)
+
+
+def shipped_next(stand: Stand, origin: Path, version: str) -> None:
+    """Следующий выпуск: в нём новый файл, по которому видно, чей код отвечает."""
+    program(origin / "harness/scripts/which-release.sh", f"#!/usr/bin/env bash\necho {version}\n")
+    signed(stand, origin, version)
+
+
+def declare_product(stand: Stand) -> None:
+    """Продукт копии: своё хранилище, сборка — метка на диске, docker отвечает «есть»."""
+    product = stand.folder / "product"
+    git(None, "init", "-q", "-b", "master", str(product))
+    (product / "README").write_text("продукт", encoding="utf-8")
+    git(product, "add", "-A")
+    git(product, "commit", "-qm", "продукт")
+    program(stand.folder / "bin/docker", "#!/bin/sh\nexit 0\n")
+    with open(stand.folder / "home/harness.conf", "a", encoding="utf-8") as conf:
+        conf.write(f'PRODUCT_DIR="stand"\nPRODUCT_REPO="{product}"\nSTACK_BUILD_CMD="touch {stand.folder}/built"\n'
+                   'STACK_HEALTH_CMD="echo live"\n')
+
+
+def typical_copy_whole_road(stand: Stand) -> None:
+    """Типовая копия с ключом 1, всё настоящее, кроме отправки, служб и docker: установка на папку версии,
+    обновление суточным сторожем, откат, канал и выкат — каждое кодом из папки версии."""
+    shutil.copy2(ROOT / "scripts/tg_send.sh", stand.release / "scripts/tg_send.sh")
+    stand.set_places(True)
+    stand.set_signature(True)
+    program(stand.folder / "bin/curl", '#!/usr/bin/env bash\ncat > /dev/null\nfor arg in "$@"; do case "$arg" in text=*) '
+            f'printf "%s\\n" "${{arg#text=}}" >> "{stand.folder}/sent" ;; esac; done\n'
+            """printf '{"ok":true,"result":{"message_id":1}}'\n""")
+    pin_release_key(stand)
+    (stand.folder / "bot").write_text("СТЕНДОВЫЙ-НЕ-ТОКЕН\n", encoding="utf-8")
+    with open(stand.folder / "home/install.conf", "a", encoding="utf-8") as passport:
+        passport.write(f'TG_CHAT_ID="100500"\nTG_TOKEN_FILE="{stand.folder}/bot"\nTMUX_SESSION="proba-net"\n'   # не-секрет
+                       'AGENT_START_CMD="true"\n')
+    declare_product(stand)
+    stand.lay_project()
+    package = stand.folder / "package"
+    laid = stand.folder / "package-of-layout"      # объекты прежней сборки: по ним переезд узнаёт правки
+    package.rename(laid)
+    origin = build_origin(stand)
+    signed(stand, origin, "9.9.0")
+    git(None, "clone", "-q", str(origin), str(package))
+    for blob in (laid / ".git/objects").glob("??/*"):
+        place = package / ".git/objects" / blob.relative_to(laid / ".git/objects")
+        place.parent.mkdir(exist_ok=True)
+        if not place.exists():
+            shutil.copy2(blob, place)
+    shipped_next(stand, origin, "9.9.1")
+
+    code, out = stand.run("switch-release.py", "--взять")
+    expect("установка: подписанный выпуск лёг папкой", code == 0 and (links.versions_dir(stand.project) / "v9.9.1").is_dir(), out)
+    stand.run("move-to-versions.py", "--посчитать", "v9.9.1")
+    code, out = stand.run("move-to-versions.py", "--переехать", "v9.9.1")
+    expect("установка: копия на папке версии", code == 0 and stand.now() == "v9.9.1", out)
+
+    def answers() -> str:
+        return subprocess.run(["bash", str(stand.project / "scripts/which-release.sh")], capture_output=True, text=True).stdout.strip()
+
+    def door(*command: str, **env) -> tuple:
+        done = subprocess.run(command, env={**stand.env, **env}, cwd=stand.project, capture_output=True, text=True, timeout=1800)
+        return done.returncode, done.stdout + done.stderr
+
+    shipped_next(stand, origin, "9.9.2")
+    # Те же два шага, что у суточного сторожа обновлений; сам он ждёт десять минут присмотра.
+    switcher = (sys.executable, str(stand.project / "scripts/switch-release.py"))
+    code, out = door(*switcher, "--взять")
+    expect("обновление: новый выпуск взят, стоит прежний", code == 0 and stand.now() == "v9.9.1", out)
+    code, out = door(*switcher, "--свежую", "--присмотр", WATCH)
+    expect("обновление: включён новый выпуск", code == 0 and stand.now() == "v9.9.2" and answers() == "9.9.2", out)
+    code, out = door("bash", str(stand.project / "scripts/tg_send.sh"), "Проверка канала из папки версии", "--вид", "ответ")
+    expect("канал: сообщение дошло до отправки", code == 0 and "Проверка канала" in stand.text("sent"), out)
+    # Ворота судят процессы машины: смена и соседние прогоны закрыли бы выкат стенда раньше сборки.
+    (stand.folder / "empty-proc").mkdir()
+    (stand.log / "inbox.jsonl").touch()
+    code, out = door("bash", str(stand.project / "scripts/deploy.sh"), AGENT_PROC_ROOT=str(stand.folder / "empty-proc"),
+                     AGENT_MAINPID="0", DEPLOY_BUSY_MIN_SEC="999999999", HARNESS_LOG_DIR=str(stand.log))
+    expect("выкат: продукт собран", (stand.folder / "built").is_file(), out)
+    # Право ворота берут у машины, стенду его не задать: на полном уровне выкат идёт до конца, иначе ждёт кнопку.
+    asked = "кнопки нет" in out
+    expect(f"выкат: {'ворота ждут кнопку' if asked else 'прошёл до конца'}", code == 0 or asked, out)
+    code, out = door(*switcher, "--вернуть")
+    expect("откат: прежний выпуск отвечает", code == 0 and stand.now() == "v9.9.1" and answers() == "9.9.1", out)
+    code, out = door("bash", str(stand.project / "scripts/tg_send.sh"), "Канал после отката", "--вид", "ответ")
+    expect("канал после отката работает", code == 0 and "после отката" in stand.text("sent"), out)
+    code, out = stand.run("switch-release.py", "--досмотреть")
+    expect("досмотр: стоящая версия — подписанный выпуск", code == 0, out)
+    expect("своё копии цело", (stand.project / "scripts/own-of-copy.sh").is_file()
+           and (stand.project / "data.txt").read_text(encoding="utf-8") == "незакоммиченное")
+
+
 CASES = {case.__name__: case for case in (
     switches_and_returns_by_hand, spoiled_release_refused, dead_channel_returns_itself, interrupted_watch_resumed,
     key_off_refuses, held_version_stays, moves_and_returns, lost_protection_refused, changed_after_count_refused,
     failed_move_returns_itself, move_without_commit_returns, interrupted_move_resumed,
-    key_off_touches_nothing, untranslated_release_refused,
+    key_off_touches_nothing, untranslated_release_refused, translated_files_find_project,
     forged_commit_refused, foreign_folder_not_taken, killed_move_returned_by_hand,
-    commit_gates_judge_index, displaced_guard_refused, current_outside_refused, places_wait_for_switch,
+    commit_gates_judge_index, displaced_guard_refused, edited_standing_version_told, current_outside_refused, current_outside_in_watch_told, places_wait_for_switch,
     killed_move_returns_itself, warden_returns_killed_move, torn_return_finished, return_waits_for_move, layer_returns_with_files, refused_layer_untouched,
-    version_script_is_mechanism, release_taken_and_recorded)}
+    version_script_is_mechanism, release_taken_and_recorded, typical_copy_whole_road,
+    killed_switch_finished, killed_take_retaken)}
 
 
 def main(argv: list) -> int:

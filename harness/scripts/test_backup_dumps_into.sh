@@ -409,6 +409,55 @@ abandoned "$J" 2026-08-01_0400 db-alfa.dump project.bundle
 for DAY in 2 3 4 5 6; do abandoned "$J" "2026-08-0${DAY}_0400" db-alfa.dump; done
 case_check "БОЛЬНОЙ И-1 (д): целых нет — единственная неполная с дампом и project.bundle не уходит, без него остаются три" \
     "2026-08-02_0400 2026-08-03_0400 " "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight | sort | tr '\n' ' ')"
+# Целая новее держит только дамп: архив, которого в ней нет, последний — и целый, и .НЕПОЛНЫЙ.
+sealed() { # $1 = каталог, $2 = имя, $3… = непустые файлы: целая копия с печатью
+    local dir="$1/$2" file; shift 2
+    mkdir -p "$dir"; for file in "$@"; do echo x > "$dir/$file"; done
+    python3 "$SEALER" seal "$dir"
+}
+for ARCHIVE in inbox.tar.gz.НЕПОЛНЫЙ inbox.tar.gz; do
+    J="$T/judge-last-$ARCHIVE"
+    abandoned "$J" 2026-08-01_0400 db-alfa.dump "$ARCHIVE"
+    sealed "$J" 2026-08-05_0400 db-alfa.dump
+    case_check "БОЛЬНОЙ И-1 (д): диск тесен, в целой новее архива нет — копия с последним $ARCHIVE цела" \
+        "" "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight)"
+    sealed "$J" 2026-08-06_0400 db-alfa.dump inbox.tar.gz
+    case_check "(д): диск тесен, целая новее с inbox.tar.gz есть — копия с $ARCHIVE уступает место" \
+        "2026-08-01_0400" "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight)"
+done
+J="$T/judge-crowd"
+abandoned "$J" 2026-08-01_0400 db-alfa.dump inbox.tar.gz.НЕПОЛНЫЙ
+for DAY in 2 3 4; do abandoned "$J" "2026-08-0${DAY}_0400" db-alfa.dump; done
+case_check "БОЛЬНОЙ И-1 (д): три неполные новее без архива — копия с последним inbox.tar.gz.НЕПОЛНЫЙ цела" \
+    "" "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3)"
+abandoned "$J" 2026-08-05_0400 db-alfa.dump inbox.tar.gz.НЕПОЛНЫЙ
+case_check "(д): тот же .НЕПОЛНЫЙ есть в неполной новее — старые сверх трёх уходят" \
+    "2026-08-01_0400 2026-08-02_0400 " "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 | sort | tr '\n' ' ')"
+# Свежий обрывок меньше прежнего неполного архива: в нём меньше переписки, старый остаётся до целого.
+for TIGHT in "" --tight; do
+    J="$T/judge-small$TIGHT"
+    abandoned "$J" 2026-08-01_0400 db-alfa.dump inbox.tar.gz.НЕПОЛНЫЙ
+    printf '%4096s' x > "$J/2026-08-01_0400/inbox.tar.gz.НЕПОЛНЫЙ"
+    touch -d '5 days ago' "$J/2026-08-01_0400/inbox.tar.gz.НЕПОЛНЫЙ" "$J/2026-08-01_0400"
+    for DAY in 2 3 4 5; do abandoned "$J" "2026-08-0${DAY}_0400" db-alfa.dump inbox.tar.gz.НЕПОЛНЫЙ; done
+    sealed "$J" 2026-08-06_0400 db-alfa.dump
+    case_check "БОЛЬНОЙ И-1 (д): новее только обрывки меньше — большой неполный архив цел${TIGHT:+, диск тесен}" \
+        "нет" "$(grep -qx 2026-08-01_0400 <<< "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 $TIGHT)" && echo ушёл || echo нет)"
+done
+J="$T/judge-nodump"
+sealed "$J" 2026-08-01_0400 db-alfa.dump inbox.tar.gz
+abandoned "$J" 2026-08-05_0400 crontab.txt inbox.tar.gz.НЕПОЛНЫЙ
+echo x > "$J/2026-08-01_0400/crontab.txt"; python3 "$SEALER" seal "$J/2026-08-01_0400"
+case_check "БОЛЬНОЙ И-1 (д): целая с дампом старше — свежий inbox.tar.gz.НЕПОЛНЫЙ без дампа цел" \
+    "" "$(python3 "$SEALER" leftovers "$J" '20*' --keep 3 --tight)"
+J="$T/judge-surplus"
+abandoned "$J" 2026-08-01_0400 db-alfa.dump inbox.tar.gz.НЕПОЛНЫЙ
+for DAY in 2 3; do sealed "$J" "2026-08-0${DAY}_0400" db-alfa.dump; done
+case_check "БОЛЬНОЙ И-1 (д): срок вышел, в целых новее архива нет — копия с последним .НЕПОЛНЫЙ не лишняя" \
+    "" "$(python3 "$SEALER" surplus "$J" '20*' 2 --same-files)"
+for DAY in 4 5; do sealed "$J" "2026-08-0${DAY}_0400" db-alfa.dump inbox.tar.gz; done
+case_check "(д): срок вышел, целые новее держат архив — копия с .НЕПОЛНЫЙ лишняя" \
+    "да" "$(grep -qx 2026-08-01_0400 <<< "$(python3 "$SEALER" surplus "$J" '20*' 2 --same-files)" && echo да || echo нет)"
 # Базы нет: свежий project.bundle старой готовой копией не заменён — имена те же, а код в ней старый.
 J="$T/judge-nobase"
 mkdir -p "$J/2026-08-01_0400"; echo x > "$J/2026-08-01_0400/project.bundle"; python3 "$SEALER" seal "$J/2026-08-01_0400"

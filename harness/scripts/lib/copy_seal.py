@@ -14,11 +14,11 @@
         # имена лишних построчно; код 1 — судить нечем, лишних не названо
     copy_seal.py leftovers <где> <маска> --keep N [--tight]
         # имена брошенных (метка начала без печати) сверх N новейших; --tight — диск тесен:
-        # и те, кого заменяет копия новее; с дампом базы — только целая
+        # и те, кого заменяет копия новее; с дампом базы — только целая. Последний «….НЕПОЛНЫЙ» остаётся
     copy_seal.py parts <где> <маска> [--records <каталог>]
         # обрывки «….part»; пусто, если готовой копии рядом нет
   --days N       только старше N суток по дате в имени
-  --same-files   новее считается лишь копия, где есть каждый файл старой: ночная копия без
+  --same-files   новее считается лишь копия, где есть каждый файл старой, и неполный тоже: ночная копия без
                  дампа базы (продукт выключен) не заменяет последнюю, где он есть
   --records      записи постановок обновления: копия, названная в незаконченной, не лишняя
                  никогда — по ней вернутся правки хозяина; запись не читается — код 1
@@ -26,6 +26,7 @@
 import argparse
 import fnmatch
 import json
+import math
 import os
 import re
 import sys
@@ -51,6 +52,13 @@ def files_of(copy: Path) -> dict:
             if name not in (SEAL, SEAL + PART, STARTED) and not name.endswith(UNFINISHED) and not path.is_symlink():
                 found[str(path.relative_to(copy))] = path.stat().st_size
     return found
+
+
+def torn_of(copy: Path) -> dict:
+    """{имя, под которым лежал бы целый файл: размер} непустых «….НЕПОЛНЫЙ» копии."""
+    return {str(path.relative_to(copy)).removesuffix(UNFINISHED): path.stat().st_size
+            for path in copy.rglob("*" + UNFINISHED)
+            if path.is_file() and not path.is_symlink() and path.stat().st_size}
 
 
 def start(copy: Path) -> None:
@@ -102,10 +110,11 @@ def being_written(copy: Path, now: datetime) -> bool:
 
 def leftovers(where: Path, mask: str, now: datetime, keep: int, tight: bool) -> list:
     """Имена брошенных копий, которые можно убрать. Всегда — та, у которой не меньше keep неполных новее
-    с теми же файлами: неудачные ночи подряд не копятся. При тесном диске ещё и та, чей дамп есть в
-    целой новее, а без дампа — чьи файлы есть в более новой или в готовой с дампом: место нужнее новому
-    дампу. Где базы нет, старая готовая свежую неполную не заменяет: имена те же, а данные старые.
-    Копия, которую сейчас пишут, не отдаётся никогда."""
+    с теми же файлами: неудачные ночи подряд не копятся. При тесном диске ещё и та, чьи файлы есть в
+    целой новее, а без дампа — в более новой или в готовой с дампом: место нужнее новому дампу.
+    Где базы нет, старая готовая свежую неполную не заменяет: имена те же, а данные старые.
+    Копия, которую сейчас пишут, не отдаётся никогда, как и та, чей «….НЕПОЛНЫЙ» нечем заменить: в новее
+    его нет ни целым, ни неполным того же размера или больше."""
     names = [e.name for e in where.iterdir() if e.is_dir() and not e.is_symlink()
              and fnmatch.fnmatchcase(e.name, mask) and taken_at(e.name)]
     names.sort(key=taken_at, reverse=True)
@@ -116,19 +125,23 @@ def leftovers(where: Path, mask: str, now: datetime, keep: int, tight: bool) -> 
         return [content[n] for n in ready if taken_at(n) > taken_at(name) or any(map(is_dump, content[n]))]
 
     dead, whole, newer = [], [], []
+    held = {}        # {имя: наибольший размер} в остающихся копиях новее; целый файл больше любого обрывка
     for name in names:
-        files = content[name]
-        dumps = {path for path in files if is_dump(path)}
+        files, torn = content[name], torn_of(where / name)
         if name in ready:
-            whole += [files] if is_whole(where / name) else []
+            if is_whole(where / name):
+                whole.append(files)
+                held.update(dict.fromkeys(files, math.inf))
             continue
-        covered = any(dumps <= other for other in whole) if dumps else \
-            any(files <= other for other in replacing(name) + newer)
+        covered = any(files <= other for other in (whole if any(map(is_dump, files)) else replacing(name) + newer))
         crowd = sum(files <= other for other in newer) >= keep
-        if (crowd or tight and covered) and not being_written(where / name, now):
+        if (crowd or tight and covered) and all(size <= held.get(path, 0) for path, size in torn.items()) \
+                and not being_written(where / name, now):
             dead.append(name)
         else:
             newer.append(files)
+            for path, size in {**torn, **dict.fromkeys(files, math.inf)}.items():
+                held[path] = max(size, held.get(path, 0))
     return dead
 
 
@@ -155,10 +168,11 @@ def surplus(where: Path, mask: str, keep: int, now: datetime, days: int = 0, sam
     for taken, name in sorted(dated, reverse=True):
         try:
             files = {path for path, size in files_of(where / name).items() if size}
+            contents = files | set(torn_of(where / name))
         except OSError as error:
             print(f"{name} не прочитана: {error}", file=sys.stderr)
             continue
-        newer = [content for content in whole if not same_files or files <= content]
+        newer = [content for content in whole if not same_files or contents <= content]
         if name not in kept and len(newer) >= keep and now - taken > timedelta(days=days):
             extra.append(name)
         elif is_whole(where / name):

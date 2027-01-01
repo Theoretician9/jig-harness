@@ -53,7 +53,7 @@ def runner_here_names() -> list:
     except OSError:
         listed = []
     gates_text = (HERE / "gates.sh").read_text(encoding="utf-8")
-    live = select_checks.live_names(HERE.parent, {c.name for c in select_checks.parse_checks(gates_text)})
+    live = select_checks.live_names(project_root(HERE.parent), {c.name for c in select_checks.parse_checks(gates_text)})
     return list(dict.fromkeys([*listed, *sorted(live)]))
 
 

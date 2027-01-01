@@ -49,6 +49,9 @@ import paper_versions                                    # noqa: E402
 import parallel_tasks                                    # noqa: E402
 import live_config                                       # noqa: E402
 import yaml_fast                                         # noqa: E402
+from roots import project_root                           # noqa: E402
+
+PROJECT = project_root(Path(__file__).resolve().parent.parent)
 
 # Тело прибора — части lib/work_queue_<имя>.py; исполняются здесь, в пространстве имён этого модуля,
 # по порядку кортежа. Нет части — ImportError, а не sys.exit: прибор грузят модулем, и отказ

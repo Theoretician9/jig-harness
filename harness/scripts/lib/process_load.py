@@ -33,6 +33,7 @@ SPLIT_UNITS = {"/system.slice/cron.service": "cron",
 # Потоки ядра и всё без юнита: счётчик корня равен всей машине, делить им нельзя.
 ROOT_CGROUP = "/"
 CRON_NAMES = ("cron", "CRON", "crond")
+CONTAINER_NUMBER = re.compile(r"\b([0-9a-f]{12})[0-9a-f]{52}\b")
 TRANSIENT_UNIT = re.compile(r"^run-u\d+\.service$")
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 MAX_GROUPS = 80
@@ -126,6 +127,12 @@ def cgroup_usage(cg_dir, path: str):
     return int(match.group(1)) / 1e6 if match else None
 
 
+def unit_of(path: str) -> str:
+    """Имя корзины — хвост пути. Номер контейнера — первые 12 знаков, как в docker ps: полный из 64 знаков
+    неотличим от ключа, маска журнала скрывает его и пишет строку потери на каждый замер."""
+    return CONTAINER_NUMBER.sub(r"\1", path.rstrip("/").rsplit("/", 1)[-1]) or "/"
+
+
 def bucket_of(cgroup: str, procs: list, rules: dict) -> tuple:
     """(id, путь корзины) неделимой корзины: самый длинный префикс из библиотеки,
     затем слово из argv, иначе имя хвоста пути без id библиотеки."""
@@ -140,7 +147,7 @@ def bucket_of(cgroup: str, procs: list, rules: dict) -> tuple:
         for word, ident in rules["tokens"].items():
             if any(word in arg for arg in proc["argv"]):
                 return ident, cgroup
-    return cgroup.rstrip("/").rsplit("/", 1)[-1] or "/", cgroup
+    return unit_of(cgroup), cgroup
 
 
 def transient_callers(procs: dict, by_cgroup: dict, buckets: dict) -> dict:
@@ -503,7 +510,7 @@ def attribute(prev, snap: dict, rules: dict, proc_dir, transcripts: Transcripts,
             add = cpu[pid]
         else:
             ident, path = snap["buckets"][p["cg"]]
-            run, agent, add = path.rsplit("/", 1)[-1], None, 0.0
+            run, agent, add = unit_of(path), None, 0.0
         group = groups.setdefault((ident, run, agent), {"cpu": 0.0, "rss": 0.0, "n": 0})
         group["cpu"] += add
         group["rss"] += p["rss"]
@@ -512,7 +519,7 @@ def attribute(prev, snap: dict, rules: dict, proc_dir, transcripts: Transcripts,
         groups.setdefault(label, {"cpu": 0.0, "rss": 0.0, "n": 0})["cpu"] += seconds
         split_cpu[cgroup.rsplit("/", 1)[-1]] += seconds
     for ident, path in set(snap["buckets"].values()):
-        groups[(ident, path.rsplit("/", 1)[-1], None)]["cpu"] += delta(
+        groups[(ident, unit_of(path), None)]["cpu"] += delta(
             snap["cgroups"][path], (prev.get("cgroups") or {}).get(path))
     out = []
     for (ident, run, agent), g in groups.items():

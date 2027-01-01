@@ -252,10 +252,29 @@ sys.argv[0] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acceptan
 runpy.run_path(sys.argv[0], run_name="__main__")
 HANG
     rm -f "$T/прогон-завис.log"; rm -rf "$T/метки-завис"; mkdir -p "$T/метки-завис" "$T/лог-завис"
+    # Ключа нет: мутации службы не запускаются; приёмка идёт с низшим приоритетом. Диск судится
+    # тоже: nice 19 бывает уже у самого прогона (heavy-slot.sh), и по нему одному поломка не видна.
+    mkdir -p "$T/лог-выкл"
+    mv "$stend/scripts/acceptance-real.py" "$stend/scripts/acceptance-real2.py"
+    printf '%s\n' 'import os, runpy, subprocess, sys' \
+        'disk = subprocess.run(["ionice", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()' \
+        'open(os.environ["LOG_DIR"] + "/приоритет", "w").write(f"{os.nice(0)} {disk}")' \
+        'sys.argv[0] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acceptance-real2.py")' \
+        'runpy.run_path(sys.argv[0], run_name="__main__")' > "$stend/scripts/acceptance-real.py"
+    env -u ACCEPTANCE_MUTATIONS PROJECT_DIR="$stend" LOG_DIR="$T/лог-выкл" HEARTBEAT_DIR="$T/метки-завис" \
+        HARNESS_CONF="$T/нет-конфига" HARNESS_ACTIVE_LINE=harness OTPRAVLENO="$OTPRAVLENO" \
+        ACCEPTANCE_MUTATIONS_TIMEOUT=3 bash "$0" >> "$T/прогон-выкл.log" 2>&1
+    if [ ! -e "$T/лог-выкл/срок-мутаций" ] && grep -q "мутации долга: выключены" "$T/прогон-выкл.log"; then
+        echo "  ок    БОЛЬНОЙ СЛУЧАЙ: без ключа ACCEPTANCE_MUTATIONS мутации долга не запускаются"
+    else echo "  ПЛОХО мутации долга запущены без ключа"; ok=0; fi
+    if [ "$(cat "$T/лог-выкл/приоритет" 2>/dev/null)" = "19 best-effort: prio 7" ]; then
+        echo "  ок    приёмка идёт с низшим приоритетом"
+    else echo "  ПЛОХО приоритет приёмки «$(cat "$T/лог-выкл/приоритет" 2>/dev/null)», ждали «19 best-effort: prio 7»"; ok=0; fi
+    mv "$stend/scripts/acceptance-real2.py" "$stend/scripts/acceptance-real.py"
     hang_started=$(date +%s)
     env PROJECT_DIR="$stend" LOG_DIR="$T/лог-завис" HEARTBEAT_DIR="$T/метки-завис" \
         HARNESS_ACTIVE_LINE=harness OTPRAVLENO="$OTPRAVLENO" \
-        ACCEPTANCE_MUTATIONS_TIMEOUT=3 bash "$0" >> "$T/прогон-завис.log" 2>&1
+        ACCEPTANCE_MUTATIONS=1 ACCEPTANCE_MUTATIONS_TIMEOUT=3 bash "$0" >> "$T/прогон-завис.log" 2>&1
     hang_duration=$(( $(date +%s) - hang_started ))
     if grep -q "acceptance-watch: принято=" "$T/прогон-завис.log" && [ -s "$T/метки-завис/acceptance-watch" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: зависшие мутации не отнимают ни итог, ни метку жизни"
@@ -271,7 +290,7 @@ HANG
     sleep 1
     env PROJECT_DIR="$stend" LOG_DIR="$T/лог-завис" HEARTBEAT_DIR="$T/метки-завис" \
         HARNESS_ACTIVE_LINE=harness OTPRAVLENO="$OTPRAVLENO" \
-        bash "$0" >> "$T/прогон-лок.log" 2>&1
+        ACCEPTANCE_MUTATIONS=1 bash "$0" >> "$T/прогон-лок.log" 2>&1
     if grep -q "мутации долга: прошлый прогон ещё идёт" "$T/прогон-лок.log" 2>/dev/null; then
         echo "  ок    занятый лок мутаций назван в журнале, второй прогон не стартует"
     else echo "  ПЛОХО отказ по локу мутаций прошёл молча"; ok=0; fi
@@ -294,7 +313,7 @@ HANG
     if python3 "$PROJECT_DIR/scripts/acceptance.py" --selftest >/dev/null 2>&1; then
         echo "  ок    судья приёмки на месте и зелёный"
     else echo "  ПЛОХО судья приёмки красный или не найден"; ok=0; fi
-    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (21 путь, из них семь — боевой путь на стенде)"; exit 0; }
+    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (23 пути, из них семь — боевой путь на стенде)"; exit 0; }
     echo "SELFTEST: КРАСНЫЙ"; exit 1
 fi
 
@@ -332,8 +351,11 @@ alert_task() {  # $@ = доводы писателя: --key … --title … --te
 REZHIM="--применить"
 [ "${1:-}" = "--сухой" ] && REZHIM=""
 
+# Проверки задач идут часами: процессор и диск они берут последними, после служб и выпуска.
+low_priority() { nice -n 19 ionice -c2 -n7 "$@"; }
+
 NACHALO_PROGONA=$(date +%s)
-VYVOD=$(cd "$PROJECT_DIR" && python3 scripts/acceptance.py $REZHIM 2>&1)
+VYVOD=$(cd "$PROJECT_DIR" && low_priority python3 scripts/acceptance.py $REZHIM 2>&1)
 SUDYA_RC=$?
 printf '%s\n' "$VYVOD" | grep '^пропущено: ' | while IFS= read -r stroka; do say "$stroka"; done
 # 75 — проверки прошли, а лок карты за отведённое время не освободился. Демон жив
@@ -543,6 +565,11 @@ date -Is > "$HEARTBEAT_DIR/acceptance-watch"
 # приёмку от отчёта и метки жизни. Недоделанное не теряется: задача, чьи мутации не прошли, остаётся с долгом и
 # берётся следующей ночью.
 [ "$REZHIM" = "--применить" ] || exit 0
+# Мутации — только по слову владельца: ключ выключен, долг остаётся в карточках.
+if [ "${ACCEPTANCE_MUTATIONS:-0}" != 1 ]; then
+    say "мутации долга: выключены (ACCEPTANCE_MUTATIONS) — долг цел, ждёт запроса"
+    exit 0
+fi
 exec 9>&-   # у мутаций свой лок: следующая приёмка не ждёт их часами
 MUT_LOK="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/acceptance-mutations.lock"
 exec 8>"$MUT_LOK"
@@ -553,7 +580,7 @@ fi
 MUT_LIMIT="${ACCEPTANCE_MUTATIONS_TIMEOUT:-14400}"
 # Мягкий срок до предела: новый механизм не начинается, готовое отдаёт итог и тревоги.
 export MUTATION_DEADLINE_TS=$(( $(date +%s) + MUT_LIMIT - ${MUTATION_SOFT_STOP_MIN_BEFORE:-15} * 60 ))
-(cd "$PROJECT_DIR" && timeout -k 30 "$MUT_LIMIT" python3 scripts/acceptance.py --мутации-долга 8>&-)
+(cd "$PROJECT_DIR" && low_priority timeout -k 30 "$MUT_LIMIT" python3 scripts/acceptance.py --мутации-долга 8>&-)
 MUT_RC=$?
 case "$MUT_RC" in
     0)   say "мутации долга: прогон закончен" ;;

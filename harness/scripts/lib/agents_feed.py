@@ -256,7 +256,7 @@ class Feed:
         said = asked.get("message") or asked.get("summary") or asked.get("command") or asked.get("skill") or asked.get("query") or ""
         return {"текст": self.mask.cut(said, COMMAND_MAX)[0]}
 
-    def edit_lines(self, lines: list, limit: int) -> tuple[list, int]:
+    def edit_lines(self, lines: list, limit: int) -> tuple[list, int, str]:
         """Правка закрывается целым куском: частный ключ и пароль на соседней строке построчно не узнать.
         Маска меняет число строк, только когда вырезала многострочное, — тогда номера не ставятся."""
         kept = lines[:EDIT_LINES]
@@ -264,9 +264,10 @@ class Feed:
         if len(text) > limit:
             kept = kept[:max(1, text[:limit].count("\n"))]
             text = agents_mask.head("\n".join(line for _, line in kept), limit)
-        masked = self.mask.text(text).split("\n")
+        text, note = self.mask.edit(text)
+        masked = text.split("\n")
         numbers = [number for number, _ in kept] if len(masked) == len(kept) else [None] * len(masked)
-        return [[number, line] for number, line in zip(numbers, masked)], len(lines) - len(kept)
+        return [[number, line] for number, line in zip(numbers, masked)], len(lines) - len(kept), note
 
     # ── запись ──
 
@@ -306,8 +307,8 @@ class Feed:
         row, edits = self.files[path], []
         for edit in row["правки"][-FILE_EDITS:]:
             if "готово" not in edit:
-                lines, more = self.edit_lines(edit["сырое"], EDIT_CHARS)
-                edit["готово"] = {"в": edit["в"], "как": edit["как"], "строки": lines, "ещё": more}
+                lines, more, note = self.edit_lines(edit["сырое"], EDIT_CHARS)
+                edit["готово"] = {"в": edit["в"], "как": " · ".join(filter(None, (edit["как"], note))), "строки": lines, "ещё": more}
             edits.append(edit["готово"])
         self.put(f"f{row['номер']}", {"имя": self.mask.path(path), "правки": edits, "раньше": len(row["правки"]) - len(edits)})
 
@@ -369,10 +370,11 @@ class Feed:
     def patch(self, text: str) -> tuple[str, int]:
         """Правка коммита без файлов секретов: их в хранилище быть не должно, но судить об этом не здесь."""
         parts = re.split(r"(?m)^(?=diff --git )", text)
-        kept = [part if not agents_mask.secret_work("Edit", {"file_path": part.partition("\n")[0]}) else "(файл секрета)\n" for part in parts]
+        kept = [part if not agents_mask.secret_work("Edit", {"file_path": part.partition("\n")[0]}) else agents_mask.SECRET_FILE + "\n" for part in parts]
         whole = "".join(kept)
         head = whole if len(whole) <= COMMIT_CHARS else whole[:COMMIT_CHARS].rsplit("\n", 1)[0]
-        return self.mask.text(head), whole.count("\n") - head.count("\n")
+        shown, note = self.mask.edit(head)
+        return f"{note}\n{shown}" if note else shown, whole.count("\n") - head.count("\n")
 
     def landed(self, main: str, written: list) -> tuple[set, set]:
         """Номера и темы основной ветки с дня первого из коммитов: коммит лёг туда сам или пересобранный очередью слияния —

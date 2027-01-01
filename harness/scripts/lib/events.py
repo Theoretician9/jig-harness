@@ -84,7 +84,8 @@ def panel_state_dir() -> str:
 
 
 def devmap_path() -> str:
-    return os.environ.get("HARNESS_DEVMAP") or str(config.корень_дерева(__file__) / "dev-map.yaml")
+    import roots        # здесь: стенды кладут журнал событий без соседей
+    return os.environ.get("HARNESS_DEVMAP") or str(roots.project_root(config.корень_дерева(__file__)) / "dev-map.yaml")
 
 
 def registry_path() -> str:
@@ -212,10 +213,10 @@ def _append_line(path: str, mode: int, payload: bytes) -> str | None:
             os.close(fd)
 
 
-def mask_secrets(text: str) -> str:
+def mask_secrets(text: str, cover: str = "<СКРЫТО>") -> str:
     import patterns
     for secret in patterns.секреты_в_речи(text):
-        text = text.replace(secret, "<СКРЫТО>")
+        text = text.replace(secret, cover)
     return text
 
 

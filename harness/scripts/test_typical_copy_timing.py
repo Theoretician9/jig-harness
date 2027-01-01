@@ -516,27 +516,31 @@ def check_cache(work: Path) -> None:
     report(len(built) == 3 and green[0] == 0 and "из кэша" not in green[1],
            "П24 другая сборка — стенд строится заново", (len(built), green))
     report(call(JUDGE, "иное", 1)[0] == 0 and len(built) == 3, "П24 зелёный вердикт тоже из кэша", len(built))
-    other = work / "судья-иной.py"
-    other.write_text(JUDGE.read_text(encoding="utf-8") + "\n# иной судья\n", encoding="utf-8")
-    call(other, "типовая копия: встал, новых красных нет", 0)
-    report(len(built) == 4, "П24 изменённый check-typical-copy.py — кэш не годится, стенд строится", len(built))
+    for changed, number in ((JUDGE.name, 4), ("lib/typical_copy_judge.py", 5)):
+        other = work / f"судья-иной-{number}"
+        shutil.copytree(HERE / "lib", other / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(JUDGE, other / JUDGE.name)
+        with (other / changed).open("a", encoding="utf-8") as text:
+            text.write("\n# иной судья\n")
+        call(other / JUDGE.name, "типовая копия: встал, новых красных нет", 0)
+        report(len(built) == number, f"П24 изменённый {changed} — кэш не годится, стенд строится", len(built))
     (new / "harness" / "f.txt").write_text("третья сборка", encoding="utf-8")
     broken = "типовая копия: стенд не собрался — timeout"
     call(JUDGE, broken, 2)
     call(JUDGE, broken, 2)
-    report(len(built) == 6, "П24 «стенд не собрался» (код 2) не кэшируется: случай машины, не вердикт входа",
+    report(len(built) == 7, "П24 «стенд не собрался» (код 2) не кэшируется: случай машины, не вердикт входа",
            len(built))
     (new / "harness" / "f.txt").write_text("четвёртая сборка", encoding="utf-8")
     unrun = ("типовая копия: итог самопроверки не прочитан — после: выбрано, не прогнано: 1 (хозяин машины)")
     call(JUDGE, unrun, 2)
     cached = call(JUDGE, unrun, 2)
-    report(len(built) == 7 and cached[0] == 2 and "из кэша" in cached[1],
+    report(len(built) == 8 and cached[0] == 2 and "из кэша" in cached[1],
            "П24 код 2 «выбрано, не прогнано» — свойство входа: из кэша", (len(built), cached))
     (new / "harness" / "f.txt").write_text("пятая сборка", encoding="utf-8")
     timed = "типовая копия: итог самопроверки не прочитан — до: итога нет — обрыв; после: выбрано, не прогнано: 1 (А)"
     call(JUDGE, timed, 2)
     call(JUDGE, timed, 2)
-    report(len(built) == 9, "П24 код 2 с «итога нет» хоть с одной стороны — не кэшируется", len(built))
+    report(len(built) == 10, "П24 код 2 с «итога нет» хоть с одной стороны — не кэшируется", len(built))
 
 
 def check_toy_name(work: Path) -> None:

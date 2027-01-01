@@ -40,6 +40,9 @@ sys.path.insert(0, str(HERE / "lib"))
 import cards                                              # noqa: E402
 import config                                             # noqa: E402
 import harness_modes                                      # noqa: E402
+from roots import project_root                            # noqa: E402
+
+ROOT = project_root(HERE.parent)
 
 LEVEL = "хакатон"
 OFF_MODE = "обычный"
@@ -148,7 +151,7 @@ def index_wip_card():
     Трейлера Dev-Map на pre-commit нет, поэтому при параллельной работе (несколько
     wip) хакатон гейтом тестов не узнаётся; дыры нет: «выключено» требует уровня в пульте.
     """
-    done = subprocess.run(["git", "-C", str(HERE.parent), "show", ":dev-map.yaml"],
+    done = subprocess.run(["git", "-C", str(ROOT), "show", ":dev-map.yaml"],
                           capture_output=True, text=True, errors="replace", timeout=30)
     if done.returncode != 0:
         return None
@@ -186,7 +189,10 @@ def _forbidden_text(path):
     вне git (копия дерева) индекса нет — с диска."""
     if path:
         return Path(path).read_text(encoding="utf-8")
-    root = str(HERE.parent)
+    # В папке версии правила — её файл: в git проекта на этом месте лежит ссылка, а не текст.
+    if ROOT != HERE.parent:
+        return (HERE.parent / FORBIDDEN_IN_INDEX).read_text(encoding="utf-8")
+    root = str(ROOT)
     inside = subprocess.run(["git", "-C", root, "rev-parse", "--is-inside-work-tree"],
                             capture_output=True, text=True, timeout=30)
     if inside.returncode != 0:
@@ -284,7 +290,7 @@ def judge_dependencies(root=None):
 
     Пустой итог и нечитаемый файл — исключение: суд без списка не судит.
     """
-    root = Path(root).resolve() if root else HERE.parent
+    root = Path(root).resolve() if root else ROOT
     is_file = functools.cache(lambda candidate: (root / candidate).is_file())
     seen, todo = set(), [r for r in JUDGE_ROOTS if is_file(r)]
     try:
@@ -353,7 +359,7 @@ def cmd_active(map_path):
 
 def cmd_line(map_path):
     mode = "включён" if active() else "выключен"
-    path = map_path or str(HERE.parent / "dev-map.yaml")
+    path = map_path or str(ROOT / "dev-map.yaml")
     count = sum(1 for _, task in _tasks(_load(path)) if is_hackathon(task))
     print(f"хакатон: {mode}; уровней хакатон {count}")
     return 0

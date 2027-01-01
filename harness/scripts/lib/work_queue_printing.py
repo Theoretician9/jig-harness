@@ -97,8 +97,7 @@ def print_launchable(map_path: str, limit: int | None, full: bool) -> None:
     """`--запустить`: места порядка и причины ожидания отдаёт прибор, отбирает parallel_tasks."""
     cfg, line = настройки(), активное_направление()
     rules = {**parallel_tasks.DEFAULTS, **(cfg.get("запуск") or {})}
-    root = Path(__file__).resolve().parent.parent
-    project = Path(конф.конфиг().get("PROJECT_DIR") or root)
+    project = Path(конф.конфиг().get("PROJECT_DIR") or PROJECT)
     letters = Path(конф.из_файла(конф.путь_harness_conf()).get("EVOLUTION_DIR") or project).expanduser()
     memory = Path(конф.log_dir())
     # Предел ответа — 10 с, а git под нагрузкой медлен: история читается, пока разбирается карта.
@@ -108,7 +107,7 @@ def print_launchable(map_path: str, limit: int | None, full: bool) -> None:
     opened = [card for line_id, card in cards if (not line or line_id == line)
               and (card.get("status") in parallel_tasks.OPEN or card.get("провал_проверки"))]
     with ThreadPoolExecutor(1) as pool:
-        busy = pool.submit(parallel_tasks.occupied, root, project, cards, rules["общие_файлы"])
+        busy = pool.submit(parallel_tasks.occupied, PROJECT, project, cards, rules["общие_файлы"])
         files.read({card["id"]: card for _, card in cards})
         external = внешние_ожидания(data, files)
         busy = busy.result()

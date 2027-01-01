@@ -33,7 +33,7 @@ BYTECODE = "__pycache__"
 
 # Правка здесь — это добавленный или изменённый запрет: потерять её молча значит снять защиту копии.
 PROTECTION = ("scripts/hooks/*", "scripts/lib/guard_*", "scripts/pre-commit-*", "scripts/commit-msg-gate.sh",
-              "scripts/gates.sh", "scripts/deploy_guard.py", "scripts/protected-delete.py",
+              "scripts/gates.sh", "scripts/deploy.sh", "scripts/lib/door_*", "scripts/deploy_guard.py", "scripts/protected-delete.py",
               "scripts/drop-database.sh", "scripts/check-secret*", "scripts/check-security.py",
               "scripts/lib/*secret*", "scripts/lib/*consent*", "scripts/ask-consent.py",
               "harness/demons/backup.sh", "harness/config/invariants.yaml",

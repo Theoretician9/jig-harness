@@ -22,8 +22,9 @@ from pathlib import Path
 import config
 import task_history
 import paper_versions
+from roots import code_root
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = code_root()      # исполнявшийся код зовётся настоящим путём, он в папке версии
 SCHEMA = 1
 FULL_EVERY = timedelta(hours=24)
 SECURITY_PAPER = "безопасность.yaml"

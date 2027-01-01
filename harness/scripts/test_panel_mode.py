@@ -142,6 +142,10 @@ class Stand:
                 shutil.copy(CONFIG / name, self.pkg / name)
         shutil.copy(CONFIG / "harness.conf", self.etc / "harness.conf")
         shutil.copy(CONFIG / "harness.conf", self.pkg / "harness.conf")
+        # Образец зовёт новый вид по полному пути машины: там, где он поставлен, главную стенда
+        # занял бы он, а кнопки режима судятся на прежнем виде.
+        with open(self.conf, "a", encoding="utf-8") as conf:
+            conf.write('PANEL_UI_DIR=""\n')
         (self.etc / "install.conf").write_text(
             f'PROJECT_DIR="{self.root}"\nPROJECT_NAME="panel-mode-probe"\nTG_CHAT_ID="{CHAT}"\n',
             encoding="utf-8")

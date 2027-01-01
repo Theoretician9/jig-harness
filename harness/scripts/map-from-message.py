@@ -52,6 +52,7 @@ from config import из_файла, конфиг, корень_дерева, п�
 from neighbor import модуль  # noqa: E402
 import patterns as формы  # noqa: E402
 import release_draft  # noqa: E402
+from roots import project_root  # noqa: E402
 # Общие с alert-task.py части писателя живут в одной копии (lib/cards.py);
 # имена прежние: на них смотрят build-board.py и пробы.
 from cards import (МЕТКА_КЛЮЧА, без_ключей, глубина_строкой, идентификатор,  # noqa: E402,F401
@@ -759,7 +760,7 @@ def глава_по_сообщению(текст: str, данные: dict):
     """(задача, глава) по явно названной в тексте задаче с планом либо None.
     Планы — HARNESS_PLANS_DIR, иначе <PROJECT_DIR>/docs/plans."""
     каталог = Path(os.environ.get("HARNESS_PLANS_DIR")
-                   or Path(конфиг().get("PROJECT_DIR") or корень_дерева(__file__)) / "docs" / "plans")
+                   or Path(конфиг().get("PROJECT_DIR") or project_root(корень_дерева(__file__))) / "docs" / "plans")
     карточки = {з["id"]: з for л in данные.get("lines") or [] for з in л.get("tasks") or []}
     return планы_запуска.message_chapter(текст, карточки, планы_запуска.all_plans(каталог))
 
@@ -1166,7 +1167,7 @@ def main() -> int:
     наст = конфиг()
     лог = Path(наст["LOG_DIR"])
     карта = Path(аргументы.карта or (Path(наст.get("PROJECT_DIR")
-                                          or корень_дерева(__file__)) / "dev-map.yaml"))
+                                          or project_root(корень_дерева(__file__))) / "dev-map.yaml"))
     инбокс = Path(аргументы.инбокс or (лог / "inbox"))
     лок = лог / "locks" / (наст.get("SERVICE_LOCKS_SUBDIR") or "services") / "dev-map.lock"
     # Направление работы живёт в harness.conf (ACTIVE_LINE), а конфиг() читает

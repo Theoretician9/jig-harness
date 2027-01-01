@@ -16,6 +16,8 @@ import os
 import re
 from pathlib import Path
 
+from roots import project_root
+
 LIB = "scripts/lib/"
 # Прежние точки входа идут в этом порядке, новая встаёт следом по имени: дописывать её сюда не нужно.
 ORDER = ("harness/demons/session-warden.sh", "scripts/tg-dispatcher.sh", "scripts/publish.sh",
@@ -93,7 +95,7 @@ def discover(root: Path) -> tuple[dict[str, str], dict[str, str]]:
 # Дерево — то, где лежит этот файл: суд версией master узнаёт части, которых в master ещё нет.
 # Части Python исполняются exec в пространстве имён точки входа по её кортежу PARTS. Гейтам оболочки
 # (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
-PARTS, PY_PARTS = discover(Path(__file__).resolve().parent.parent.parent)
+PARTS, PY_PARTS = discover(project_root(Path(__file__).resolve().parent.parent.parent))
 
 
 def parts_of(root: Path, entry: str) -> list[Path]:
@@ -201,7 +203,7 @@ def fold(texts: dict[str, str]) -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    here = Path(__file__).resolve().parent.parent.parent
+    here = project_root(Path(__file__).resolve().parent.parent.parent)
     for entry in PARTS:
         found = parts_of(here, entry)
         total = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in [here / entry, *found])

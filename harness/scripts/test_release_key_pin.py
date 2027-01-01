@@ -268,6 +268,26 @@ def case_deliver(copy: Copy) -> None:
           lost and copy.deliver(delivery, pin) == done and copy.target.is_file())
 
 
+def case_version_folder(copy: Copy) -> None:
+    """Копия на папке версии: ключ из выпуска стоит ссылкой. Чужой ссылке веры по-прежнему нет."""
+    pin, delivery = load("release_key_pin"), load("release_key_delivery")
+    current = copy.project / ".harness/current"
+    laid = copy.project / ".harness/versions/v1/harness/config"
+    laid.mkdir(parents=True)
+    current.symlink_to("versions/v1")
+    for place in (copy.source, copy.allowed):
+        place.rename(laid / place.name)
+        place.symlink_to(current / "harness/config" / place.name)
+    copy.source, linked = laid / "release-signers", copy.source
+    said = copy.deliver(delivery, pin)
+    check("папка версии: ключ встал", said == f"закреплён {copy.finger}" and copy.calls == ["key", "passport"], (said, copy.calls))
+    copy.calls.clear()
+    linked.unlink()
+    linked.symlink_to(copy.source)
+    said = copy.deliver(delivery, pin)
+    check("папка версии: ссылка не на стоящую версию — отказ", (said or "").startswith("отказ") and not copy.calls, said)
+
+
 def case_asleep(copy: Copy) -> None:
     pin, delivery = load("release_key_pin"), load("release_key_delivery")
     copy.source.unlink()
@@ -571,7 +591,7 @@ def case_installer_list(copy: Copy) -> None:
 
 
 CASES = (case_key_table, case_key_race, case_passport_table, case_source_strict, case_writer_door, case_deliver,
-         case_asleep, case_allowed_list, case_report_words, case_never_locks, case_refusal_words, case_panel_words, case_release_gate,
+         case_version_folder, case_asleep, case_allowed_list, case_report_words, case_never_locks, case_refusal_words, case_panel_words, case_release_gate,
          case_atomic_push, case_installer_resume, case_installer_list)
 
 

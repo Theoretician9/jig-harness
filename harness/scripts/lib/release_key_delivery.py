@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import release_key_pin  # noqa: E402
+import release_links  # noqa: E402
 import release_signature  # noqa: E402
 
 PANEL_ATTEMPTS = 6
@@ -80,6 +81,8 @@ def deliver(project: Path, package: Path, commit: str) -> str | None:
     source = project / "harness" / "config" / "release-signers"
     if not source.exists():
         return None
+    if release_links.is_our_link(project, source):      # чужой ссылке read_signer по-прежнему откажет
+        source = source.resolve()
     try:
         finger = release_key_pin.read_signer(source)[1]
         named = release_signature.signers_file()

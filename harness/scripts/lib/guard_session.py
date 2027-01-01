@@ -21,6 +21,9 @@ KILL_CLAUDE = LazyPattern(
     ("claude",),
     _POS + r"(?:pkill|killall)\b[^|;&()]*\bclaude\b", re.MULTILINE
 )
+# «claude» в пути рабочего каталога помощника — не имя агента: по такому пути снимают свой же процесс.
+# Нужно имя внутри каталога: сам каталог и образец «.*» совпали бы и с оболочками смены.
+_WORK_PATH = re.compile(r"(?:/tmp/claude-\d+|/\.claude/worktrees)/[\w-][^\s'\"|;&()*]*(?=[\s'\";&]|$)")
 
 
 def ротация_ведётся_сторожем(now: float | None = None) -> bool:
@@ -283,7 +286,7 @@ def _hits_agent_session(args: str) -> bool:
 
 def session_suicide(cmd: str) -> str | None:
     """Причина запрета на завершение сессии агента, или None."""
-    if KILL_CLAUDE.search(cmd):
+    if KILL_CLAUDE.search(_WORK_PATH.sub("", cmd)):
         return "процесс агента снимается сигналом (pkill/killall claude)"
     for m in TMUX_KILL.finditer(cmd):
         if not _other_server(m.group(0)) and _hits_agent_session(m.group(1)):

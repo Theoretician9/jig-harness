@@ -116,7 +116,7 @@ def _task_title(task: str | None) -> str | None:
     if not task:
         return None
     found = state.find_task(state.board(), task)
-    return overview.hide_addresses(str(found.get("название") or "")) or None if found else None
+    return overview.hide_addresses(str(found.get("название") or ""), overview.bracketed) or None if found else None
 
 
 def _one(row: dict, params: dict) -> tuple:

@@ -1407,6 +1407,8 @@
     класс: D
   "scripts/hooks/test_guard_bash_restart_helpers.py":
     класс: D
+  "scripts/hooks/test_guard_shell_env.py":
+    класс: D
   "scripts/lib/rotation_flag.py":
     класс: C2
   "scripts/launch-plan.py":

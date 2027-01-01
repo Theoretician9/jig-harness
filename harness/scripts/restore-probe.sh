@@ -119,6 +119,23 @@ USER_DB="${PROBE_DB_USER:-postgres}"
     printf '%s' "${1:-}" | grep -q "ready for start up"
 }
 
+# Упавший контейнер не ждут: готовым он уже не станет, а причина — в последних строках его журнала.
+# Строки идут через маску: сервер печатает и строку подключения. Маска не сработала — не печатается ничего.
+fail_if_exited() { # $1 = контейнер
+    [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ] || return 0
+    echo "ОТКАЗ: контейнер $1 завершился, последние строки его журнала:"
+    "${DOCKER[@]}" logs --tail 20 "$1" 2>&1 | python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import patterns
+text = sys.stdin.buffer.read().decode("utf-8", "replace")
+for secret in [*patterns.секреты_в_речи(text), *patterns.ключи_в_адресах(text)]:
+    text = text.replace(secret, "<СКРЫТО>")
+sys.stdout.write(text)
+' "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib" 2>/dev/null || echo "журнал не показан: он не прочитан или маска секретов не сработала"
+    abort_not_run "контейнер завершился"
+}
+
 # Жнец остатков прерванных прогонов: трап не срабатывает ни на SIGKILL (OOM на
 # заливке 205 МБ), ни на перезагрузке машины, а `docker container prune` берёт
 # только остановленные и томов не трогает вовсе. Убранное НАЗЫВАЕТСЯ числом:
@@ -845,6 +862,7 @@ if нужен_свой_контейнер "$CONT"; then
     # три прогона впустую). Признак — строка образа о завершении инициализации.
     for _ in $(seq 1 90); do
         маркер_готовности "$("${DOCKER[@]}" logs "$CONT" 2>&1)" && break
+        fail_if_exited "$CONT"
         sleep 2
     done
     # Чем кончилось ожидание — говорим вслух: маркер печатает только вход
@@ -858,6 +876,7 @@ if нужен_свой_контейнер "$CONT"; then
     fi
     for _ in $(seq 1 60); do
         "${DOCKER[@]}" exec -i "$CONT" pg_isready -U "$USER_DB" >/dev/null 2>&1 && break
+        fail_if_exited "$CONT"
         sleep 2
     done
     if ! "${DOCKER[@]}" exec -i "$CONT" pg_isready -U "$USER_DB" >/dev/null 2>&1; then

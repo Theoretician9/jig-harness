@@ -38,7 +38,7 @@ trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/h/scripts/lib" "$T/bin" "$T/proekt"
 cp "$MECHANISM" "$T/h/scripts/restore-probe.sh"
-cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/db_dumps.sh" "$KOREN/scripts/lib/docker_road.sh" "$T/h/scripts/lib/"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/db_dumps.sh" "$KOREN/scripts/lib/docker_road.sh" "$KOREN/scripts/lib/patterns.py" "$T/h/scripts/lib/"
 RP="$T/h/scripts/restore-probe.sh"
 
 # Заглушка docker: своего контейнера «поднимает» сразу, готовность отвечает,
@@ -46,14 +46,17 @@ RP="$T/h/scripts/restore-probe.sh"
 cat > "$T/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
-    # $FED.live — контейнер продукта запущен.
-    inspect) [ -f "$FED.live" ] && echo true || exit 1 ;;
-    logs) echo "PostgreSQL init process complete; ready for start up." ;;
+    # $FED.live — контейнер продукта запущен; $FED.dead — пробный контейнер упал, в файле его журнал.
+    inspect) if [ -f "$FED.dead" ]; then echo false; else [ -f "$FED.live" ] && echo true || exit 1; fi ;;
+    logs) if [ -f "$FED.dead" ]; then
+              if [ "$2" = --tail ]; then tail -n "$3" "$FED.dead"; else cat "$FED.dead"; fi
+          else echo "PostgreSQL init process complete; ready for start up."; fi ;;
     run) printf '%s\n' "$*" > "$FED.run"
          while [ $# -gt 0 ]; do [ "$1" != --env-file ] || cat "$2" > "$FED.env"; shift; done
          echo stubid ;;
     exec)
         case "$*" in
+            *pg_isready*) [ ! -f "$FED.dead" ] || exit 1 ;;
             # Архив стенда: настоящая шапка, за строкой @@SQL@@ — его SQL в base64: в сжатом архиве текста не видно. $CUT — обрыв архива.
             *pg_restore*--schema-only*) sed '1,/@@SQL@@$/d' | tr -d '\0' | base64 -d ;;
             *pg_restore*) sed '1,/@@SQL@@$/d' | tr -d '\0' | base64 -d; exit "${CUT:-0}" ;;
@@ -116,7 +119,7 @@ run_rp() {
     rm -f "$s/fed"
     OUT=$(env -i PATH="$T/bin:$PATH" HOME="$s/home" LC_ALL=C.UTF-8 HARNESS_HOME="$s/home" \
           FED="$s/fed" CUT="${CUT:-0}" RESTORE_PROBE_SENDER="$T/bin/sender.sh" \
-          timeout 120 bash "$RP" --без-отправки "$@" 2>&1 </dev/null)
+          timeout "${LIMIT:-120}" bash "$RP" --без-отправки "$@" 2>&1 </dev/null)
     RC=$?
     FED_TEXT=$(cat "$s/fed" 2>/dev/null)
 }
@@ -320,6 +323,20 @@ run_rp "$S"
 case_check "БОЛЬНОЙ: том пробного контейнера в /var/lib/postgresql, PGDATA — его подкаталог" \
     "/var/lib/postgresql; PGDATA=/var/lib/postgresql/probe" \
     "$(sed -n 's/.* -v [^: ]*:\([^ ]*\) .*/\1/p' "$S/fed.run"); $(grep '^PGDATA=' "$S/fed.env")"
+
+# 14. БОЛЬНОЙ: пробный контейнер упал — до строки готовности или сразу после неё. Ждать его незачем:
+# отказ за секунды, причина — в последних строках его журнала, пароль в них скрыт.
+HIDDEN="Zq7$(printf '%s' vK2mXw9Lr4)"
+for ready in "" "PostgreSQL init process complete; ready for start up."; do
+    S=$(stand "s14-${#ready}"); when="до строки готовности"; [ -z "$ready" ] || when="после строки готовности"
+    pg_dump_file "$S/kopii/2026-12-20_0300/db-core.dump" pg_core
+    { [ -z "$ready" ] || echo "$ready"; for n in $(seq 1 30); do echo "строка-$n."; done
+      echo "FATAL: postgres://app:$HIDDEN@db/core не подошла"; } > "$S/fed.dead"
+    LIMIT=20 run_rp "$S"
+    case_check "БОЛЬНОЙ: контейнер завершился $when — отказ сразу, журнал показан, пароль скрыт" \
+        "код 1; причина: да; журнал: да; старое: нет; пароль: нет" \
+        "код $RC; причина: $(said 'ПРОБА НЕ ПРОВЕДЕНА: контейнер завершился'); журнал: $(said 'FATAL: postgres'); старое: $(said 'строка-5\.'); пароль: $(said "$HIDDEN")"
+done
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

@@ -36,8 +36,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 import yaml
@@ -306,6 +308,54 @@ for command in ("mv /tmp/own.py scripts/", "mv scripts/own.py /tmp/", "cp script
                 "rsync -a scripts/ /tmp/copy/", "mv -t /tmp scripts/own.py"):
     rc, err = linked(VERSIONED, bash(command))
     check(f"папка версии, проходит: {command}", rc == 0 and not err, f"код {rc}: {err}")
+print("папка версии: дерево целиком, архив и git")
+OWN = STAND / "own"
+for rel in ("scripts/hooks/guard_bash.py", "docs/a.md"):
+    (OWN / rel).parent.mkdir(parents=True, exist_ok=True)
+    (OWN / rel).write_text("y\n", encoding="utf-8")
+for command in (f"cd {OWN} && cp --parents scripts/hooks/guard_bash.py {VERSIONED}", f"cd {OWN} && rsync -aR scripts/x.py {VERSIONED}",
+                f"rsync -a --relative {OWN}/./scripts/x.py .", f"cp -r {OWN}/scripts .", f"rsync -a {OWN}/scripts {VERSIONED}/",
+                f"cp -r {OWN}/. .", f"rsync -a {OWN}/ .", f"cp -r {OWN}/* .", f"cp -rT {OWN} .",
+                "mv scripts /tmp/old", "mv .harness /tmp/old", "rm -rf harness", "sudo mv harness/self /tmp/",
+                "tar -xf /tmp/a.tar", f"tar xzf /tmp/a.tgz -C {VERSIONED}", "tar -xf /tmp/a.tar --directory=scripts",
+                "unzip /tmp/a.zip", "unzip -o /tmp/a.zip -d scripts/hooks", "git checkout HEAD~1 -- scripts/hooks/guard_bash.py",
+                "git checkout HEAD~1 -- .", "git restore --source=HEAD~1 scripts", f"git -C {VERSIONED} checkout HEAD~1 scripts/hooks"):
+    rc, err = linked(VERSIONED, bash(command))
+    check(f"папка версии, отказ: {command.replace(str(STAND), '')}", rc == 2 and "только для чтения" in err, f"код {rc}: {err}")
+rc, err = linked(VERSIONED, bash(f"cp -r {OWN}/scripts {WORKTREE}"))
+check("папка версии, отказ: дерево в рабочую папку помощника", rc == 2, f"код {rc}: {err}")
+for command in (f"cp -r {OWN}/docs .", f"cp {OWN}/docs/* .", f"cp -r {OWN}/docs/. docs/", "mv docs /tmp/", "cp --parents scripts/own.py /tmp",
+                "rsync -aR scripts /tmp/copy", "tar -xf /tmp/a.tar -C /tmp/x", "tar -cf /tmp/a.tar scripts", "tar -tf /tmp/a.tar",
+                "tar xf /tmp/a.tar -C docs", "unzip /tmp/a.zip -d /tmp/x", "unzip -l /tmp/a.zip", "git checkout -b topic",
+                "git checkout master", "git checkout HEAD -- docs/a.md", "git checkout -- scripts/own.py", "rm scripts/own.py"):
+    rc, err = linked(VERSIONED, bash(command))
+    check(f"папка версии, проходит: {command.replace(str(STAND), '')}", rc == 0 and not err, f"код {rc}: {err}")
+print("папка версии: обычная работа копии не встаёт, а обёртка команды её не прячет")
+for name, inner in (("own", "docs/a.md"), ("ours", "scripts/hooks/guard_bash.py")):
+    with tarfile.open(STAND / f"{name}.tgz", "w:gz") as packed:
+        packed.add(OWN / inner, inner)
+        packed.add(OWN / inner, f"top/{inner}")
+    with zipfile.ZipFile(STAND / f"{name}.zip", "w") as packed:
+        packed.write(OWN / inner, inner)
+(VERSIONED / "vendor/lib").mkdir(parents=True)
+(VERSIONED / "vendor/lib/.git").write_text("gitdir: ../../.git/modules/vendor/lib\n", encoding="utf-8")
+for command in ("which tar unzip", "command -v unzip", "sudo apt-get install -y tar unzip rsync", "grep -rn rm scripts",
+                "grep -rn tar docs/index.md", "echo rm scripts", "rg cp scripts harness", "npm rm scripts",
+                "docker exec app rm -rf scripts", "ssh host tar xf a.tar", "git restore --staged .", "git restore -S scripts",
+                "git checkout -b harness", "git commit -m 'rm scripts' -- docs", f"tar -xzf {STAND}/own.tgz",
+                f"tar xzf {STAND}/own.tgz --strip-components=1", f"unzip -q {STAND}/own.zip", "rm -rf vendor/lib/scripts",
+                f"rsync -a --exclude node_modules {OWN}/docs .", "bash scripts/own.sh cp scripts harness"):
+    rc, err = linked(VERSIONED, bash(command))
+    check(f"папка версии, обычное: {command.replace(str(STAND), '')}", rc == 0 and not err, f"код {rc}: {err}")
+for command in (f"tar -xzf {STAND}/ours.tgz", f"tar xzf {STAND}/ours.tgz --strip-components=1", f"unzip {STAND}/ours.zip",
+                "curl -s https://example.invalid/a.tgz | tar xz", "sudo -u agent rm -rf scripts", "timeout 5 rm -rf scripts",
+                "A=1 rm -rf scripts", "if true; then rm -rf scripts; fi", "echo scripts | xargs -I% mv scripts /tmp/%",
+                "bash scripts/heavy-slot.sh -- rm -rf scripts", "bash -lc 'rm -rf scripts'", "eval 'rm -rf scripts'",
+                "find /tmp/own -name '*.py' -exec cp {} scripts/hooks/ +", "git restore -SW ."):
+    rc, err = linked(VERSIONED, bash(command))
+    check(f"папка версии, отказ за обёрткой: {command.replace(str(STAND), '')}", rc == 2 and "только для чтения" in err, f"код {rc}: {err}")
+rc, err = linked(WORKTREE, bash(f"rm -rf {VERSIONED}/harness"))
+check("папка версии, отказ: из рабочей папки помощника по главному дереву", rc == 2, f"код {rc}: {err}")
 rc, err = linked(VERSIONED, there(VERSIONED, "scripts/hooks/guard_bash.py"), "host")
 check("папка версии, хозяин пишет", rc == 0, f"код {rc}: {err}")
 

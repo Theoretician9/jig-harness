@@ -33,7 +33,10 @@ import time
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent
-РЕПО = КОРЕНЬ.parent
+sys.path.insert(0, str(КОРЕНЬ / "lib"))
+from roots import project_root  # noqa: E402
+
+РЕПО = project_root(КОРЕНЬ.parent)
 
 
 _ЦЕЛИКОМ_КОММЕНТАРИЙ = re.compile(r"^\s*#")

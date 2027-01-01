@@ -341,15 +341,13 @@ def _ключ_конфига(имя: str) -> str:
 
 
 def _пояс(имя: str):
-    """Пояс срока: названный в тексте, иначе пояс владельца, иначе машины (None)."""
+    """Пояс срока: названный в тексте, иначе машины (None): голое «at 5:30pm» CLI пишет по
+    часам машины, а пояс владельца бывает другим — им час только печатают."""
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError   # noqa: PLC0415
-    for кандидат in (имя, _ключ_конфига("OWNER_TZ")):
-        try:
-            if кандидат:
-                return ZoneInfo(кандидат)
-        except ZoneInfoNotFoundError:
-            continue
-    return None
+    try:
+        return ZoneInfo(имя) if имя else None
+    except ZoneInfoNotFoundError:
+        return None
 
 
 def сброс_из_текста(текст: str, якорь: float, после_якоря: bool = False) -> int | None:

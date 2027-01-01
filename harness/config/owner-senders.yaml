@@ -212,7 +212,9 @@ not_senders:
   scripts/alert-task.py: tg_send.sh — имя проходной двери в родословной звонящего (её ключ дал её звонящий); сам в канал не пишет
   scripts/check-function-before-definition.py: tg_send — имя функции в образцах самотеста
   scripts/check-owner-senders.py: сам судья — имя двери в его описании и данных
-  scripts/check-typical-copy.py: подменяет tg_send.sh в стенде типичной копии — зов update.py пишется в сообщения.tsv, в канал не уходит
+  scripts/check-typical-copy.py: tg_send.sh в описании стенда типичной копии; сам в канал не пишет
+  scripts/lib/typical_copy_settings.py: подменяет tg_send.sh в стенде типичной копии — зов update.py пишется в сообщения.tsv, в канал не уходит
+  scripts/lib/typical_copy_stand.py: читает сообщения.tsv стенда, куда подмена tg_send.sh пишет зов update.py; в канал не уходит
   scripts/lib/channel_send.sh: библиотека двери tg_send.sh для демонов с повтором — шлёт текст звонящего, своей вести нет; что за вестью, заявлено у звонящего
   scripts/lib/gates_check.sh: tg_send.sh в комментарии о резке строки по букве; пишет только журнал секунд
   scripts/lib/updater_layout_commit.py: tg_send.sh в строке документации о запасном имени коммита; часть update.py, весть шлёт точка входа

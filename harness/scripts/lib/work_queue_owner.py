@@ -15,7 +15,7 @@ def _сделано(часов: int = 12, сколько: int = 1) -> list[str]:
     """Заголовки коммитов смены. «Что сделал» — это git, а не моя память."""
     try:
         вывод = subprocess.run(
-            ["git", "-C", str(Path(__file__).resolve().parent.parent),
+            ["git", "-C", str(PROJECT),
              "log", f"--since={часов} hours ago", "--format=%s", f"-{сколько}"],
             capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):

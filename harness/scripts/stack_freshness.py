@@ -44,6 +44,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402 — один читатель паспорта установки на весь харнес
 import copy_layer  # noqa: E402
+from roots import project_root  # noqa: E402
 
 TIMEOUT_SEC = 20
 RESPONSE_LIMIT = 2 * 1024 * 1024      # nodejs.org 335 КБ, pypi 50 КБ; больше — не тот ответ
@@ -717,7 +718,7 @@ def build_env():
               apt_lists_stamp=Path(os.environ.get("HARNESS_STACK_APT_LISTS_STAMP",
                                                   "/var/lib/apt/periodic/update-success-stamp")),
               conf=dict(install, **conf))
-    return Env(ctx, Path(install["LOG_DIR"]), Path(install.get("PROJECT_DIR") or here.parent),
+    return Env(ctx, Path(install["LOG_DIR"]), Path(install.get("PROJECT_DIR") or project_root(here.parent)),
                owner_tz, conf["STACK_NEIGHBOURS"].split(), Path(registry))
 
 

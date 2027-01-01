@@ -948,7 +948,7 @@ def case_fg_u20() -> None:
             # Доустановка — только зов install-new.py: чтение crontab вокруг неё шагом не считается.
             if any(str(word).endswith("/install-new.py") for word in command):
                 calls.append("install")
-            return subprocess.CompletedProcess(command, 0)
+            return subprocess.CompletedProcess(command, 0, "", "")
         обновление.subprocess.run = fake_run
         troubles = []
         try:

@@ -40,7 +40,16 @@ def _accounts() -> set:
         return set()
 
 
-def _ipv6(found: re.Match) -> str:
+def usual(kind: str) -> str:
+    """Пометка на месте закрытого. Экран, где показывают код, передаёт свою: эту в коде не отличить от самого кода."""
+    return {"ключ": "<СКРЫТО>", "аккаунт": "аккаунт"}.get(kind, f"({kind})")
+
+
+def bracketed(kind: str) -> str:
+    return f"[скрыто: {kind}]"
+
+
+def _ipv6(found: re.Match, sign) -> str:
     """Время «17:24:05» похоже на адрес, поэтому судит разбор, а не образец. Точка и двоеточие в конце — чужие."""
     text = found[0]
     for size in range(min(len(text), IPV6_MAX), len(text.rstrip(".:")) - 1, -1):
@@ -48,22 +57,24 @@ def _ipv6(found: re.Match) -> str:
             ipaddress.IPv6Address(text[:size])
         except ValueError:
             continue
-        return "(адрес)" + text[size:]
+        return sign("адрес") + text[size:]
     return text
 
 
-def hide_addresses(text: str) -> str:
-    return ADDRESS.sub("(адрес)", MAYBE_IPV6.sub(_ipv6, text))
+def hide_addresses(text: str, sign=usual) -> str:
+    return ADDRESS.sub(sign("адрес"), MAYBE_IPV6.sub(lambda found: _ipv6(found, sign), text))
 
 
-def cleaner():
-    """Маска панели на любой текст: секреты, почта, пути, адреса, имена учётных записей. Длина — целиком."""
+def cleaner(sign=usual, path=None):
+    """Маска панели на любой текст: секреты, почта, пути, адреса, имена учётных записей. Длина — целиком.
+    path — свой суд найденного пути; без него закрыт любой."""
     names = sorted(_accounts(), key=len, reverse=True)
     found = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, names)) + r")(?![\w-])", re.I) if names else None
 
     def clean(value) -> str:
-        text = hide_addresses(FILE_PATH.sub("(файл)", MAIL.sub("(почта)", events.mask_secrets(str(value)))))
-        return found.sub("аккаунт", text) if found else text
+        text = MAIL.sub(sign("почта"), events.mask_secrets(str(value), sign("ключ")))
+        text = hide_addresses(FILE_PATH.sub(path or sign("файл"), text), sign)
+        return found.sub(sign("аккаунт"), text) if found else text
     return clean
 
 

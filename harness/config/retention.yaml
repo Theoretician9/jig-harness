@@ -220,9 +220,14 @@
     потолок_мб: 1
     срок_дней: 0
   - маска: "панель-копии/*"
-    хозяин: "scripts/lib/panel_writer.py и panel-expose-root.sh: копии конфигов перед правкой из панели — по ним откат"
+    хозяин: "scripts/lib/panel_writer.py и panel-expose-root.sh: копии конфигов перед правкой из панели — по ним откат; удаляет disk-cleanup.sh, только когда задан CONF_COPIES_KEEP"
     уборщик: "нет"
     потолок_мб: 200
+    срок_дней: 0
+  - маска: "stop-reminder*.seen"
+    хозяин: "scripts/hooks/stop_reminder.sh: что хук уже сказал, метка на сессию; срок 14 включает уборку в disk-cleanup.sh"
+    уборщик: "нет"
+    потолок_мб: 5
     срок_дней: 0
   - маска: "merge-queue/*|merge-queue/*/*"
     хозяин: "scripts/merge-queue.py: итоги и отмены очереди слияния, по ним судят повторную подачу"
@@ -452,7 +457,7 @@
     уборщик: "scripts/docker-sweep.py: сети"
     хранить: "6 ч без контейнеров"
   - имя: сети-типовой-копии
-    создатель: "scripts/check-typical-copy.py: docker compose -p typical-toy-<pid>-<метка>"
+    создатель: "scripts/lib/typical_copy_stand.py: docker compose -p typical-toy-<pid>-<метка>"
     где: "docker networks"
     маска: 'typical-toy-[0-9]+-[0-9a-f]{8}_default'
     вид: сеть

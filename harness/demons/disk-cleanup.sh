@@ -653,6 +653,37 @@ else
     clean_update_copies "$BACKUP_DIR" "$UPDATE_MASK"
 fi
 
+# ── 8г. Копии настроек перед правкой ────────────────────────────────────────
+# Писатели настроек кладут копию <имя>.<ГГГГММДД-ЧЧММСС> перед каждой записью; откат берёт
+# новейшие. По умолчанию (0) не удаляется ничего: копии — данные, срок им назначает владелец.
+# Число задано — на каждое имя остаётся столько новейших по дате в имени и всё моложе суток;
+# имя другой формы человек дал сам — его не трогаем.
+clean_conf_copies() {  # $1 = каталог копий
+    local dir="$1" keep="${CONF_COPIES_KEEP:-0}" day_ago extra name n
+    [ -d "$dir" ] || return 0
+    if [ "$keep" = 0 ]; then say "8г. копии настроек: уборка выключена (CONF_COPIES_KEEP=0)"; return; fi
+    if ! [[ "$keep" =~ ^[1-9][0-9]*$ ]]; then say "8г. копии настроек: CONF_COPIES_KEEP=«$keep» — не снято ничего"; return; fi
+    day_ago=$(date -d '-1 day' +%Y%m%d-%H%M%S)
+    extra=$(find "$dir" -maxdepth 1 -type f -printf '%f\n' \
+        | LC_ALL=C sed -nE 's/^(.+)\.([0-9]{8}-[0-9]{6})$/\2\t\1/p' | LC_ALL=C sort -r \
+        | LC_ALL=C awk -F'\t' -v keep="$keep" -v young="$day_ago" '++seen[$2] > keep && $1 < young { print $2 "." $1 }')
+    n=$(grep -c . <<< "$extra" || true)
+    if [ "$n" = 0 ]; then say "8г. копии настроек: лишних нет (храним по $keep на файл)"; return; fi
+    if [ "$DRY_RUN" = 1 ]; then say "8г. копии настроек: убрал бы $n, по $keep новейших на файл остаётся"; return; fi
+    while IFS= read -r name; do rm -f -- "${dir:?}/${name:?}" || true; done <<< "$extra"
+    say "8г. копии настроек: убрано $n, оставлено по $keep новейших на файл"
+}
+clean_conf_copies "$LOG_DIR/панель-копии"
+
+# ── 8д. Метки «уже сказано» хука конца хода ─────────────────────────────────
+# Своя у каждой сессии (scripts/hooks/stop_reminder.sh). Срок 0 в реестре — не удалять.
+SEEN_KEEP=$(srok_iz_retention 'stop-reminder*.seen')
+if [ -n "$SEEN_KEEP" ] && [ "$SEEN_KEEP" -gt 0 ] 2>/dev/null; then
+    clean_old "$LOG_DIR" 'stop-reminder*.seen' "$SEEN_KEEP" "8д. метки конца хода"
+else
+    say "8д. метки конца хода: срок в $RETENTION 0 или не прочитан — не снято ничего"
+fi
+
 # ── 9. Секреты из канала ────────────────────────────────────────────────────
 # Ключ, который владелец прислал в канал, агент перекладывает на место
 # (`secret-intake.py --переложить` удаляет копию). Забытая копия — второй

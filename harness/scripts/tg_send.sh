@@ -40,7 +40,7 @@ if [ "${1:-}" = "--selftest" ] && [ -z "${TG_SELFTEST_STAND:-}" ]; then
     trap 'rm -rf "$STAND"' EXIT
     printf 'СТЕНДОВЫЙ-НЕ-ТОКЕН\n' > "$STAND/token"
     {
-        printf 'PROJECT_DIR="%s"\n' "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+        printf 'PROJECT_DIR="%s"\n' "$(source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/roots.sh" && project_root)"
         printf 'LOG_DIR="%s"\nSECRETS_DIR="%s"\n' "$STAND" "$STAND"
         printf 'TMUX_SESSION="стенд"\nAGENT_START_CMD="true"\nTG_CHAT_ID="0"\n'
         printf 'TG_TOKEN_FILE="%s/token"\n' "$STAND"   # не-секрет: путь в каталоге стенда

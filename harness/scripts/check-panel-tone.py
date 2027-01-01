@@ -31,7 +31,8 @@ from roots import project_root  # noqa: E402
 КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ТОН = Path(os.environ.get("HARNESS_TON") or КОРЕНЬ / "память" / "TONE.md")
 # Тексты, которые видит владелец: вид панели целиком и сообщения службы.
-ТЕКСТЫ_ПАНЕЛИ = ("harness/panel/vid.py", "harness/panel/server.py")
+ТЕКСТЫ_ПАНЕЛИ = tuple(f"harness/panel/{имя}.py" for имя in (
+    "vid", "page_frame", "page_guest", "page_tasks", "page_process_library", "page_processes", "server"))
 # Строка, видимая владельцу: в кавычках и длиннее слова. Имена ключей, пути и
 # css сюда не попадают — у них нет пробелов и кириллицы.
 ВИДИМАЯ = re.compile(r'["\']([^"\'\n]*[а-яё][^"\'\n]*\s[^"\'\n]*)["\']', re.I)

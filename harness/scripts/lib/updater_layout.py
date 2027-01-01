@@ -151,6 +151,35 @@ def _settings_words(archive) -> str:
     return f" Настройки хуков: {_named(notes.read_text(encoding='utf-8').splitlines())}."
 
 
+INSTALL_NOTES = "install-notes.txt"
+
+
+def _keep_install_troubles(stderr: str, archive) -> None:
+    """Беды доустановки с кодом 0 (ненулевой откатил бы всё обновление): в журнал и в архив для отчёта."""
+    lines = [line.strip() for line in events.mask_secrets(stderr).splitlines() if line.strip()]
+    for line in lines:
+        print(f"[обновление] {line}")
+    if lines and archive is not None:
+        Path(archive).mkdir(parents=True, exist_ok=True)
+        (Path(archive) / INSTALL_NOTES).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _signal_install_troubles(troubles: list) -> None:
+    """Отчёт установки уходит строителю, а чинить своей смене: беда становится карточкой копии."""
+    key = "update:install-troubles"
+    if not troubles:
+        _позвать_писателя_тревог(["--resolve", key])
+        return
+    _позвать_писателя_тревог(["--key", key, "--watcher", "update",
+                              "--title", "Обновление встало, но доустановка сделала не всё",
+                              "--text", "; ".join(troubles)])
+
+
+def _install_troubles(archive: Path) -> list:
+    notes = archive / INSTALL_NOTES
+    return notes.read_text(encoding="utf-8").splitlines() if notes.is_file() else []
+
+
 # Обновлятор и разрезанный сторож команд ложатся целиком, и с правкой копии: в ней бывает защита живой базы.
 REPLACED_LINE = "опись: правка копии в "
 REPLACED_NOTES = "replaced-edits.txt"
@@ -468,6 +497,7 @@ def _разложить_пакет(archive=None, rollback_of=None) -> tuple:
     доставлено = subprocess.run(
         [sys.executable, str(КОРЕНЬ / "scripts" / "install-new.py")],
         capture_output=True, text=True, timeout=300)
+    _keep_install_troubles(доставлено.stderr, archive)
     # Перенос — до снимка «после»: откат по снимкам вернёт прежнему коду его имена режима.
     if launched and rollback_of is None:
         _перенести_режим()

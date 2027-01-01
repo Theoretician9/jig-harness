@@ -130,7 +130,8 @@ def _программа(cmd: str) -> str:
 _ОКРУЖЕНИЕ_НА_ВИД = re.compile(r"\b(?:inspect|environ|printenv|env|export|declare|set|config|convert)\b")
 _ФАЙЛ_ОКРУЖЕНИЯ = re.compile(r"/proc/[^/\s]+/(?:task/[^/\s]+/)?environ")
 _ЧИТАЮТ_ФАЙЛ = frozenset({"cat", "tr", "strings", "xargs", "head", "tail", "sed", "awk", "grep", "egrep", "less",
-                          "more", "od", "xxd", "hexdump", "base64", "cut", "sort", "cp", "dd", "tee"})
+                          "more", "od", "xxd", "hexdump", "base64", "cut", "sort", "cp", "dd", "tee", "tac", "rev", "nl", "paste", "fold",
+                          "column", "uniq"})
 _ОБЪЕКТЫ_БЕЗ_ОКРУЖЕНИЯ = frozenset({"network", "volume", "image", "plugin", "node", "context", "buildx", "manifest"})
 # Значение печатается только у этих имён: чужое имя бывает секретом, как бы оно ни звалось.
 _НЕСЕКРЕТНЫЕ_ИМЕНА = frozenset({
@@ -295,9 +296,63 @@ def _команда_контейнера(argv: list[str]) -> list[str]:
     return _опции(слова[1:], _EXEC_С_ДОВОДОМ)[1][1:] if слова[:1] == ["exec"] else []
 
 
+# Окружение самой оболочки: у сессии в нём токен канала и ключи.
+_OWN_ENV_WORD = re.compile(r"\b(?:printenv|env|export|declare|typeset|set|ps)\b")
+# Голый «env» разбор звеньев снял бы как обёртку; слово-двойник оставляет его командой. Ключи и присваивания
+# без команды за ними — та же печать.
+_OWN_ENV_LEAD = (r"(?:(?:\{|then|do|else|if|while|!|exec|command|builtin|nohup|time|timeout\s+\S+|sudo(?:\s+(?:-[CDTUghpru]\s+[^\s-]\S*|-(?![CDTUghpru]\s)[A-Za-z]+))*"
+                 r"|(?:nice|ionice|setsid|stdbuf)(?:\s+-\S+(?:\s+\d+)?)*"
+                 r"|[A-Za-z_]\w*=[^\s;&|()]*)\s+)*")
+_BARE_ENV = re.compile(r"(?:^|(?<=[;&|(\n]))(\s*" + _OWN_ENV_LEAD + r")\\?(?:/usr)?(?:/bin/)?env"
+                       r"(?:\s+(?:(?:-u|-C|--unset|--chdir)[\s=]*[^\s;&|()]+|-[0iv]+|--(?!unset|chdir)[\w-]+|-|[A-Za-z_]\w*=[^\s;&|()]*))*"
+                       r"(?=\s*(?:$|[;&|)\n<>]))")
+_PS_LONG_ALONE = frozenset({"--forest", "--headers", "--no-headers", "--deselect", "--cumulative", "--help", "--info", "--version"})
+_PS_VALUE_LETTERS = frozenset("CGNOUgopqstuk")
+
+
+def _ps_prints_environment(args: list[str]) -> bool:
+    """Буква «e» в ключах ps без дефиса печатает окружение каждого процесса; «-e» — все процессы, не оно."""
+    skip = False
+    for word in args:
+        if skip:
+            skip = False
+        elif word.startswith("--"):
+            skip = "=" not in word and word not in _PS_LONG_ALONE
+        elif word.startswith("-"):
+            skip = word[-1] in _PS_VALUE_LETTERS
+        elif word.isalpha():
+            letters = re.split("[oOkptqU]", word, maxsplit=1)
+            if "e" in letters[0]:
+                return True
+            skip = len(letters) == 2 and not letters[1]
+    return False
+
+
+def _own_environment(cmd: str) -> str | None:
+    """Какой командой оболочка напечатает своё окружение или окружение соседних процессов."""
+    if not _OWN_ENV_WORD.search(cmd):
+        return None
+    text = re.sub(r"&>>?", " >", re.sub(r"`([^`]*)`", r"$(\1)", heredoc_вырезан(cmd)))
+    links = _звенья(_BARE_ENV.sub(r"\1printenv ", _ПОТОК_МИМО_ВЫВОДА.sub(" ", text)))
+    depth = 0
+    for number, link in enumerate(links):
+        depth += {"(": 1, ")": -1}.get(link["переход"], 0)
+        depth = max(depth, 0)
+        # «env)» без открытой скобки — образец case, а не команда.
+        pattern = depth == 0 and links[number + 1:] and links[number + 1]["переход"] == ")"
+        argv = link["argv"]
+        if not argv or pattern or link["доводы_прежней"] or set(link["пишет"]) == {"/dev/null"}:
+            continue
+        shown = _ps_prints_environment(argv[1:]) if os.path.basename(argv[0]) == "ps" else _печатает_окружение(argv)
+        if shown and not _труба_прячет(_труба_после(links, number)):
+            return "ps … e" if os.path.basename(argv[0]) == "ps" else os.path.basename(argv[0])
+    return None
+
+
 def окружение_в_вывод(cmd: str) -> str | None:
-    """Какой командой окружение контейнера или процесса уйдёт в вывод; None — не уйдёт."""
-    if not _ОКРУЖЕНИЕ_НА_ВИД.search(cmd) or not ("docker" in cmd or "/proc/" in cmd or "podman" in cmd):
+    """Какой командой окружение контейнера, процесса или самой оболочки уйдёт в вывод; None — не уйдёт."""
+    контейнер = _ОКРУЖЕНИЕ_НА_ВИД.search(cmd) and ("docker" in cmd or "/proc/" in cmd or "podman" in cmd)
+    if not контейнер and not _OWN_ENV_WORD.search(cmd):
         return None
     if '"' in cmd and ("$(" in cmd or "`" in cmd):
         # Подстановку в двойных кавычках звенья видят словом, а оболочка её исполнит.
@@ -306,6 +361,8 @@ def окружение_в_вывод(cmd: str) -> str | None:
         for начало, конец in внутри:
             if (что := окружение_в_вывод(код[начало:конец])):
                 return что
+    if (что := _own_environment(cmd)) or not контейнер:
+        return что
     # Потоки кроме вывода убраны до разбора: иначе «2>/dev/null» не отличить от «>/dev/null». «&>» здесь —
     # вывод, а общий разбор рвёт его на фон и перенаправление: в sh команда за ним исполнится.
     вывод_одним_знаком = re.sub(r"&>>?", " >", _PROC_ПОДСТАНОВКОЙ.sub("/proc/1/", cmd))

@@ -63,7 +63,7 @@ def отказов_подряд(days: list[dict]) -> int:
 
 def quarantine_cards(rule: dict) -> tuple[set, str]:
     """Карточки карантина ворот и причина, если файл не прочитан: «не прочитал» — не «пусто»."""
-    root = Path(конф.конфиг().get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
+    root = Path(конф.конфиг().get("PROJECT_DIR") or PROJECT)
     try:
         body = yaml_fast.load((root / rule["карантин"]).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:

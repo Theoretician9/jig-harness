@@ -146,10 +146,28 @@ def _согласие_на_вид(cmd: str) -> bool:
                 or _ПИСАТЕЛЬ_КНОПОК.search(cmd) or _ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА.search(cmd))
 
 
+_OWN_ENV_AT_SIGHT = re.compile(r"(?:^|[;&|(])[ \t]*(?:sudo[ \t]+)?(?:printenv\b|(?:env|export[ \t]+-p|declare[ \t]+-p)[ \t]*(?:$|[;&|)>])"
+                               r"|ps[ \t]+(?:[^;&|\n]*[ \t])?[a-df-zA-Z]*e[a-zA-Z]*(?:$|[ \t;&|)>]))", re.MULTILINE)
+
+
+def _env_without_command(cmd: str) -> bool:
+    """env с одними ключами и присваиваниями, под любой обёрткой. Циклом: вложенные повторы регулярки росли бы степенью."""
+    for found in re.finditer(r"\benv[ \t]+([^\n;&|)>]+)", cmd):
+        value_next = False
+        for word in found[1].split():
+            if not value_next and not word.startswith("-") and "=" not in word:
+                break
+            value_next = not value_next and (word in ("-u", "-C", "--unset") or word.startswith("--c") and "=" not in word)
+        else:
+            return True
+    return False
+
+
 def _окружение_на_вид(cmd: str) -> bool:
     # Длинный heredoc с рассказом о docker inspect — самый частый вход, которому не хватает срока.
     cmd = _executed_text(cmd)
-    return bool(re.search(r"/proc/\S*/environ\b|/proc/[^\n]*\)/environ\b", cmd)) or any(
+    return bool(re.search(r"/proc/\S*/environ\b|/proc/[^\n]*\)/environ\b", cmd) or _OWN_ENV_AT_SIGHT.search(cmd)
+                or _env_without_command(cmd)) or any(
         re.search(r"\b(?:docker|docker-compose|podman)\b", строка) and (
             re.search(r"\b(?:printenv|env|inspect)\b|\b(?:export|declare)\s+-[px]", строка) or _words_in_order(строка, _CONFIG_AT_SIGHT))
         for строка in cmd.splitlines())

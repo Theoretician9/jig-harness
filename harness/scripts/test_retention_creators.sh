@@ -23,6 +23,8 @@
 #   (ж) шаг 8в оставляет две новейшие ЦЕЛЫЕ копии перед обновлением; недоснятая, обрезанная
 #       и копия из будущего в счёт не идут; чужие имена, файлы и ссылки целы; число негодно —
 #       не снято ничего; недоснятая копия под именем копии не лежит.
+#   (з) шаги 8г и 8д по умолчанию выключены и не удаляют ничего; включены — новейшие копии
+#       настроек и всё моложе суток остаются, чужое имя цело, негодное число не снимает ничего.
 #
 # Боевое не трогается: демон идёт под заглушками docker и df на конфиге стенда,
 # каталоги и журнал — во временном каталоге пробы.
@@ -292,8 +294,8 @@ import sys, yaml
 print(" ".join(sorted(c.get("имя", "?") for c in yaml.safe_load(open(sys.argv[1], encoding="utf-8")).get("создатели") or [])))
 PY
 )
-case_check "БОЛЬНОЙ (д): в реестре все создатели: семь из находок С12, копии перед обновлением, пять мест /var/tmp, четыре сети docker" \
-    "временные-каталоги-проб дамп-выката-одной-командой дампы-выката журнал-потерь клоны-помощников копии-перед-обновлением копии-проверок-выката сети-пробы-проверок-выката сети-пробы-среды сети-проверок-выката сети-типовой-копии стенды-границ-ворот стенды-снимков-ворот стенды-сторожа-команд стенды-уборки-tmp теги-выката теги-отката-продукта" \
+case_check "БОЛЬНОЙ (д): в реестре все создатели: семь из находок С12, копии перед обновлением, папки выпусков, пять мест /var/tmp, четыре сети docker" \
+    "временные-каталоги-проб дамп-выката-одной-командой дампы-выката журнал-потерь клоны-помощников копии-перед-обновлением копии-проверок-выката папки-выпусков сети-пробы-проверок-выката сети-пробы-среды сети-проверок-выката сети-типовой-копии стенды-границ-ворот стенды-снимков-ворот стенды-сторожа-команд стенды-уборки-tmp теги-выката теги-отката-продукта" \
     "$NAMES"
 
 # ── (е) журналы снимков ворот ──────────────────────────────────────────────
@@ -429,6 +431,47 @@ make_logs "ccc staryj - shop"
 run_logs 2 нет > /dev/null
 case_check "БОЛЬНОЙ (е): монтировать не дали — «НЕ подрезаны» с причиной, а не «подрезано 0»" "да нет" \
     "$(est 'grep -q "1\..*НЕ подрезаны.*authorization denied" <<< "$OUT"') $(est 'grep -q "1\..*подрезано 0" <<< "$OUT"')"
+
+# ── (з) копии настроек перед правкой ────────────────────────────────────────
+cp "$REGISTRY" "$T/proj/harness/config/retention.yaml"
+CONF_COPIES="$T/log/панель-копии"
+conf_left() { # $1 = сколько держать, $2… = доводы демона → оставшиеся имена
+    local keep=$1; shift
+    OUT=$(env -i PATH="$T/bin-df:$T/bin:/usr/local/bin:/usr/bin:/bin" HOME="$T/root" LC_ALL=C.UTF-8 \
+          HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
+          CONF_COPIES_KEEP="$keep" PROBA_IMAGES="$T/images.txt" bash "$DISK" "$@" 2>&1)
+    find "$CONF_COPIES" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '
+}
+make_conf_copies() {
+    rm -rf "${CONF_COPIES:?}"; mkdir -p "$CONF_COPIES"
+    local name
+    for name in "$@"; do echo x > "$CONF_COPIES/$name"; done
+}
+sorted_names() { printf '%s\n' "$@" | LC_ALL=C sort | tr '\n' ' '; }
+FRESH_COPY="harness.conf.$(date +%Y%m%d-%H%M%S)"
+touch "$T/log/stop-reminder.new.seen" "$T/log/stop-reminder.old.seen"
+touch -d '20 days ago' "$T/log/stop-reminder.old.seen"
+CONF_ALL=(harness.conf.20260101-000001 harness.conf.20260101-000002 harness.conf.20260101-000003
+    models.yaml.20250101-000001 harness.conf.руками harness.conf.20260101-000001-владелец)
+make_conf_copies "${CONF_ALL[@]}"
+case_check "(з): сухой ход копий настроек не снимает" "$(sorted_names "${CONF_ALL[@]}")" "$(conf_left 2 --dry-run)"
+case_check "БОЛЬНОЙ (з): лишняя по счёту ушла; чужое имя и редкий файл целы" \
+    "$(sorted_names "${CONF_ALL[@]:1}")" "$(conf_left 2)"
+marks_left() { find "$T/log" -maxdepth 1 -name 'stop-reminder*' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '; }
+case_check "БОЛЬНОЙ И-1 (з): срок меток в реестре пакета 0 — старая метка цела" \
+    "stop-reminder.new.seen stop-reminder.old.seen " "$(marks_left)"
+sed -i '/маска: "stop-reminder/,/срок_дней/s/срок_дней: 0/срок_дней: 14/' "$T/proj/harness/config/retention.yaml"
+conf_left 2 > /dev/null
+case_check "(з): срок включён — метка старше него ушла, свежая цела" "stop-reminder.new.seen " "$(marks_left)"
+make_conf_copies harness.conf.20260101-000001 "$FRESH_COPY" "harness.conf.$(date -d '-1 hour' +%Y%m%d-%H%M%S)"
+case_check "(з): моложе суток остаётся и сверх числа" "2" "$(conf_left 1 | wc -w)"
+make_conf_copies "${CONF_ALL[@]}"
+case_check "БОЛЬНОЙ И-1 (з): в образце настроек уборка копий выключена" "0" \
+    "$(sed -n 's/^CONF_COPIES_KEEP=//p' "$KOREN/harness/config/harness.conf")"
+for BAD_KEEP in "" 0 много; do
+    case_check "БОЛЬНОЙ И-1 (з): CONF_COPIES_KEEP=«$BAD_KEEP» — не снято ничего" \
+        "$(sorted_names "${CONF_ALL[@]}")" "$(conf_left "$BAD_KEEP")"
+done
 
 # ── (ж) копии перед обновлением ────────────────────────────────────────────
 # Имя даёт сам создатель; mtime копии — от исходного каталога (copytree), поэтому свежая

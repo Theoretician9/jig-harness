@@ -166,6 +166,18 @@ def _yard(yard: pathlib.Path) -> tuple[pathlib.Path, dict, dict, dict, dict, dic
     return product, *envs
 
 
+def _cpu_by_sight(guard, text: str, limit: float) -> float:
+    """Секунды процессора на суд по словам — меньшие из пяти попыток, до первой в пределе: сосед по ядру растягивает
+    и время процессора, а медленный разбор медлен каждый раз. Текст попытки свой, чтобы не ответил кэш."""
+    spent = []
+    while len(spent) < 5 and min(spent, default=limit) >= limit:
+        own = text + "\n" * len(spent)
+        started = time.process_time()
+        guard._необратимое_на_вид(own)
+        spent.append(time.process_time() - started)
+    return min(spent)
+
+
 def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple[int, int]:
     """(падений, случаев). Таблица и две функции, собирающие таблицы, — из test_guard_bash.py; `only` — судить лишь команды с этим текстом."""
     bad = total = 0
@@ -266,15 +278,12 @@ def check(guard, cases: list, volume_cases, push_cases, only: str = "") -> tuple
                                 codes.append(judged(command)[0])
                             report(codes == [want, want], f"{name}: ждали {want}, вышло {codes}: {command[:80]!r}")
             with mock.patch.dict(os.environ, hidden, clear=True):
-                started = time.process_time()
-                guard._необратимое_на_вид(("docker rm -f x-stand-1 " * 5000)[:100_000] + "$x")
-                report(time.process_time() - started < 4, "файл не прочитан, 100 КБ целей по словам: быстрее четырёх секунд")
+                spent = _cpu_by_sight(guard, ("docker rm -f x-stand-1 " * 5000)[:100_000] + "$x", 4)
+                report(spent < 4, f"файл не прочитан, 100 КБ целей по словам: {spent:.2f} с процессора")
             with mock.patch.dict(os.environ, strict, clear=True):
                 for piece in (text.replace("@ETALON@", guard._ПУТЬ_ЭТАЛОНА) for text in LONG):
                     text = (piece * (100_000 // len(piece) + 1))[:100_000]
-                    started = time.process_time()
-                    guard._необратимое_на_вид(text)
-                    spent = time.process_time() - started
+                    spent = _cpu_by_sight(guard, text, 4)
                     report(spent < 4, f"100 КБ из {piece!r} по словам: {spent:.2f} с процессора")
         finally:
             os.chdir(here)

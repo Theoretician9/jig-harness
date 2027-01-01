@@ -206,7 +206,7 @@ urgent() { [ -n "$QUEUE_PLACE$MAX_WAIT" ] || by_release; }
 
 owner_id() {  # чей это ждущий: дерево вызывающего (вне репозитория — дерево обёртки), в основном — ещё и сессия
     local tree
-    tree=$(git rev-parse --show-toplevel 2>/dev/null) || tree=$(dirname "$HERE")
+    tree=$(git rev-parse --show-toplevel 2>/dev/null) || tree=$(project_root "$(dirname "$HERE")")
     [ -f "$tree/.git" ] || tree="$tree ${CLAUDE_CODE_SESSION_ID:-$(cat /proc/self/cgroup)}"
     cksum <<< "$tree" | cut -d' ' -f1
 }

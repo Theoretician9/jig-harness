@@ -184,7 +184,7 @@ def внешние_ожидания(data: dict, history=None) -> dict[str, str]:
     """{id: причина} карточек, которые ждут внешнего: повтор приёмки, кнопку
     владельца, идущий выпуск, очередь мутаций."""
     журналы = Path(конф.log_dir())
-    корень = str(конф.конфиг().get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
+    корень = str(конф.конфиг().get("PROJECT_DIR") or PROJECT)
     итог = {**ждут_мутаций(журналы), **ждут_кнопки(журналы)}
     провалы = [задача for line in data.get("lines") or [] for задача in line.get("tasks") or []
                if задача.get("status") == "test" and задача.get("провал_проверки")]

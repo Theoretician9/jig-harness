@@ -4,7 +4,6 @@
 мест_по_файлам:
   scripts/check-secret-in-logs.py: 2
   scripts/check-security.py: 2
-  scripts/check-typical-copy.py: 12
   # Текст, а не вызов: команда, которую владелец видит на кнопке; сама опись docker только спрашивает.
   scripts/disk-owners.py: 1
   scripts/docker-sweep.py: 1
@@ -21,6 +20,9 @@
   scripts/lib/door_stages_rollback.sh: 5
   scripts/lib/door_stages_subject.sh: 4
   scripts/lib/process_state.py: 1
+  scripts/lib/typical_copy_releases.py: 1
+  scripts/lib/typical_copy_stand.py: 3
+  scripts/lib/typical_copy_toy.py: 8
   scripts/restore-probe.sh: 7
   scripts/stack-template.py: 1
   scripts/verify-mechanisms.py: 1

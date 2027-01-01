@@ -27,12 +27,15 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import glob
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import time
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -57,6 +60,13 @@ if VERSIONS:        # харнес стоит ссылками, и ln повер
 GUARD_DIRS = ("scripts/hooks", "scripts/lib")
 PLACERS = {"mv", "cp", "ln", "install", "rsync"}
 UNKNOWN_NAME = re.compile(r"[*?\[$`{]")
+# Слова, за которыми стоит сама команда. Прочим программам «rm», «tar» и «git» — доводы: grep, which, npm, docker.
+WRAPPERS = {"sudo", "env", "nohup", "setsid", "timeout", "nice", "ionice", "stdbuf", "xargs", "time", "exec", "command",
+            "builtin", "eval", "if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+SHELLS = {"bash", "sh", "dash", "zsh"}
+JUDGED = PLACERS | {"rm", "tar", "bsdtar", "unzip", "git"}
+BEFORE_COMMAND = re.compile(r"-.*|\w+=.*|\d+(?:\.\d+)?[smhd]?", re.S)
+LISTED_ARCHIVE = 32 << 20       # байт: длиннее хук читал бы дольше своего срока, и запись прошла бы
 GIT_TIMEOUT_SEC = 5
 DIFF_LINES = 60
 LAID = ("положен раскладкой, .layout-manifest",
@@ -74,6 +84,8 @@ DENY = ("{rel} — это файл харнеса ({origin}): у копии то
 # Опись — указатель второй двери сторожа секретов (secret_read.laid_by_package): её строка с
 # коммитом пакета пускает скрипт к секретам. Слой советный: хук открыт при сбое, а признак
 # хозяина — в правимом harness.conf; якорь доверия — коммит пакета, а не этот отказ.
+WHOLE_ROOT = ("\nКоманда кладёт дерево в корень проекта, а там стоят ссылки харнеса. Назови каталог или пути, "
+              "которых среди них нет: своё в них ложится свободно.")
 MANIFEST_DENY = (f"{layout_manifest.MANIFEST_NAME} — опись раскладки: у копии её пишет только "
                  "дверь укладки scripts/layout-door.py своим процессом. Правка руками ломает "
                  "следующее обновление и вторую дверь сторожа секретов (файл раскладки без "
@@ -145,6 +157,43 @@ def destination(words: list) -> tuple:
     return named, plain, onto
 
 
+def rsync_places(words: list) -> tuple:
+    """То же для rsync: у него -t — «сохранить время», а слово после --exclude — не источник."""
+    plain, rest = [], iter(words)
+    for word in rest:
+        if word in ("--exclude", "--include", "--filter", "--exclude-from", "--include-from", "--rsh", "-e", "-f"):
+            next(rest, None)
+        elif not word.startswith("-"):
+            plain.append(word)
+    return None, plain, False
+
+
+def nested_commands(words: list) -> list:
+    """Тексты команд внутри команды: bash -c и eval."""
+    if words[:1] == ["eval"]:
+        return [" ".join(words[1:])]
+    return [text for flag, text in zip(words, words[1:]) if re.fullmatch(r"-[a-z]*c", flag)] \
+        if SHELLS & {os.path.basename(word) for word in words} else []
+
+
+def own_commands(words: list) -> list:
+    """Команды звена от имени программы: за обёртками, после find -exec и после «--» у сценария."""
+    at, wrapped = 0, False
+    while at < len(words):
+        name = os.path.basename(words[at])
+        if name in WRAPPERS:
+            wrapped = True
+        elif not BEFORE_COMMAND.fullmatch(words[at]) and not (
+                wrapped and name not in JUDGED and re.fullmatch(r"-\w", words[at - 1])):      # значение ключа обёртки
+            break
+        at += 1
+    program = os.path.basename((words[at:] or [""])[0])
+    doors = {"find": ("-exec", "-execdir", "-ok", "-okdir")}.get(
+        program, ("--",) if program in SHELLS or program.endswith(".sh") else ())
+    inner = [words[i + 1:-1] if words[-1] == "+" else words[i + 1:] for i, word in enumerate(words) if word in doors]
+    return [tail for tail in (words[at:], *inner) if tail]
+
+
 def placed_by_name(command: str, cwd: str, root_real: str) -> str | None:
     """Файл харнеса, который mv, cp, ln или install кладут в каталог под именем источника: разбор путей
     видит один каталог, а на месте ссылки встаёт чужой файл. В каталог сторожей так не кладут ничего."""
@@ -152,17 +201,18 @@ def placed_by_name(command: str, cwd: str, root_real: str) -> str | None:
         words, _ = orders_write_guard.split_redirects(tokens)
         if words[:1] == ["cd"] and len(words) > 1:
             cwd = orders_write_guard.absolute(words[1], cwd)
-        for at, word in enumerate(words):
-            if word == "-c" and at + 1 < len(words):
-                inner = placed_by_name(words[at + 1], cwd, root_real)
-                if inner:
-                    return inner
-            placer = os.path.basename(word)
+        for text in nested_commands(words):
+            inner = placed_by_name(text, cwd, root_real)
+            if inner:
+                return inner
+        for run in own_commands(words):
+            placer, given = os.path.basename(run[0]), run[1:]
+            whole = written_whole(placer, given, cwd, root_real)
+            if whole:
+                return whole
             if placer not in PLACERS:
                 continue
-            # У rsync -t — «сохранить время», а источник с косой чертой — содержимое каталога, а не он сам.
-            named, plain, onto = (None, [w for w in words[at + 1:] if not w.startswith("-")], False) \
-                if placer == "rsync" else destination(words[at + 1:])
+            named, plain, onto = rsync_places(given) if placer == "rsync" else destination(given)
             sources, last = (plain, named) if named else (plain[:-1], (plain or ["/"])[-1])
             folder = harness_folder(orders_write_guard.absolute(last, cwd), root_real)
             if folder in GUARD_DIRS:
@@ -173,6 +223,134 @@ def placed_by_name(command: str, cwd: str, root_real: str) -> str | None:
                     if UNKNOWN_NAME.search(name) or name in (".", "..") or (CODE / folder / name).exists():
                         return f"{folder}/{name}"
     return None
+
+
+def in_own_tree(place: str, root_real: str) -> str | None:
+    """Путь от корня своего дерева, «.» — сам корень; None — не проект и не его рабочая папка."""
+    path, main = Path(place), VERSIONS.parent.parent
+    for folder in (path, *path.parents):
+        if str(folder) == root_real or folder == main or is_worktree(folder, main):
+            return path.relative_to(folder).as_posix()
+    return None
+
+
+def is_worktree(folder: Path, main: Path) -> bool:
+    """Рабочая папка помощника; у вложенного хранилища продукта .git тоже файл, но ведёт не в worktrees."""
+    mark = folder / ".git"
+    return mark.is_file() and mark.read_text(encoding="utf-8", errors="replace").startswith(f"gitdir: {main}/.git/worktrees/")
+
+
+def holds_harness(path: str, root_real: str) -> bool:
+    """Запись на место path целиком задела бы файлы харнеса: это корень дерева, папка версий или путь выпуска."""
+    path = os.path.normpath(path)
+    # Ссылка на файл версии — место в проекте: настоящий путь ищется у её каталога, а не у неё.
+    place = os.path.realpath(path) if os.path.isdir(path) \
+        else os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    rel = in_own_tree(place, root_real)
+    own_file = os.path.isfile(place) and not os.path.islink(place)
+    return rel is not None and not own_file and (
+        rel == "." or rel.split("/")[0] == VERSIONS.parent.name or (CODE / rel).exists())
+
+
+def tree_sources(placer: str, words: list, sources: list, folder: str, cwd: str, onto: bool) -> list:
+    """Места, куда cp, mv и rsync кладут источники: под именем, полным путём или содержимым каталога."""
+    relative_paths = "--parents" in words or "--relative" in words or \
+        placer == "rsync" and any(re.fullmatch(r"-[a-zA-Z]*R[a-zA-Z]*", word) for word in words)
+    places = []
+    for source in sources:
+        name = os.path.basename(source.rstrip("/"))
+        if relative_paths:
+            places.append(os.path.join(folder, source.rpartition("/./")[2].lstrip("/")))
+        elif onto or name in (".", "..", "") or placer == "rsync" and source.endswith("/"):
+            inside = orders_write_guard.absolute(source, cwd)
+            names = os.listdir(inside) if os.path.isdir(inside) else release_links.CODE_ROOTS   # ещё нет — неизвестно что
+            places += [os.path.join(folder, name) for name in names]
+        elif UNKNOWN_NAME.search(name):
+            found = [os.path.basename(path) for path in glob.glob(orders_write_guard.absolute(source, cwd))]
+            places += [os.path.join(folder, name) for name in found
+                       or [root for root in release_links.CODE_ROOTS if fnmatch.fnmatchcase(root, name)]]
+        else:
+            places.append(os.path.join(folder, name))
+    return places
+
+
+def archive_places(path: str, folder: str, words: list) -> list:
+    """Куда лягут файлы архива; что в нём, не узнать (поток, чужой вид, слишком большой) — сам каталог."""
+    strip = next((int(found[1]) for found in (re.fullmatch(r"--strip(?:-components)?=(\d+)", word) for word in words) if found), 0)
+    try:
+        if os.path.getsize(path) > LISTED_ARCHIVE:
+            return [folder]
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as packed:
+                names = [name for name in packed.namelist() if not name.endswith("/")]
+        else:
+            with tarfile.open(path) as packed:
+                names = [entry.name for entry in packed if not entry.isdir()]
+    except (OSError, EOFError, ValueError, tarfile.TarError, zipfile.BadZipFile):
+        return [folder]
+    inner = ["/".join(os.path.normpath(name).lstrip("/").split("/")[strip:]) for name in names]
+    return [os.path.join(folder, name) for name in inner if name]
+
+
+def unpacked_places(tool: str, words: list, cwd: str) -> list:
+    """Места, которые команда переписывает деревом: архив — каталог распаковки, git — названные пути."""
+    plain = [word for word in words if not word.startswith("-")]
+    if tool in ("tar", "bsdtar"):
+        packed = words[0] if words and not words[0].startswith("-") else ""
+        if not ("x" in packed or {"--extract", "--get"} & set(words)
+                or any(re.fullmatch(r"-[a-zA-Z]*x[a-zA-Z]*", word) for word in words)):
+            return []
+        # Ключи без черты: «xzf архив».
+        packed = words[1] if "f" in packed and len(words) > 1 else named_value(words, "f", "--file")
+        folder = orders_write_guard.absolute(named_value(words, "C", "--directory") or ".", cwd)
+        return archive_places(orders_write_guard.absolute(packed or "-", cwd), folder, words)
+    if tool == "unzip":
+        if not plain or any(re.fullmatch(r"-[a-zA-Z]*[ltpvzZ][a-zA-Z]*", word) for word in words):
+            return []
+        folder = orders_write_guard.absolute(named_value(words, "d") or ".", cwd)
+        return archive_places(orders_write_guard.absolute(plain[0], cwd), folder, words)
+    if tool == "git":
+        folder, rest = "", iter(words)
+        for word in rest:
+            if word == "-C":
+                folder = os.path.join(folder, next(rest, ""))
+            elif word == "-c":
+                next(rest, None)
+            elif not word.startswith("-"):
+                return [os.path.join(folder, path) for path in git_paths(word, list(rest))]
+    return plain if tool == "rm" else []
+
+
+def git_paths(action: str, words: list) -> list:
+    """Файлы, которые перепишет git checkout или restore. Новая ветка и один индекс файлов не меняют."""
+    short = "".join(word[1:] for word in words if re.fullmatch(r"-[a-zA-Z]+", word))
+    index_only = action == "restore" and ("S" in short or "--staged" in words) and not ("W" in short or "--worktree" in words)
+    new_branch = action == "checkout" and ({"b", "B"} & set(short) or "--orphan" in words)
+    return [] if action not in ("checkout", "restore") or index_only or new_branch \
+        else [word for word in words if not word.startswith("-")]
+
+
+def named_value(words: list, letter: str, long: str = "") -> str | None:
+    """Значение ключа: «-C каталог», «-Cкаталог», «--directory каталог» или «--directory=каталог»."""
+    for at, word in enumerate(words):
+        if re.fullmatch(f"-[a-zA-Z]*{letter}", word) or word == long:
+            return words[at + 1] if at + 1 < len(words) else None
+        glued = re.fullmatch(f"-{letter}(.+)", word) or long and re.fullmatch(f"{long}=(.+)", word)
+        if glued:
+            return glued[1]
+    return None
+
+
+def written_whole(tool: str, words: list, cwd: str, root_real: str) -> str | None:
+    """Место файлов харнеса, которое команда меняет целым деревом: имён файлов в ней нет вовсе."""
+    places = [orders_write_guard.absolute(place, cwd) for place in unpacked_places(tool, words, cwd)]
+    if tool in PLACERS:
+        named, plain, onto = rsync_places(words) if tool == "rsync" else destination(words)
+        sources, last = (plain, named) if named else (plain[:-1], (plain or ["/"])[-1])
+        folder = orders_write_guard.absolute(last, cwd)
+        places += tree_sources(tool, words, sources, folder, cwd, onto)
+        places += [orders_write_guard.absolute(source, cwd) for source in sources] if tool == "mv" else []
+    return next((os.path.relpath(place, root_real) for place in places if holds_harness(place, root_real)), None)
 
 
 def committed(rel: str) -> bytes | None:
@@ -281,7 +459,7 @@ def main() -> int:
         return 0
     rel, (origin, fate) = (hit, LAID) if hit else (versioned, VERSIONED)
     print(DENY.format(rel=rel, origin=origin, fate=fate, nearest=nearest_place(rel, places),
-                      places="; ".join(p["место"] for p in places)) + note, file=sys.stderr)
+                      places="; ".join(p["место"] for p in places)) + note + (WHOLE_ROOT if rel == "." else ""), file=sys.stderr)
     return 2
 
 

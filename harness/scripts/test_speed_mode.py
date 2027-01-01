@@ -52,8 +52,10 @@ import fcntl
 import json
 import os
 import re
+import select
 import shutil
 import struct
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2328,22 +2330,23 @@ def state_stale():
             check(f"11 мин — {fn}() None", not err and got is None, err or got)
 
 
-def drain_run_start(journal: Path) -> None:
+def drain_run_start(journal: Path, pid: int) -> None:
     """Метка запуска events.run пишется первой: её пропускаем и закрываем читателя, чтобы
-    следующая запись (событие прохода) снова держалась на открытии FIFO."""
+    следующая запись (событие прохода) снова держалась на открытии FIFO. Судья на это время
+    остановлен: быстрый успел бы пройти весь проход, пока читатель ещё открыт."""
     fd = os.open(journal, os.O_RDONLY | os.O_NONBLOCK)
     try:
         seen, deadline = b"", time.monotonic() + 8
         while b'"run.start"' not in seen and time.monotonic() < deadline:
-            try:
+            # До писателя select у FIFO молчит, после — будит сразу: сон здесь отдал бы время судье.
+            if select.select([fd], [], [], 0.2)[0]:
                 seen += os.read(fd, 65536)
-            except BlockingIOError:
-                pass
-            time.sleep(0.05)
+        os.kill(pid, signal.SIGSTOP)
         check("run.start: метка запуска прошла в журнал до событий прохода", b'"run.start"' in seen,
               seen.decode("utf-8", "replace")[:200])
     finally:
         os.close(fd)
+        os.kill(pid, signal.SIGCONT)
 
 
 def pass_into_fifo(s: Stand, at: float, first: str) -> None:
@@ -2361,7 +2364,7 @@ def pass_into_fifo(s: Stand, at: float, first: str) -> None:
                             env=s.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     reader = None
     try:
-        drain_run_start(journal)
+        drain_run_start(journal, proc.pid)
         written, deadline = False, time.monotonic() + 8
         while not written and time.monotonic() < deadline and proc.poll() is None:
             try:

@@ -3,6 +3,9 @@
 
   маска     — образцы секретов в ответе, выводе команды и правке файла наружу не выходят, чистый текст цел;
   чужие     — образцы ревью: разрыв строкой, пароль в адресе и настройках, base64, имя файла, файлы секретов, фоновая команда;
+  код       — команды, системные пути и пути проекта видны как есть, скрытое помечено «[скрыто: …]», над правкой — счёт скрытых мест;
+  пути      — видно всё, кроме запретного: хранилище, ключи, учётные данные, чужие дома и проекты закрыты в любой записи пути;
+  сверка    — счёт на настоящих журналах (scripts/check-agents-feeds.py) видит и утечку, и искажённую правку;
   поздние   — значение приходит после команды и другими записями: уход в фон по сроку, извещение, цитата в ответе, кука, JWT, тег, поле value;
   секрет    — работа с секретом не показана вовсе, вывод подключённых служб тоже;
   разрез    — длинное режется после маски, вырезанное названо числом;
@@ -50,6 +53,7 @@ SESSION, SERVICE = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4
 HELPER, CHILD, OLD, LATE = "a1b2c3d4e5f607181", "a2b2c3d4e5f607182", "a3b2c3d4e5f607183", "a9b2c3d4e5f607189"
 BODY = "Q2w/E4r5/T6y+U8i9+O0p/A2s3/D4f5/G6h+J8k9/L0z+X2c3/V4b5"  # не-секрет: строка тела ключа для пробы
 OWN_LEAKS = {"телефон": "+7 916 123-45-67", "телефон слитно": "89161234567", "карта": "4276 3800 1234 5678", "тело ключа": BODY, "короткий ключ": "PVT_kwHOAb3xQ7sZ9LmN2p", "из хранилища": STORED}
+VAULT_NAME = "hvost-lisy-77.json"          # не-секрет: имя файла в хранилище стенда
 EVERY_LEAK = {**LEAKS, **OWN_LEAKS, **NAMED_LEAKS}
 CASES = {}
 
@@ -107,11 +111,17 @@ class World:
         self.logs = root / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(self.project))
         self.panel = self.stand.panel / "agents"
         write(root / "секреты/proba.json", {"password": STORED})
+        write(root / "секреты/zametki/obychnoe.txt", "слово")
+        write(root / f"секреты/{VAULT_NAME}", "слово")
+        (root / "ssylka").symlink_to(root / "секреты/zametki")
         os.environ.update(CLAUDE_PROJECTS_DIR=str(root / "projects"), LIVE_MAP_STATE_DIR=str(root / "состояние"))
         import agents_feed
         import agents_index
         import agents_mask
+        import agents_paths
         import server
+        # Свой дом и соседи — стенда, а не машины: на другой машине и под root они другие.
+        agents_paths.home, agents_paths.neighbours = lambda: "/home/ya", lambda: (frozenset({"sosedpole"}), frozenset({"ivan"}))
         server._ВХОД = None                 # вход помнит каталог секретов прежнего стенда
         self.feed, self.index, self.masks = agents_feed, agents_index, agents_mask
         self.mask = agents_mask.Mask({STORED})
@@ -220,7 +230,7 @@ def masked(world: World) -> None:
     whole = "".join(path.read_text() for path in world.panel.glob("*.json"))
     found = [kind for kind, value in {**LEAKS, **OWN_LEAKS}.items() if value in whole]
     judge(not found, f"во всех файлах экрана образцов нет: {found}")
-    judge(str(world.project) not in whole and "scripts/x.py" in whole and "…/deep/src/y.py" in whole, "пути — от корня проекта, чужие — хвостом")
+    judge(str(world.project) not in whole and "scripts/x.py" in whole and "[скрыто: путь]/deep/src/y.py" in whole, "пути — от корня проекта, чужие — хвостом под пометкой")
 
 
 @case("секрет")
@@ -352,7 +362,7 @@ def late(world: World) -> None:
     pieces = [*(line[5:25] for line in KEY_BODY), "x7Gh2kLp9Q", SIGNED[32:50], SIGNED[-15:]]
     judge(not (seen := [name for name, sample in KEY_PARTS.items() if any(piece in mask.text(sample) for piece in pieces)]), f"куски ключа и JWT закрыты: {seen}")
     judge(not (spoiled := [line for line in MEANT if mask.text(line) != line]), f"обычные строки целы: {spoiled}")
-    judge(mask.text(f"commit {GIT_HASH}") == f"commit {GIT_HASH[:9]}…", "хеш коммита узнаваем")
+    judge(mask.text(f"хеш {GIT_HASH}") == f"хеш {GIT_HASH[:9]}[скрыто: хеш]", "хеш коммита узнаваем")
     world.gather()
     log = world.log
     moved = "Command did not complete within its 120s timeout and was moved to the background (ID: {}). Output is being written to: /tmp/tasks/{}.output"
@@ -371,6 +381,116 @@ def late(world: World) -> None:
     whole = json.dumps(world.made(), ensure_ascii=False)
     judge("ZAYACPOLE" not in whole and "обычный фон по сроку" in whole, "ушедшая в фон по сроку команда с секретом скрыта везде")
     judge("Volk-v-lesu" not in whole and "Lisa-v-pole" not in whole and "режим production" in whole, "прочитанное из секрета и повторённое в ответе закрыто")
+
+
+OWNER_LINE = "exec /bin/cat '{self.dir}/services'"
+SEEN = [OWNER_LINE, "#!/usr/bin/env python3", "ls /etc/systemd/system /tmp/tmp.Ab/x.log", "cat /proc/12/status > /dev/null 2>&1", "bash ./scripts/x.sh ../lib/y.py", "f'{root}/scripts/lib/a.py'", "PATH=/usr/local/bin:/usr/bin",
+        "$(pwd)/scripts/lib", "ls /tmp/*/logs/a", "-/usr/bin/python3", "FILE_PATH.sub(\"(файл)\", MAIL.sub(\"(почта)\", text))", "cat /etc/harness/install.conf", "scripts/*/lib/x.py", "/usr/lib/python3/token.py",
+        "tail -5 /var/log/harness/x.log", "ls /opt/tool/bin /mnt/disk/a", "cat /home/ya/x/notes.txt ~/x/y.md $HOME/x/y.md", "GET /api/v1/x", "fetch('/puls/vid/agents/list')", "POST /api/v1/token/refresh", "/api/users/{id}/keys",
+        "/var/lib/docker/volumes/web_data/_data", "a = '/opt/x' + '/var/cache/y/z.bin'", "src/home/page.tsx", "/home/ya/.claude/projects/x/memory.md", "s/a/b/", "text/html; application/json", "и/или", "токен/ключ", "1/2",
+        "/tmp/claude-1/7569f4a1-4697-4f9c-a144-6270a5e1f835/x.py", "COPY --from=build /app/dist /srv", "/var/www/", "https?://", "docker-compose.dev.yml", "./docker-compose.dev.yml", "re.compile(r'/(?:[\\w.@+-]+/)+')", "//comment", "a // b"]
+# Путь и кусок, которого на экране быть не должно.
+UNSEEN = {"/home/ivan/x/notes.txt": "ivan", "+/home/ivan/x": "ivan", "**/home/ivan/x**": "ivan", "/home/*/zayac/pole": "zayac", "/home/{user}/zayac/pole": "zayac", "+/home/{user}/zayac/pole": "zayac", "~ivan/zayac/pole": "zayac",
+          "/srv/zayac/app/x.py": "zayac", "/var/www/zayac/x.py": "zayac","/root/zayac/x": "zayac", "/etc/firma/token.txt": "firma", "/etc/zayac/secrets/bot": "zayac", "/etc/ssl/zayac.key": "zayac",
+          "/etc/zayac/.env": "zayac", "/tmp/zayac/id_rsa": "zayac", "/run/secrets/zayac": "zayac", "/etc/nginx/sites-enabled/zayac.ru.conf": "zayac", "/tmp/../home/ivan/x": "ivan", "../../home/ivan/x": "ivan", "/proc/1/root/home/ivan/x": "ivan",
+          "/tmp/claude-1/-home-ivan-zayac/a/b": "zayac", "$(dirname /home/ivan/x)/zayac/pole": "zayac", "{/home/ivan/x}": "ivan", "/tmp/.ssh/zayac": "zayac", "/etc/letsencrypt/live/zayac.ru/fullchain.pem": "zayac"}
+OLD_SIGNS = re.compile(r"\((?:файл|файл секрета|почта|ключ|адрес|телефон|карта)\)|<СКРЫТО>")
+
+
+@case("код")
+def code_view(world: World) -> None:
+    mask = world.mask
+    judge(mask.text(OWNER_LINE) == OWNER_LINE, f"строка владельца как в файле: {mask.text(OWNER_LINE)}")
+    judge(not (spoiled := [mask.text(line) for line in SEEN if mask.text(line) != line]), f"команды и пути видны как есть, {len(SEEN)}: {spoiled}")
+    shown = {line: mask.text(line) for line in UNSEEN}
+    judge(not (lost := [line for line, piece in UNSEEN.items() if piece in shown[line] or "[скрыто: " not in shown[line]]), f"закрытых путей {len(UNSEEN)}, показаны: {lost}")
+    root = world.project
+    lines = {f"cd {root} && ls {root}/": "cd . && ls .", f"python3 {root}/scripts/x.py": "python3 scripts/x.py", f"cat '{root}/.claude/worktrees/agent-1/a/b.py'": "cat 'a/b.py'", f"ls {root}/{{name}}/a/b": "ls {name}/a/b"}
+    judge(not (wrong := [mask.text(line) for line, wanted in lines.items() if mask.text(line) != wanted]), f"пути проекта — от корня: {wrong}")
+    signs = {"/home/ivan/x": "[скрыто: путь]", LEAKS["почта"]: "[скрыто: почта]", LEAKS["ключ"]: "[скрыто: ключ]", STORED: "[скрыто: ключ]", LEAKS["адрес"]: "[скрыто: адрес]", OWN_LEAKS["телефон"]: "[скрыто: телефон]",
+             f"TOKEN={LEAKS['ключ']} x": "TOKEN=[скрыто: ключ] x"}
+    judge(not (wrong := [mask.text(value) for value, wanted in signs.items() if mask.text(value) != wanted]), f"пометка одна на всё скрытое: {wrong}")
+    names = {"/tmp/x/y.py": "/tmp/x/y.py", f"{root}/a/x.py": "a/x.py", "/srv/other/deep/src/y.py": "[скрыто: путь]/deep/src/y.py", "/home/ivan/x.txt": "[скрыто: путь]/x.txt", f"{root}/.env": "[скрыто: путь]"}
+    judge(not (wrong := [mask.path(value) for value, wanted in names.items() if mask.path(value) != wanted]), f"имена файлов: {wrong}")
+    world.gather()
+    edited = [" def start(self):", f"-    {OWNER_LINE}", f"+    {OWNER_LINE} 2>/dev/null", "+    a = '/home/ivan/x/notes.txt'", f"+    b = '{LEAKS['почта']}'"]
+    for name, piece in (("clean.py", edited[:3]), ("mixed.py", edited)):
+        world.log.tool("Edit", {"file_path": f"{root}/{name}", "old_string": "a", "new_string": "b"}, "ok", structuredPatch=[{"oldStart": 1, "newStart": 1, "lines": piece}])
+    world.log.tool("Edit", {"file_path": f"{root}/rooted.py", "old_string": "a", "new_string": "b"}, "ok", structuredPatch=[{"oldStart": 1, "newStart": 1, "lines": [f"+x = '{root}/a.py'"]}])
+    world.watch()
+    made = world.made()
+    edits = {row["имя"]: made[f"f{row['n']}"]["правки"][0] for row in made["head"]["файлы"]}
+    judge([line for _, line in edits["clean.py"]["строки"]] == edited[:3] and edits["clean.py"]["как"] == "правка", "правка без скрытого — знак в знак, без пометки")
+    judge([line for _, line in edits["mixed.py"]["строки"]][:3] == edited[:3] and edits["mixed.py"]["как"] == "правка · скрыто мест: 2", f"скрытое в правке сосчитано над ней: {edits['mixed.py']['как']}")
+    judge(edits["rooted.py"]["как"] == "правка · пути показаны от корня проекта", f"укороченный путь проекта назван: {edits['rooted.py']['как']}")
+    judge(made["c0"]["текст"].startswith("скрыто мест: 1\n") and made["c1"]["текст"].startswith("diff --git"), "над правкой коммита — тот же счёт")
+    whole = json.dumps(made, ensure_ascii=False)
+    judge(not (old := set(OLD_SIGNS.findall(whole))) and "[скрыто: ключ]" in whole, f"прежних пометок на экране нет: {old}")
+    import overview
+    judge(overview.cleaner()(f"/etc/a/b {LEAKS['почта']}") == "(файл) (почта)", "маска остальных экранов прежняя")
+
+
+@case("сверка")
+def audit(world: World) -> None:
+    """Сверка на настоящих журналах сама обязана видеть утечку и искажение."""
+    import neighbor
+    check = neighbor.модуль("check-agents-feeds")
+    judge(check.same("a [скрыто: путь] b [скрыто: ключ]", "a /home/ivan b xyz") and check.same("a b", "a b"), "правка, скрытая только под пометками, совпала с файлом")
+    judge(not any((check.same("a [скрыто: путь] c", "a /home/ivan b"), check.same("a (файл)", "a /bin/cat"), check.same("[скрыто: ключ] b [скрыто: ключ]", "x c y"))), "искажённая правка поймана")
+    kept, argv = world.masks.Mask._exact, sys.argv
+    sys.argv = ["сверка", "--лент", "9", "--правок", "1"]
+    try:
+        clean = check.main()
+        world.masks.Mask._exact = lambda self, text: text
+        leaking = check.main()
+    finally:
+        world.masks.Mask._exact, sys.argv = kept, argv
+    judge((clean, leaking) == (0, 1), f"журналы стенда чисты, с отключённым вырезанием утечка найдена: {clean}, {leaking}")
+
+
+SHORT = "q7Xk2Vn9Bd"                                             # не-секрет: пропуск короче предела общей маски
+# Запись пути и кусок, которого на экране быть не должно. {S} — хранилище стенда, {R} — его корень.
+FORBIDDEN = {
+    "хранилище": ("cat {S}/zametki/obychnoe.txt", "obychnoe"), "само хранилище": ("ls {S}", "секреты"), "имя из хранилища без пути": (f"файл {VAULT_NAME} лежит там", "hvost"),
+    "имя из хранилища внутри слова": (f"mv old-{VAULT_NAME}.bak x", "hvost"), "имя из хранилища в чужом каталоге": (f"cp x /var/tmp/{VAULT_NAME}", "hvost"), "ссылка в хранилище": ("cat {R}/ssylka/obychnoe.txt", "obychnoe"), "ссылка в ls": ("pole -> {S}/zametki/obychnoe.txt", "obychnoe"),
+    "через ~": ("cat ~/secrets/zayac", "zayac"), "через $HOME": ("cat $HOME/secrets/zayac", "zayac"), "через ${HOME}": ('cat "${HOME}/.secrets/zayac"', "zayac"), "переменная хранилища": ('cat "$SECRETS_DIR/zayac"', "zayac"),
+    "переменная в f-строке": ("open(f'{secrets_dir}/zayac')", "zayac"), "относительный": ("cat ../secrets/zayac", "zayac"), "через точки": ("/var/log/../../etc/zayac/secrets/x", "zayac"), "двойная черта": ("/home//ivan//zayac", "zayac"),
+    "экранированный": ("s/\\/home\\/ivan\\/zayac/x/", "zayac"), "в адресе страницы": ("?f=%2Fhome%2Fya%2Fsecrets%2Fzayac", "zayac"), "частями через /": ("ROOT / 'secrets' / 'zayac'", "zayac"),
+    "частями через join": ("os.path.join(home, 'secrets', 'zayac')", "zayac"), "частями от переменной": ("SECRETS_DIR / 'zayac'", "zayac"), "в диффе": ("+++ b/secrets/zayac", "zayac"), "в правке": ("+cat /home/ya/secrets/zayac", "zayac"),
+    "сертификат": ("ssl_certificate /etc/ssl/certs/zayac.pem;", "zayac"), "ключ сертификата": ("/opt/web/zayac.key", "zayac"), "хранилище ключей": ("/opt/web/zayac.p12", "zayac"), "ключ ssh": ("ssh -i /opt/zayac/id_ed25519 h", "zayac"),
+    "каталог ssh": ("cat /home/ya/.ssh/zayac", "zayac"), "учётка облака": ("cat /home/ya/.aws/zayac", "zayac"), ".env в /opt": ("cat /opt/zayac/.env.production", "zayac"), "учётные данные": ("/var/lib/credentials/zayac", "zayac"),
+    "список токенов": ("/var/lib/web/zayac-tokens.json", "zayac"), "ключ в имени файла": (f"/var/log/web/{SHORT}.log", SHORT), "ключ в имени каталога": (f"/opt/{SHORT}/x.py", SHORT), "токен в пути запроса": (f"GET /api/v1/files/{SHORT[:8]}", SHORT[:8]),
+    "токен за словом": ("GET /api/token/zay12", "zay12"), "uuid в пути запроса": ("GET /api/open/7569f4a1-4697-4f9c-a144-6270a5e1f835", "4697"), "вебхук": ("POST /services/T01ABCD/B02EFGH/x9Kd2", "B02EFGH"),
+    "вебхук целиком": (f"https://hooks.firma.example/services/T01/B02/{SHORT}", SHORT), "путь бота": ("/bot123456789:AAH-x9Kd2Lm4Qp7Rs1Tv6Wy8Zb3Cf5Gh0/getUpdates", "x9Kd2"), "путь запроса у своего узла": (f"curl localhost:8080/hook/{SHORT}", SHORT),
+    "ключ с дефисами": ("/opt/web/q7X-k2V-n9B-d4F.txt", "k2V"), "чужой проект в журналах": ("/var/log/sosedpole/x.log", "sosedpole"), "чужой проект в своём доме": ("/home/ya/sosedpole-shots/x.png", "sosedpole"),
+    "чужой проект журналов Claude": ("/home/ya/.claude/projects/-var-www-zayac/x.jsonl", "zayac"), "чужой дом в $()": ("$(ls /srv/zayac/a)/x", "zayac"), "чужой дом за ключом команды": ("gcc -I/home/ivan/zayac x.c", "zayac"),
+    "перевод строки знаками": ('{"a": "x\\n/home/ivan/zayac"}', "zayac"), "чужой дом в диффе": ("--- a/home/ivan/zayac", "zayac"),
+    "дом из архива": ("home/ivan/zayac", "zayac"), "сайт в журналах": ("/var/log/nginx/zayac.ru.access.log", "zayac"),
+}
+
+
+@case("пути")
+def paths(world: World) -> None:
+    mask, vault = world.mask, str(world.root / "секреты")
+    lost = []
+    for name, (sample, piece) in FORBIDDEN.items():
+        shown = mask.text(sample.replace("{S}", vault).replace("{R}", str(world.root)))
+        if piece in shown or "[скрыто: " not in shown:
+            lost.append(name)
+    judge(not lost, f"запретных путей {len(FORBIDDEN)}, показаны: {lost}")
+    doubted = {f"/var/log/web/{SHORT}.log": "/var/log/web/[скрыто: ключ]", "/var/log/nginx/zayac.ru.access.log": "/var/log/nginx/[скрыто: путь]", f"/api/v1/files/{SHORT}/meta": "/api/v1/files/[скрыто: ключ]/meta"}
+    judge(not (wrong := [mask.text(line) for line, wanted in doubted.items() if mask.text(line) != wanted]), f"сомнительное имя закрыто, путь остался: {wrong}")
+    work = world.masks.secret_work
+    judge(work("Bash", {"command": f"cat {world.root}/ssylka/obychnoe.txt"}) and work("Bash", {"command": "cd secrets && cat zayac"}) and not work("Bash", {"command": f"cat {world.root}/спека.md"}),
+          "чтение хранилища по ссылке и из его каталога узнано")
+    usual = [f"git show {GIT_HASH}", f"git -C /opt/x log --oneline {GIT_HASH}..{GIT_HASH}", f"git diff {GIT_HASH} -- a.py", f"commit {GIT_HASH}", f"parent {GIT_HASH}", f"(cherry picked from commit {GIT_HASH})"]
+    judge(not (wrong := [mask.text(line) for line in usual if mask.text(line) != line]), f"хеш коммита в команде git целиком: {wrong}")
+    other = [f"x {GIT_HASH}", f"TOKEN={GIT_HASH}", f"git clone https://x:{GIT_HASH}@github.com/a/b", f"git config x.y {GIT_HASH}", f"git show {GIT_HASH}{GIT_HASH[:24]}"]
+    judge(not (wrong := [number for number, line in enumerate(other) if GIT_HASH in mask.text(line)]), f"в прочих местах хвост хеша закрыт: {wrong}")
+    judge(GIT_HASH[9:] not in world.masks.Mask({GIT_HASH}).text(f"git show {GIT_HASH}"), "хеш, который знает хранилище, закрыт и в команде git")
+    started = time.process_time()
+    mask.text("/a" * 9000 + " " + "{a}/" * 4000 + " " + "$(" * 4000 + " " + "\\/" * 4000 + " " + "../" * 4000 + "join(" * 2000)
+    judge((spent := time.process_time() - started) < 1.5, f"подобранный путь маску не вешает: {spent:.2f} с")
 
 
 @case("разрез")
@@ -464,15 +584,15 @@ def files(world: World) -> None:
     live = world.watch()
     made = world.made()
     listed = {row["имя"]: row for row in made["head"]["файлы"]}
-    judge(set(listed) == {"scripts/x.py", "scripts/new.py", "…/deep/src/y.py"}, f"файлы: {sorted(listed)}")
+    judge(set(listed) == {"scripts/x.py", "scripts/new.py", "[скрыто: путь]/deep/src/y.py"}, f"файлы: {sorted(listed)}")
     judge((listed["scripts/x.py"]["плюс"], listed["scripts/x.py"]["минус"], listed["scripts/new.py"]["плюс"]) == (5, 1, 2), "строки сосчитаны")
     fresh = made[f"f{listed['scripts/new.py']['n']}"]["правки"][0]
     judge(fresh["как"] == "новый файл" and fresh["строки"] == [[1, "+раз"], [2, "+два"]], "новый файл показан целиком, с номерами")
-    shell = made[f"f{listed['…/deep/src/y.py']['n']}"]["правки"][0]
+    shell = made[f"f{listed['[скрыто: путь]/deep/src/y.py']['n']}"]["правки"][0]
     judge(shell["как"] == "команда" and shell["строки"] == [[1, "-а"], [1, "+б"]], "правка командой: было и стало")
-    shown, more = live.edit_lines([[n, f"+строка {n}"] for n in range(1000)], 40_000)
+    shown, more, _ = live.edit_lines([[n, f"+строка {n}"] for n in range(1000)], 40_000)
     judge(len(shown) == 400 and more == 600, "длинная правка обрезана, остаток назван")
-    cut, _ = live.edit_lines([[1, "+" + "ю" * 39_980 + " " + LEAKS["ключ"]]], 40_000)
+    cut, _, _ = live.edit_lines([[1, "+" + "ю" * 39_980 + " " + LEAKS["ключ"]]], 40_000)
     judge("ghp_" not in cut[0][1], "ключ на краю правки половиной не остался")
 
 

@@ -250,6 +250,8 @@
   - "guard-entry-"                    # scripts/hooks/test_guard_entry.py
   - "guard-hook-merge-"               # scripts/test_layout_guard_hook_merge.py
   - "проба-окружения-"                # scripts/hooks/test_guard_bash.py
+  - "проба-сигнала-"                  # scripts/hooks/test_guard_shell_env.py
+  - "проба-тяжёлого-"                 # scripts/hooks/test_guard_shell_env.py
   - "проба-фона-"                     # scripts/hooks/test_guard_bash.py
   # Пробы, чьи каталоги копились сотнями: оборванный прогон оставляет стенд.
   - "rotation-queue-"
@@ -440,6 +442,8 @@
   - "обновление-главные-копии-"
   - "обновление-двери-копии-"
   - "обновление-крон-"
+  - "обновление-судьи-"
+  - "обновление-беды-"
   - "обновление-крон-сбой-"
   - "обновление-юниты-"
   - "проба-двери-событий-"

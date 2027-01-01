@@ -202,6 +202,7 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
             "root-часть": root_gaps, "root-акт хозяина": result.get("довезти"),
             "ключи настроек": result.get("ключи настроек"),
+            **({"доустановка": result["доустановка"]} if result.get("доустановка") else {}),
             "хвост": tail.get("исход"), "хвост: не прогнано": tail.get("не прогнано", 0),
             # Число есть только без основы: были ли эти красные раньше — неизвестно.
             **({"хвост: красных": tail["красных"], "хвост: красные": tail["красные"]} if tail.get("красных") else {}),

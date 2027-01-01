@@ -269,19 +269,39 @@ def signature_refusal(folder) -> str:
         return f"подпись не сверена: {why}"
 
 
-def is_signed_file(folder, path) -> bool:
-    """Файл папки версии — побайтно из подписанного выпуска её имени. Папка и выпуск целиком не читаются: подпись
+def signed_rows(folder) -> dict | None:
+    """Опись папки из подписанного выпуска её имени; None — подпись не сошлась. Выпуск целиком не читается: подпись
     называет sha256 описи, а опись — sha256 файла. Сторож команд спрашивает это на каждое сообщение в канал."""
     import config
     repo, tag, signers = config.katalog_paketa(), Path(folder).name, release_signature.signers_file()
     if not signers or not signers.is_absolute() or release_signature._signature_refusal(repo, tag, signers) \
             or not _tag_names_itself(repo, tag):
-        return False
+        return None
     raw = shipped(repo, f"refs/tags/{tag}^{{commit}}")
     if raw is None or hashlib.sha256(raw).hexdigest() != release_signature._tag_manifest(repo, tag).get(INVENTORY):
-        return False
-    row = parse(release_signature._text(raw)).get(Path(path).relative_to(folder).as_posix())
+        return None
+    return parse(release_signature._text(raw))
+
+
+def is_signed_file(folder, path) -> bool:
+    """Файл папки версии — побайтно из подписанного выпуска её имени."""
+    row = (signed_rows(folder) or {}).get(Path(path).relative_to(folder).as_posix())
     return row is not None and hashlib.sha256(Path(path).read_bytes()).hexdigest() == row[0]
+
+
+def standing_fault(folder) -> str:
+    """Чем стоящая папка расходится с подписанным выпуском; пусто — ничем. Опись внутри папки перепишет тот же,
+    кто правил файл, поэтому сверяется подписанная."""
+    try:
+        declared = signed_rows(folder)
+        if declared is None:
+            return "подпись выпуска не сошлась"
+        found, listing = folder_rows(folder), (hashlib.sha256(sums(declared)).hexdigest(), "644")
+        # Опись папки — последней: правщик переписал бы и её, а назвать надо сам файл.
+        changed = found.pop(SUMS, None) != listing
+        return _first_difference(declared, found) or (f"изменён файл {SUMS}" if changed else "")
+    except (Broken, OSError, subprocess.SubprocessError) as why:
+        return str(why)
 
 
 def main(argv: list) -> int:

@@ -557,8 +557,8 @@ def case_listed_reds(tmp: Path) -> None:
         s = stand(tmp, f"p36-{number}")
         line = next(row for row in gates if row.startswith(f'проверка "{check}" '))
         names = [name for name in listed if name == check]
-        files = {str(path.relative_to(root)): path.read_text(encoding="utf-8")
-                 for pattern in judge for path in sorted(root.glob(pattern))}
+        judges = [str(path.relative_to(root)) for pattern in judge for path in sorted(root.glob(pattern))]
+        files = {name: (root / name).read_text(encoding="utf-8") for name in with_imports(root, judges)}
         files["scripts/gates.sh"] = s.read("scripts/gates.sh") + line + "\n"
         files["harness/config/release-train.yaml"] = s.read("harness/config/release-train.yaml") + \
             f"предпроверка_дерева: {json.dumps(names, ensure_ascii=False)}\n"

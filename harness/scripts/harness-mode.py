@@ -112,27 +112,6 @@ def load_snapshot(state_dir: Path, mode: str):
 
 
 # --- правка текста по якорю -------------------------------------------------------------
-def conf_value_text(old_raw: str, value: str) -> str:
-    if old_raw[:1] != '"' and re.fullmatch(r"[A-Za-z0-9_./:@-]+", value):
-        return value
-    return f'"{value}"'
-
-
-def set_conf_key(text: str, key: str, value: str) -> str:
-    """Значение последней строки ключа заменено (комментарий строки цел); ключа нет — строка в конец."""
-    pattern = re.compile(rf"""^(\s*{re.escape(key)}\s*=\s*)("[^"]*"|'[^']*'|[^#\s]*)(.*)$""")
-    lines = text.splitlines(keepends=True)
-    for number in range(len(lines) - 1, -1, -1):
-        body = lines[number].rstrip("\n")
-        found = pattern.match(body)
-        if found:
-            ending = lines[number][len(body):]
-            lines[number] = found.group(1) + conf_value_text(found.group(2), value) + found.group(3) + ending
-            return "".join(lines)
-    tail = text if text.endswith("\n") or not text else text + "\n"
-    return tail + f'{key}="{value}"\n'
-
-
 def flow(value) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -162,10 +141,13 @@ def set_yaml_key(text: str, path: str, value) -> str:
     else:
         key = section
     pattern = re.compile(rf"^({indent}{re.escape(key)}:[ \t]*)(.*)$")
+    last = start - 1
     for number in range(start, len(lines)):
         body = lines[number].rstrip("\n")
         if indent and body and not body[0].isspace() and not body.startswith("#"):
             break
+        if indent and body[:1].isspace() and body.strip():
+            last = number
         found = pattern.match(body)
         if not found:
             continue
@@ -176,7 +158,14 @@ def set_yaml_key(text: str, path: str, value) -> str:
             raise ModeError(f"у ключа «{path}» значение не в одной строке")
         lines[number] = found.group(1) + flow(value) + tail + lines[number][len(body):]
         return "".join(lines)
-    raise ModeError(f"нет ключа «{path}»")
+    if not indent:
+        raise ModeError(f"нет ключа «{path}»")
+    # Живую таблицу копии обновление не переписывает: ключ, который режим узнал позже неё,
+    # дописывается в конец раздела. Опечатку не пустит check_changes: он знает ключи режимов.
+    if not lines[last].endswith("\n"):
+        lines[last] += "\n"
+    lines.insert(last + 1, f"  {key}: {flow(value)}\n")
+    return "".join(lines)
 
 
 def new_yaml_text(text: str, changes: dict) -> str:
@@ -246,9 +235,9 @@ def write_files(changes: dict, conf_path: Path, cfg_dir: Path, mode: str, log_di
             texts[path] = text
     conf_text = conf_path.read_text(encoding="utf-8") if conf_path.is_file() else ""
     for key, value in (changes.get("harness.conf") or {}).items():
-        conf_text = set_conf_key(conf_text, key, str(value))
+        conf_text = писатель.set_conf_key(conf_text, key, str(value))
     if config.из_текста(conf_text).get("HARNESS_MODE") != mode:
-        conf_text = set_conf_key(conf_text, "HARNESS_MODE", mode)
+        conf_text = писатель.set_conf_key(conf_text, "HARNESS_MODE", mode)
     for path, text in texts.items():
         писатель.снять_копию(path, log_dir)
         писатель.записать_атомарно(path, text)
@@ -306,7 +295,7 @@ def set_extra_job(job: str, join: bool) -> int:
     value = " ".join(names)
     text = conf_path.read_text(encoding="utf-8") if conf_path.is_file() else ""
     писатель.снять_копию(conf_path, Path(config.log_dir()))
-    писатель.записать_атомарно(conf_path, set_conf_key(text, "MODE_EXTRA_JOBS", value))
+    писатель.записать_атомарно(conf_path, писатель.set_conf_key(text, "MODE_EXTRA_JOBS", value))
     mode = harness_modes.current_mode() or harness_modes.DEFAULT_MODE
     log_change(mode, mode, ["harness.conf:MODE_EXTRA_JOBS"])
     print(f"{'подключено' if join else 'отключено'}: {job}; MODE_EXTRA_JOBS=«{value}»")

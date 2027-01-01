@@ -30,7 +30,7 @@ def активное_направление() -> str:
 # План работ — данные ЭТОЙ установки (id её карточек), как dev-map.yaml: лежит в
 # корне проекта, который в пакет не отображается. В queue.yaml (файл пакета) план
 # уехал бы в публичную сборку — замок 6 publish.sh остановил поезд.
-ПЛАН_РАБОТ = Path(__file__).resolve().parent.parent / "work-plan.yaml"
+ПЛАН_РАБОТ = PROJECT / "work-plan.yaml"
 
 
 def work_plan(путь: str | Path | None = None) -> dict:

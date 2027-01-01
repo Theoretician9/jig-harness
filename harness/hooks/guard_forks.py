@@ -27,9 +27,42 @@ import traceback
 KEPT = 4
 # Рядом идут очередь слияния и выпуск: пробе — не больше половины ядер.
 WORKERS = max(1, min(4, len(os.sched_getaffinity(0)) // 2))
+# Сроки суда в пробе — с запасом: под нагрузкой сторож по сроку и отказывает, и пропускает, и случай судил
+# бы загрузку машины, а не правило. Сами сроки судит группа «срок».
+PATIENCE_S = 1800
+_MACHINE_IS_YARD = """import sys
+sys.path.insert(0, {lib!r})
+import config
+del sys.path[0]
+read, machine = config.из_файла, config.корень_машины() + "/"
+config.из_файла = lambda path: read(str(path).replace(machine, config.корень() + "/", 1) if str(path).startswith(machine) else path)
+"""
 _SERVER = "import sys; sys.path[0] = sys.argv.pop(1); import guard_forks; guard_forks.serve()"
 _seen: dict[tuple, set[int]] = {}
 _templates: dict[tuple, "Template"] = {}
+
+
+def own_settings(yard: str) -> None:
+    """Настройки, паспорт и слой запретов пробы и всех её процессов — из yard, а не машины.
+
+    С PROTECTED_* живой копии случаи «свободно» законно становились отказом, и обновление копии откатывалось.
+    Случаю нужен ключ — он даёт свой файл. Настройки, по которым судят право, HARNESS_HOME нарочно не слушают:
+    их чтение процессам пробы переводит на yard sitecustomize."""
+    for name in ("HARNESS_CONF", "HARNESS_INSTALL_CONF", "HARNESS_COPY_LAYER_DIR", "HARNESS_LOG_DIR", "LOG_DIR", "STATE_DIR"):
+        os.environ.pop(name, None)
+    start, home = pathlib.Path(yard, "python"), pathlib.Path(yard)
+    start.mkdir()
+    lib = str(pathlib.Path(__file__).resolve().parent.parent / "lib")
+    (start / "sitecustomize.py").write_text(_MACHINE_IS_YARD.format(lib=lib), encoding="utf-8")
+    (home / "install.conf").write_text(f'LOG_DIR="{yard}/log"\n', encoding="utf-8")
+    os.environ.update(HARNESS_HOME=yard, PYTHONPATH=os.pathsep.join(filter(None, (str(start), os.environ.get("PYTHONPATH")))))
+    exec((start / "sitecustomize.py").read_text(encoding="utf-8"), {})
+
+
+def make_patient(judge) -> None:
+    for limit in ("СРОК_СУДА_СЕК", "ПРЕДЕЛ_ВОРОТ_СЕК"):
+        if hasattr(judge, limit):       # у ворот выката своих сроков нет
+            setattr(judge, limit, PATIENCE_S)
 
 
 class _Calls:

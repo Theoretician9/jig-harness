@@ -36,13 +36,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "lib"))
 import branch_flow  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
 import git_env  # noqa: E402
 import server_turn  # noqa: E402
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(HERE.parent)
 
 SRC = "scripts/git-pack.py"
 NOT_MAIN_TREE = 3

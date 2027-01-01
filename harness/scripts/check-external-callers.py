@@ -25,8 +25,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
 from config import из_файла, корень_машины, путь_install_conf  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 # Расписания и юниты зовут дерево ПАСПОРТА; в прогоне по снимку файлы ищутся
 # в снимке, иначе ни один путь не совпал бы с корнем и гейт молча зеленел.
 ЗОВУТ = Path(из_файла(путь_install_conf()).get("PROJECT_DIR") or КОРЕНЬ).resolve()

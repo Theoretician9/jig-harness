@@ -456,6 +456,7 @@ EXEMPT = [
      "самоотсоединение сторожа (--rotate-now, --account-switch) живёт внутри id session-warden"),
     ("warden_rotate.sh", r'setsid nohup "\$0"', "дозор --досмотр-выхода живёт внутри id session-warden"),
     ("panel-tunnel.sh", r'setsid "\$CLOUDFLARED_BIN"', "cloudflared — часть panel-tunnel"),
+    ("warden_nudges.sh", r'speed_mode\.py" --заблокированы ', "вопрос судье скорости: читает состояние, прохода не делает"),
     ("sentinel.sh", r'session-warden\.sh"? --kick', "пинок --kick — подъём, не работа (§Б.2а, Д.2)"),
     ("sentinel.sh", r'session-warden\.sh --selftest', "самотест в круге проверок sentinel, не прогон задания"),
 ]

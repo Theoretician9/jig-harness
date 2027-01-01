@@ -38,6 +38,7 @@ import patterns as формы                          # noqa: E402
 import config as конф_модуль                             # noqa: E402
 import live_config                                        # noqa: E402
 import channel_queue as очередь                       # noqa: E402
+from roots import project_root                        # noqa: E402
 
 # Слова, которыми владелец ДАЁТ РАБОТУ. Список узкий нарочно: ложная тревога
 # стоит одной команды `--не-задача`, а потерянная задача стоит повтора от
@@ -539,7 +540,7 @@ def _selftest(корень: pathlib.Path) -> int:
 
 
 def main() -> int:
-    корень = pathlib.Path(__file__).resolve().parent.parent
+    корень = project_root(pathlib.Path(__file__).resolve().parent.parent)
     # Конфиг — общим загрузчиком (ревизия лаконичности 12.09.2026: тот же
     # разбор был написан здесь, в стороже указаний и в замере тона).
     лог = pathlib.Path(конф_модуль.конфиг()["LOG_DIR"])

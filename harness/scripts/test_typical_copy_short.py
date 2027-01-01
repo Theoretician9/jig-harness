@@ -52,6 +52,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import demon_parts  # noqa: E402
+from split_proof import LOADER  # noqa: E402
 JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.py")
 PUBLISH = Path(os.environ.get("PUBLISH_SH") or HERE / "publish.sh")
 TRAIN = Path(os.environ.get("RELEASE_TRAIN_PY") or HERE / "release-train.py")
@@ -286,7 +287,9 @@ def check_registry(work: Path) -> None:
 
 
 def layout_modules(tree: Path) -> None:
-    for rel, text in (("scripts/layout-door.py", "import layout_table\n"), ("scripts/other.py", "x = 1\n"),
+    door = 'import layout_table\nPARTS = ("write",)\n' + LOADER.format(head="layout_door_", name="layout-door.py")
+    for rel, text in (("scripts/layout-door.py", door), ("scripts/other.py", "x = 1\n"),
+                      ("scripts/lib/layout_door_write.py", "y = 1\n"),
                       ("scripts/lib/layout_table.py", 'NAME = "layout-table.yaml"\n'),
                       ("config/layout-table.yaml", "пути: []\n")):
         (tree / "harness" / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -311,8 +314,8 @@ def check_layout_inputs(judge, work: Path) -> None:
     root = tree / "harness"
     inputs = judge.layout_inputs(root)
     report(inputs == ["config/layout-table.yaml", "razlozhit-harnes.sh", "scripts/layout-door.py",
-                      "scripts/lib/layout_table.py"],
-           "К16 входы — разбором: раскладчик, что он зовёт, модули и таблица", inputs)
+                      "scripts/lib/layout_door_write.py", "scripts/lib/layout_table.py"],
+           "К16 входы — разбором: раскладчик, что он зовёт, модули, части разрезанной двери и таблица", inputs)
     (tree / "VERSION").write_text("0.9.9\n", encoding="utf-8")
     judged()
     (root / "scripts" / "other.py").write_text("x = 2\n", encoding="utf-8")
@@ -326,12 +329,12 @@ def check_layout_inputs(judge, work: Path) -> None:
         report(len(ran) == number, f"К16 правка входа {rel} — самопроверка гонится", ran)
     (root / "config" / "новый").mkdir()
     judged()
-    report(len(ran) == 6, "К16 новый каталог пакета — самопроверка гонится", ran)
+    report(len(ran) == 7, "К16 новый каталог пакета — самопроверка гонится", ran)
     judge.layout_selftest = lambda *args: ran.append(1) or "код 1"
     (root / "razlozhit-harnes.sh").write_text("красный\n", encoding="utf-8")
     judged()
     judged()
-    report(len(ran) == 8, "К16 красная не запоминается: следующий ход гонит снова", ran)
+    report(len(ran) == 9, "К16 красная не запоминается: следующий ход гонит снова", ran)
 
 
 def check_layout(judge, work: Path) -> None:

@@ -31,6 +31,7 @@ import datetime as dt
 import fcntl
 import importlib.util
 import io
+import hashlib
 import json
 import os
 import re
@@ -800,6 +801,24 @@ def case_plain_cgroup():
     second = cpu_of(rows, "harness-panel")
     report(near(second, 2.0, 0.05), "счётчик уменьшился (53 → 2) → дельта от нуля 2,0 с",
            [f"harness-panel={second}"] + why(rc, out, rows))
+
+
+@case("§В.1 п.1. номер контейнера длиной 64 знака принят маской за секрет → строка потери на каждый замер")
+def case_container_number():
+    w = World("container")
+    number = hashlib.sha256(b"container").hexdigest()
+    scope, name = f"/system.slice/docker-{number}.scope", f"docker-{number[:12]}.scope"
+
+    def world():
+        return [INIT, proc(650, 1, 650, "postgres", ["postgres"], scope, rss_mb=40)]
+    w.sample(1000.0, world(), {scope: 50.0})
+    rc, out, rows = w.sample(1060.0, world(), {scope: 53.0})
+    named = groups(rows, name)
+    lost = w.logs / ".events" / "lost.jsonl"
+    report(len(named) == 1 and named[0].get("прогон") == name and near(named[0].get("cpu_с"), 3.0, 0.05)
+           and "СКРЫТО" not in w.journal.read_text(encoding="utf-8") and not lost.exists(),
+           "группа контейнера названа коротким номером, как в docker ps: 3,0 с, без «СКРЫТО» и строк потерь",
+           [str([g.get("id") for g in data_of(rows).get("группы") or []]), f"потери: {lost.exists()}"] + why(rc, out, rows))
 
 
 @case("§В.1 п.2. корень крона без обёртки не назван «крон:<имя файла>»")

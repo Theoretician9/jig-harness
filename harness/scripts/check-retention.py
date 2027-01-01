@@ -245,6 +245,12 @@ def holds_name(text: str, name: str) -> bool:
     return re.search(rf"\b{re.escape(name)}\b", text) is not None
 
 
+def judged_tree() -> Path:
+    """Дерево, чьи создатели и уборщики судятся. roots берётся здесь: читатель масок идёт и в стенде без библиотек."""
+    from roots import project_root
+    return project_root(КОРЕНЬ)
+
+
 def name_problem(field: str, entry: str) -> str | None:
     """Файл разрезали, а запись осталась на прежнем: названного имени в нём уже нет.
 
@@ -255,11 +261,12 @@ def name_problem(field: str, entry: str) -> str | None:
     word = re.match(r"\w+", rest.strip())
     if word is None:
         return None
-    name, path = word.group(), Path(КОРЕНЬ) / rel.strip()
+    tree = judged_tree()
+    name, path = word.group(), tree / rel.strip()
     text = demon_parts.text_at(path) if field == "уборщик" else path.read_text(encoding="utf-8", errors="replace")
     if holds_name(text, name):
         return None
-    moved = [p.relative_to(КОРЕНЬ).as_posix() for p in demon_parts.parts_of(Path(КОРЕНЬ), rel.strip())
+    moved = [p.relative_to(tree).as_posix() for p in demon_parts.parts_of(tree, rel.strip())
              if holds_name(p.read_text(encoding="utf-8", errors="replace"), name)]
     return f"{field}: «{name}» в {rel.strip()} нет" + (f", оно в {', '.join(moved)}" if moved else "")
 
@@ -285,7 +292,7 @@ def проверить_создателей(создатели: list) -> list[st
             красные += [f"{имя}: {б}" for б in retention_rules.row_problems(с, network=сеть)]
         for поле in ("создатель", "уборщик"):
             путь = путь_в_дереве(str(с.get(поле) or ""))
-            if путь and not os.path.exists(os.path.join(КОРЕНЬ, путь)):
+            if путь and not (judged_tree() / путь).exists():
                 красные.append(f"{имя}: {поле} «{путь}» — такого файла в дереве нет")
             elif путь and (problem := name_problem(поле, str(с[поле]))):
                 красные.append(f"{имя}: {problem}")

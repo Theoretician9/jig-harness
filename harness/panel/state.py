@@ -26,8 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings                                       # noqa: E402
 import process_state                                  # noqa: E402
 import harness_modes                                  # noqa: E402
+from roots import project_root                        # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent.parent)
 
 
 def _лог() -> Path:

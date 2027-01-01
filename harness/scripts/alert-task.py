@@ -50,6 +50,7 @@ import live_config  # noqa: E402
 import patterns  # noqa: E402
 from config import активная_линия, из_файла, конфиг, путь_harness_conf  # noqa: E402
 from neighbor import модуль  # noqa: E402
+from roots import project_root  # noqa: E402
 
 # Форму ключа судит patterns.py (один судья); запасная нужна, пока форма не
 # внесена туда, и совпадает с ней по смыслу.
@@ -69,7 +70,7 @@ class Paths:
     def __init__(self) -> None:
         passport = конфиг()
         self.log = Path(passport["LOG_DIR"])
-        project = Path(passport.get("PROJECT_DIR") or HERE.parent)
+        project = Path(passport.get("PROJECT_DIR") or project_root(HERE.parent))
         self.map = Path(os.environ.get("HARNESS_DEVMAP") or project / "dev-map.yaml")
         self.archive = Path(os.environ.get("DEVMAP_ARCHIVE")
                             or project / "docs" / "dev-map-archive.yaml")
@@ -105,7 +106,7 @@ def stand_root(paths: Paths) -> int:
     каждой пробы; без двери стенд получал 6 на каждый зов. Карта собственного
     дерева писателя (боевая) дверь не открывает: стенд пишет только в свою."""
     root = os.environ.get("ALERT_STAND_ROOT", "")
-    own_tree = HERE.parent.resolve()
+    own_tree = project_root(HERE.parent)
     if not root.isdigit() or paths.map.resolve().is_relative_to(own_tree):
         return 0
     return int(root)
@@ -136,8 +137,9 @@ def watcher_caller(stop: int) -> Path | None:
     которого запустила сессия (ворота помощника гонят remote-run.py), судит
     реальность сам, и его тревога не должна теряться; 29.11–06.12 так
     отказано 285 тревог (.tasks/hr.outcome-slo-watch/)."""
-    tree = HERE.parent.resolve()
-    homes = {tree / "scripts", tree / "harness" / "demons"}
+    # Сторож харнеса исполняется из папки версии, свой сторож копии — из проекта.
+    project = project_root(HERE.parent)
+    homes = {HERE, HERE.parent / "harness" / "demons", project / "scripts", project / "harness" / "demons"}
     pid = os.getppid()
     while pid > 1 and pid != stop:
         try:

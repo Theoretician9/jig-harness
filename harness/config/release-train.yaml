@@ -332,6 +332,7 @@
   scripts/test_report_digest.sh: [harness/config/channel-kinds.yaml]
   scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
+  scripts/hooks/test_guard_shell_env.py: [scripts/hooks/guard_bash.py, "scripts/lib/guard_*.py"]
   scripts/test_update_self_seal.py: [scripts/update.py]
   # Случай К-8 считает отправителей по частям дерева: правка их судьи прошла очередь, красную нашёл поезд 29.12.
   scripts/test_alert_task.py: [scripts/lib/demon_parts.py, scripts/check-owner-senders.py]

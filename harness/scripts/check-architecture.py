@@ -33,8 +33,9 @@ import architecture  # noqa: E402
 import config  # noqa: E402
 import demon_parts  # noqa: E402
 import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
 
-ДЕРЕВО = config.корень_дерева(__file__)
+ДЕРЕВО = project_root(config.корень_дерева(__file__))
 ЧИТАТЕЛИ = ("map-from-message.py", "check-pipeline.py")
 ЗВЁЗДОЧКА = "*"
 ВНЕШНИЙ = "внешний:"

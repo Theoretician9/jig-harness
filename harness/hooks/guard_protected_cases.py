@@ -127,7 +127,7 @@ def check(run, guard) -> tuple[int, int]:
         # /shop-data — туда ведёт пустой ROOT= стенда.
         paths = f'PROTECTED_PATHS="{yard}/srv/shop-data {yard}/conf/shop-etc /shop-data"\n'
         env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "DOCKER_", "HARNESS_"))}
-        env |= {"HARNESS_INSTALL_CONF": str(yard / "install.conf"), "HARNESS_GUARD_NOLOG": "1"}
+        env |= {"HARNESS_HOME": str(yard), "HARNESS_INSTALL_CONF": str(yard / "install.conf"), "HARNESS_GUARD_NOLOG": "1"}
         for name, text in (("strict", f'PRODUCT_PATH="{yard}/product"\nPROTECTED_PROJECTS="shop, other"\nPROTECTED_PROJECTS_OWN_VARS="OWN_DB"\n'), ("silent", "")):
             (yard / f"{name}.conf").write_text(paths + text, encoding="utf-8")
         strict, silent = ({**env, "HARNESS_CONF": str(yard / f"{name}.conf")} for name in ("strict", "silent"))

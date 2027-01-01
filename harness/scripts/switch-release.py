@@ -443,6 +443,9 @@ def check_places(project: Path) -> int:
             version = links.current_version(project)
             folder = links.version_path(project, version) if version else None
             trouble = _displaced_words(places) if folder and (places := links.displaced(project, folder)) else ""
+            if folder and not trouble and (fault := release_inventory.standing_fault(folder)):
+                trouble = (f"стоящая версия {version} не та, что в подписанном выпуске: {fault}. "
+                           "Вернуть прежнюю: scripts/switch-release.py --вернуть")
         except ReleaseRefused as why:
             folder, trouble = None, str(why)
         state = links.read_state(project)
@@ -494,7 +497,27 @@ def switch(project: Path, version: str, seconds: float) -> int:
         return finish_watch(project, record, seconds)
 
 
+def finish_return(project: Path) -> None:
+    """Возврат, погибший между записью и ссылкой: стоит отвергнутая, а присмотра за ней уже нет."""
+    with locked(project, "link.lock", wait=True):
+        state, now = links.read_state(project), links.current_version(project)
+        named = (state.get("history") or [{}])[-1].get("version")
+        if "watch" in state or now not in state.get("rejected", {}) or named in (None, now):
+            return
+        signed_previous(project, named)
+        links.point_current(project, named)
+        links.sync_links(project, links.version_path(project, named))
+        commit_links(project, f"Папка версии харнеса: возврат на {named}")
+    log_line(f"оборванный возврат доведён: {now} → {named}")
+    restart_services()
+
+
 def resume(project: Path, seconds: float) -> int:
+    try:
+        if links.current_version(project):
+            finish_return(project)
+    except ReleaseRefused:      # ссылка мимо versions: присматривать не за чем, владелец узнаёт из досмотра мест
+        return check_places(project)
     state = links.read_state(project)
     if not (state.get("watch") or links.torn_files(project, state) or links.torn_layer(project)):
         return check_places(project) if state.get("history") else 0
@@ -516,9 +539,12 @@ def resume(project: Path, seconds: float) -> int:
             with locked(project, "link.lock", wait=True):
                 state = links.read_state(project)
                 state.pop("watch", None)
+                if (state.get("history") or [{}])[-1].get("version") == record["to"]:
+                    state["history"].pop()      # не стояла: возврат руками включил бы её как прежнюю
                 links.write_state(project, state)
             return 0
         links.sync_links(project, links.version_path(project, record["to"]))
+        commit_links(project, f"Папка версии харнеса: {record['from']} → {record['to']}")
         return finish_watch(project, record, seconds)
 
 
@@ -579,12 +605,12 @@ def take(project: Path) -> int:
             release_inventory.lay_verified(package, tag, commit, draft)
         except release_inventory.Broken as why:
             raise ReleaseRefused(str(why)) from why
-        draft.rename(folder)
-        links.seal(folder)
+        links.seal(draft)
         with locked(project, "link.lock", wait=True):
             state = links.read_state(project)
             state.setdefault("commits", {})[version] = commit
             links.write_state(project, state)
+        draft.rename(folder)        # последним: лежащую под своим именем папку следующий заход считает готовой
     log_line(f"выпуск {version} лежит в {folder}")
     return 0
 

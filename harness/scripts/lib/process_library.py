@@ -86,8 +86,11 @@ def _каталог_конфигов() -> Path:
 
 
 def _прочитать_yaml(путь: Path) -> dict:
+    # Быстрый разбор взят у самого yaml, не у yaml_fast: файл исполняет установщик под root, и каждый
+    # сосед, которого он читает, стал бы ещё одним файлом, которому root доверяет.
     import yaml
-    return yaml.safe_load(Path(путь).read_text(encoding="utf-8")) or {}
+    загрузчик = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    return yaml.load(Path(путь).read_text(encoding="utf-8"), Loader=загрузчик) or {}
 
 
 def load(path=None) -> dict:

@@ -38,6 +38,7 @@ import process_load  # noqa: E402
 import release_draft  # noqa: E402
 from config import конфиг  # noqa: E402
 from neighbor import модуль  # noqa: E402
+from roots import project_root  # noqa: E402
 
 DAY = 86400
 JOURNAL = "self-sensors"
@@ -86,7 +87,7 @@ class World:
         self.settings = yaml.safe_load(config_path().read_text(encoding="utf-8"))
         self.at = at
         self.log = Path(passport["LOG_DIR"])
-        self.project = Path(passport.get("PROJECT_DIR") or HERE.parent)
+        self.project = Path(passport.get("PROJECT_DIR") or project_root(HERE.parent))
         self.maps = [Path(os.environ.get("HARNESS_DEVMAP") or self.project / "dev-map.yaml"),
                      Path(os.environ.get("DEVMAP_ARCHIVE")
                           or self.project / "docs" / "dev-map-archive.yaml")]

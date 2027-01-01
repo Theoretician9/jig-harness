@@ -179,11 +179,11 @@ done
 
 # Незнакомый довод — справка и отказ ДО запуска проверок: иначе «--help» или
 # опечатка («всё» без дефисов тоже) молча запускала бы полный прогон на полчаса.
-case "${1:-}" in
+case "$*" in   # все доводы: в «--всё --только имя» имя терялось бы молча
     ""|--всё|--хакатон) ;;
     *)
-        echo "gates.sh: неизвестный ключ «$1»" >&2
-        echo "ключи: --только '<имя>[|<имя>…]' (выборка проверок), --кроме '<имя>[|<имя>…]' (не гнать: судятся на машине), --всё (полный прогон с самотестами), --хакатон (быстрый прогон), --selftest (самотест ворот)" >&2
+        echo "gates.sh: неизвестный ключ «$*»" >&2
+        echo "ключи (выборка — первой): --только '<имя>[|<имя>…]' (выборка проверок), --кроме '<имя>[|<имя>…]' (не гнать: судятся на машине), --всё (полный прогон с самотестами), --хакатон (быстрый прогон), --selftest (самотест ворот)" >&2
         exit 2 ;;
 esac
 
@@ -1082,7 +1082,7 @@ if [ "${1:-}" = "--всё" ]; then
     for f in harness/demons/sentinel.sh harness/demons/session-warden.sh \
                 harness/demons/backup.sh \
                 harness/demons/acceptance-watch.sh \
-                harness/demons/check-builder.sh \
+                harness/demons/check-builder.sh harness/demons/panel-tunnel.sh \
                 harness/demons/heartbeat-watch.sh harness/demons/task-closer.sh \
                 harness/demons/memory-revision.sh \
                 harness/demons/stack-watch.sh \
@@ -1283,6 +1283,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "страж: решение"   python3 scripts/test_sentinel_resolve.py
     проверка "квитанции принял" bash scripts/test_ack_receipts.sh
     проверка "очередь ротации"  python3 scripts/hooks/test_rotation_queue_guard.py
+    проверка "сторож: своё окружение" python3 scripts/hooks/test_guard_shell_env.py
     проверка "рестарт при помощниках" python3 scripts/hooks/test_guard_bash_restart_helpers.py
     проверка "окно перезагрузки" bash scripts/test_server_restart_window.sh
     проверка "ротация ждёт помощников" bash scripts/test_warden_rotation_waits_helpers.sh

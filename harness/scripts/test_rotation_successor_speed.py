@@ -182,7 +182,7 @@ def main() -> int:
     for link in CHAIN:
         hits = [n for n, line in enumerate(link.read_text(encoding="utf-8").splitlines(), 1) if FLAG_WORDS.search(line)]
         check(f"{link.name} флага ротации сам не читает", not hits, f"строки {hits}")
-    judge_text = JUDGE.read_text(encoding="utf-8")
+    judge_text = "".join(p.read_text(encoding="utf-8") for p in (JUDGE, *sorted((HERE / "lib").glob("speed_mode_*.py"))))
     facts_body = re.search(r"^def facts\(.*?(?=^def |\Z)", judge_text, re.S | re.M)
     outside = [w for w in FLAG_WORDS.findall(judge_text.replace(facts_body.group(0), "") if facts_body else "-")]
     # Вне facts() законно только подключение модуля (`import rotation_flag`).

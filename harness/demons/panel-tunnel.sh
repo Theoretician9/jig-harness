@@ -145,8 +145,16 @@ PY
     else good "БОЛЬНОЙ СЛУЧАЙ: туннель не держит дескриптор лока"; fi
 
     # 2. Адрес сменился → PANEL_URL переписан, копия конфига, второй туннель не поднят.
+    # Каталог конфига закрыт на запись, как /etc/harness у root: временный файл рядом не создать.
+    copies_n() { find "$T/log/панель-копии" -type f 2>/dev/null | wc -l; }
     echo "beta-two.trycloudflare.com" > "$T/hostname"
+    chmod 0555 "$T/agent"; chmod 0444 "$T/agent/harness.conf"; N=$(copies_n)
+    if run || hb; then bad "писать некуда, а прогон зелёный или метка стоит"
+    elif [ "$(copies_n)" = "$N" ]; then good "БОЛЬНОЙ СЛУЧАЙ: запись отказала — красный без метки, копия конфига не прибавилась"
+    else bad "отказ записи оставил копию конфига: было $N, стало $(copies_n)"; fi
+    chmod 0644 "$T/agent/harness.conf"
     run || bad "прогон «адрес сменился» упал: $(tail -3 "$T/run.log")"
+    chmod 0755 "$T/agent"
     if [ "$(url_now)" = "https://beta-two.trycloudflare.com" ]; then good "БОЛЬНОЙ СЛУЧАЙ: адрес сменился — PANEL_URL переписан"
     else bad "адрес сменился: PANEL_URL=«$(url_now)»"; fi
     if compgen -G "$T/log/панель-копии/harness.conf.*" >/dev/null; then good "копия конфига снята до правки"
@@ -276,7 +284,7 @@ PY
     elif [ -e "$T/bin/cloudflared" ]; then bad "бинарь с чужим sha256 поставлен"
     else good "БОЛЬНОЙ СЛУЧАЙ: sha256 не совпал — бинарь не поставлен, прогон красный"; fi
 
-    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (23 проверки, семнадцать больных)"; exit 0; }
+    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (24 проверки, восемнадцать больных)"; exit 0; }
     echo "--- журнал стенда"; cat "$T/run.log"; tail -5 "$T/log/panel-tunnel.log" 2>/dev/null
     echo "SELFTEST: КРАСНЫЙ"; exit 1
 fi
@@ -284,8 +292,10 @@ fi
 # shellcheck disable=SC1091
 if [ -f "$HERE/../../scripts/lib/config.sh" ]; then
     source "$HERE/../../scripts/lib/config.sh"
+    WRITER="$HERE/../../scripts/lib/panel_writer.py"
 else
     source "$HERE/../scripts/lib/config.sh"
+    WRITER="$HERE/../scripts/lib/panel_writer.py"
 fi
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
@@ -399,20 +409,9 @@ start_tunnel() {
 }
 
 write_url() {  # $1 = значение PANEL_URL, уже проверенное шаблоном
-    local target copies stamp
-    # sed -i по симлинку заменил бы ссылку файлом в каталоге, куда агент не пишет.
-    target=$(readlink -f "$HARNESS_CONF")
-    copies="$LOG_DIR/панель-копии"
-    stamp=$(date +%Y%m%d-%H%M%S)
-    mkdir -p "$copies"
-    cp -p "$target" "$copies/harness.conf.$stamp"
-    if grep -qE '^\s*PANEL_URL=' "$target"; then
-        sed -i "s|^\s*PANEL_URL=.*|PANEL_URL=\"$1\"|" "$target"
-    else
-        printf 'PANEL_URL="%s"\n' "$1" >> "$target"
-    fi
-    printf '{"ts":"%s","ключ":"PANEL_URL","стало":"%s","кто":"panel-tunnel"}\n' \
-        "$(date -Is)" "$1" >> "$LOG_DIR/панель.jsonl"
+    # Каталог конфига бывает у root, а сам файл — у агента: временный файл рядом (sed -i) там
+    # не создать. Писатель панели пишет в сам файл и снимает копию только перед записью.
+    LOG_DIR="$LOG_DIR" python3 "$WRITER" --set-key "$HARNESS_CONF" PANEL_URL "$1" panel-tunnel
 }
 
 leads_to_panel() {  # $1 = pid: туннель ведёт на порт панели, а не к другой службе

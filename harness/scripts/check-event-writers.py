@@ -46,6 +46,7 @@ import demon_parts  # noqa: E402
 import layout_journal  # noqa: E402
 import layout_manifest  # noqa: E402
 import process_library  # noqa: E402
+from roots import project_root  # noqa: E402
 REGISTRY_REL = "harness/config/journals.yaml"
 DOOR_REL = "scripts/lib/events.py"
 CODE_TOPS = ("scripts", "harness")
@@ -903,9 +904,10 @@ def run_disk(root: Path, registry: dict) -> tuple[list[str], list[str]]:
 # ───────────────────────── вход ─────────────────────────
 
 def repo_root() -> Path:
-    shown = subprocess.run(["git", "-C", str(SCRIPT_DIR), "rev-parse", "--show-toplevel"],
+    tree = project_root(SCRIPT_DIR.parent)
+    shown = subprocess.run(["git", "-C", str(tree), "rev-parse", "--show-toplevel"],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    return Path(shown.stdout.strip()) if shown.returncode == 0 else SCRIPT_DIR.parent
+    return Path(shown.stdout.strip()) if shown.returncode == 0 else tree
 
 
 def main(argv: list[str]) -> int:

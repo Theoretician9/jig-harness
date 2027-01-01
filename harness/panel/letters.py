@@ -20,8 +20,9 @@ BEGINNING = 320             # знаков письма в ленте; коро�
 EVERYONE = "все"
 NONE_YET = "Эта копия не состоит в сети серверов или ещё не собрала письма"
 # Маска панели знает адреса числами; в письмах серверы называют ещё и свои сайты.
-SITE = re.compile(r"(?<![\w.@-])(?:[a-z][a-z0-9+.-]{1,15}://[^\s<>()\"'`]+|(?:[a-z0-9-]+\.)+(?:ru|рф|su|com|net|org|app|xyz|dev|online|site|store|shop|pro|info|io|ai|me"
-                  r"|de|eu|uk|fr|nl|kz|by|ua|uz|kg|ge|am|us|cn|jp|co|cc|tv|gg|pw|biz|tech|cloud|club|agency|studio|digital|software|systems)\b(?![\w(-]|\.\w)(?:[:/][^\s<>()\"'`]*)?)", re.I)
+ZONES = (r"(?:ru|рф|su|com|net|org|app|xyz|dev|online|site|store|shop|pro|info|io|ai|me"
+         r"|de|eu|uk|fr|nl|kz|by|ua|uz|kg|ge|am|us|cn|jp|co|cc|tv|gg|pw|biz|tech|cloud|club|agency|studio|digital|software|systems)")
+SITE = re.compile(r"(?<![\w.@-])(?:[a-z][a-z0-9+.-]{1,15}://[^\s<>()\"'`]+|(?:[a-z0-9-]+\.)+" + ZONES + r"\b(?![\w(-]|\.\w)(?:[:/][^\s<>()\"'`]*)?)", re.I)
 
 
 def _read(path: Path) -> dict:
@@ -50,28 +51,34 @@ def _mixed(text: str) -> bool:
     return any(ch.isdigit() for ch in text) and any(ch.isalpha() for ch in text)
 
 
-def _opaque(found: re.Match) -> str:
+def _sign(kind: str) -> str:
+    return f"({kind})"
+
+
+def _opaque(found: re.Match, sign) -> str:
     """Имя файла или ветки собрано из коротких кусков, а с датой в начале длинным бывает и целиком."""
     text = found[0]
     solid = any(len(piece) >= SOLID and _mixed(piece) for piece in PIECE.split(text))
     motley = _mixed(text) and text.lower() != text != text.upper() and not DATED.match(text)
-    return "(ключ)" if solid or motley else text
+    return sign("ключ") if solid or motley else text
 
 
-def _named(found: re.Match) -> str:
+def _named(found: re.Match, sign) -> str:
     word, between, value = found.groups()
     said = value.isascii() and any(ch.isalpha() for ch in value) if between.strip(" \t\n\"'`*") else _mixed(value)
-    return f"{word}{between}(ключ)" if said else found[0]
+    return word + between + sign("ключ") if said else found[0]
 
 
-def _path(found: re.Match) -> str:
-    return "(файл)" if SECRET_PATH.search(found[0]) else found[0]
+def _path(found: re.Match, sign) -> str:
+    return sign("файл") if SECRET_PATH.search(found[0]) else found[0]
 
 
-def cover(text: str, clean) -> str:
-    """Общая маска чужого текста: письма здесь, ленты помощников — scripts/lib/agents_mask.py. clean — overview.cleaner()."""
-    text = SITE.sub("(адрес)", clean(PRIVATE.sub("(ключ)", text)))
-    return RUN.sub(_opaque, NAMED.sub(_named, KNOWN.sub("(ключ)", PATH.sub(_path, text))))
+def cover(text: str, clean, sign=_sign) -> str:
+    """Общая маска чужого текста: письма здесь, ленты помощников — scripts/lib/agents_mask.py. clean — overview.cleaner(),
+    sign — пометка на месте закрытого."""
+    text = SITE.sub(sign("адрес"), clean(PRIVATE.sub(sign("ключ"), text)))
+    text = KNOWN.sub(sign("ключ"), PATH.sub(lambda found: _path(found, sign), text))
+    return RUN.sub(lambda found: _opaque(found, sign), NAMED.sub(lambda found: _named(found, sign), text))
 
 
 def _masked(row: dict, clean, mark: int) -> dict:

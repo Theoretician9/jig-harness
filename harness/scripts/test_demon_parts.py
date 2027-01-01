@@ -262,6 +262,7 @@ def judge_py_missing_part(entry: str) -> None:
     with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
         stand = Path(tmp)
         shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+        (stand / entry).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / entry, stand / entry)
         for neighbour in NEIGHBOURS:
             shutil.copy(HERE / neighbour, stand / "scripts")
@@ -355,6 +356,7 @@ def judge_discovery() -> None:
             (stand / name).parent.mkdir(parents=True, exist_ok=True)
             (stand / name).write_text(f"# стенд\n{text}", encoding="utf-8")
         shutil.copy(HERE / "lib/demon_parts.py", stand / "scripts/lib")
+        shutil.copy(HERE / "lib/roots.py", stand / "scripts/lib")
         fresh = load("fresh_demon_parts", str(stand / "scripts/lib/demon_parts.py"))
         for kind, suffix, table in (("оболочка", ".sh", fresh.PARTS), ("Python", ".py", fresh.PY_PARTS)):
             wanted = {name: mask for name, (_, mask) in NEW_ENTRIES.items() if mask and name.endswith(suffix)}

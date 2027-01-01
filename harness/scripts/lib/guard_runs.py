@@ -113,6 +113,33 @@ def проба_мимо_места(cmd: str) -> str | None:
     return None
 
 
+def _heavy_forms(argv: list[str]) -> list[list[str]]:
+    """Виды одного запуска: как есть, скрипт или модуль без интерпретатора, compose без своих ключей."""
+    forms, compose = [argv], _compose(argv)
+    if argv and _ИНТЕРПРЕТАТОР.fullmatch(os.path.basename(argv[0])):
+        forms.append(_флаги_пропущены(argv[1:], frozenset()))
+    if compose:
+        forms.append(["docker", "compose", *compose[1]])
+    return [form for form in forms if form]
+
+
+def heavy_past_slot(cmd: str) -> str | None:
+    """Причина отказа: команда из HEAVY_COMMANDS копии идёт мимо общего пула, и её память пул не считает.
+
+    Касается и оркестратора: рабочие службы гасит нехватка памяти, а не то, кто запустил."""
+    listed = read_conf(os.environ.get("HARNESS_CONF") or HARNESS_CONF_PATH).get("HEAVY_COMMANDS") or ""
+    entries = [words for words in map(str.split, listed.split(";")) if words]
+    if not entries:
+        return None
+    for link in _звенья(cmd):
+        for form in _heavy_forms(link["argv"]):
+            if any(f"/{form[0]}".endswith(f"/{words[0].removeprefix('./')}") and form[1:len(words)] == words[1:] for words in entries):
+                return ("Эта команда названа тяжёлой (ключ HEAVY_COMMANDS в harness.conf): мимо общего пула её память\n"
+                        "никто не считает, и рабочие службы падают. Запусти через пул:\n"
+                        f"bash scripts/heavy-slot.sh -- {shlex.join(link['argv'])}")
+    return None
+
+
 # Прогон тестов — только фоном. Указание владельца 23.08.2026: «механизм не
 # позволяющий запускать прогон внутри сессии». Улика того же дня: `make smoke`
 # шёл 40 минут внутри сессии, ротация оборвала его на 73 % («make: ***

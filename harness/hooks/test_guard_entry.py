@@ -42,6 +42,10 @@ PARTS = {name: Path(os.environ.get(door) or HERE / name) for name, door in (
 STEPS = ("Read", "Edit", "Write", "без Bash", "повтори команду", "не спрашивая", "обновление харнеса")
 YARD = Path(tempfile.mkdtemp(prefix="guard-entry-"))
 atexit.register(shutil.rmtree, YARD, ignore_errors=True)
+# Настройки — стенда: PROTECTED_* и свои запреты копии меняли бы вердикт обычных команд.
+os.environ.pop("HARNESS_CONF", None)
+os.environ.pop("HARNESS_COPY_LAYER_DIR", None)
+os.environ["HARNESS_HOME"] = str(YARD)
 HOOKS, LIB, LOGS = YARD / "scripts" / "hooks", YARD / "scripts" / "lib", YARD / "log"
 # Сроки здесь не судятся: под нагрузкой они подменяли бы вердикт. Их судят случай «срок» пробы
 # сторожа и зависший вход ниже.

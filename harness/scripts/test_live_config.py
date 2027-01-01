@@ -50,8 +50,12 @@ class Stand:
             for name in ("scripts", "harness"):
                 (self.project / name).symlink_to(f".harness/current/{name}")
         (base / "harness.conf").write_text('PROJECT_NAME="probe"\n', encoding="utf-8")
+        # Журнал сбоев сторож команд берёт только из паспорта: окружение увело бы его строки в живой журнал.
+        (base / "install.conf").write_text(f'PROJECT_NAME="probe"\nPROJECT_DIR="{self.project}"\nLOG_DIR="{base / "log"}"\n',
+                                           encoding="utf-8")
         self.env = {k: v for k, v in os.environ.items() if k not in FOREIGN_DOORS}
-        self.env.update(HARNESS_CONF=str(base / "harness.conf"), HARNESS_COPY_LAYER_DIR=str(self.layer),
+        self.env.update(HARNESS_CONF=str(base / "harness.conf"), HARNESS_INSTALL_CONF=str(base / "install.conf"),
+                        HARNESS_COPY_LAYER_DIR=str(self.layer),
                         HARNESS_LOG_DIR=str(base / "log"), LOG_DIR=str(base / "log"), PANEL_NO_SUDO="1",
                         PANEL_STATE_DIR=str(base / "state"), PYTHONDONTWRITEBYTECODE="1")
 
@@ -316,6 +320,9 @@ def case_guard(base: Path):
         bans.write_text(text, encoding="utf-8")
         got = [guard(stand, c)[0] for c in (allowed, own, ours)]
         check(got == [0, own_code, 2], f"{what}: сторож пакета цел ({got})")
+    trace = base / "log" / "guard_exceptions.log"
+    told = trace.read_text(encoding="utf-8") if trace.is_file() else ""
+    check("битый запрет копии" in told and str(bans) in told, "живой журнал не тронут: сбои сторожа легли в журнал стенда")
 
 
 def case_door_suites(base: Path):

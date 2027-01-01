@@ -31,6 +31,7 @@ import parallel_tasks  # noqa: E402
 import yaml_fast  # noqa: E402
 from config import конфиг, корень_дерева  # noqa: E402
 from neighbor import модуль  # noqa: E402
+from roots import project_root  # noqa: E402
 
 ПОТОЛОК_СТРОК = 10          # длинный свод на рубеже никто не дочитает
 ДЛИНА_КУСКА = 90
@@ -242,7 +243,7 @@ def свод(инбокс: Path, карта: Path, потолок: int = ПОТ�
         return []
     данные = map_data(карта)
     номера = места(данные)
-    отказы = отказы_родства(Path(конфиг().get("PROJECT_DIR") or корень_дерева(__file__)))
+    отказы = отказы_родства(Path(конфиг().get("PROJECT_DIR") or project_root(корень_дерева(__file__))))
     записи.sort(key=lambda з: (not з["срочно"],
                                номера.get(з["карточка"], 10 ** 6),
                                з["минут"]))  # id не обязан быть временем (tg-lead-<число>)
@@ -405,8 +406,8 @@ def main() -> int:
     наст = конфиг()
     инбокс = Path(аргументы.инбокс or (Path(наст["LOG_DIR"]) / "inbox"))
     карта = Path(аргументы.карта or (Path(наст.get("PROJECT_DIR")
-                                          or корень_дерева(__file__)) / "dev-map.yaml"))
-    корень = Path(наст.get("PROJECT_DIR") or корень_дерева(__file__))
+                                          or project_root(корень_дерева(__file__))) / "dev-map.yaml"))
+    корень = Path(наст.get("PROJECT_DIR") or project_root(корень_дерева(__file__)))
     if аргументы.не_деталь:
         return отказать_в_родстве(аргументы.не_деталь, корень)
     if аргументы.деталь:

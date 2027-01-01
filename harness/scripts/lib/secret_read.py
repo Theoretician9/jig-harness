@@ -254,7 +254,9 @@ def from_standing_version(path: str, top: str) -> bool:
     import release_links
     try:
         version = release_links.current_version(Path(top))
-        return bool(version) and release_inventory.is_signed_file(release_links.version_path(Path(top), version), path)
+        folder = release_links.version_path(Path(top), version) if version else None
+        # Соседняя папка versions не стоит: порукой её файлу стоящий выпуск не будет.
+        return bool(folder) and Path(path).is_relative_to(folder) and release_inventory.is_signed_file(folder, path)
     except (release_links.ReleaseRefused, release_inventory.Broken):
         return False
 

@@ -923,7 +923,8 @@ def _самотест() -> int:
     # БОЛЬНОЙ: запор отвечает 77 «не смог прочитать» — это None, не False.
     class _НеПрочёл:
         returncode, stdout, stderr = 77, "iptables: не смог прочитать правила", ""
-    тут = Path(__file__).resolve().parents[2]
+    from roots import project_root                          # noqa: PLC0415
+    тут = project_root(Path(__file__).resolve().parents[2])
     проба("БОЛЬНОЙ: запор не прочитался — ответ «не знаю», а не «снят»", None,
           запор_стоит(тут, lambda *а, **к: _НеПрочёл())[0])
 

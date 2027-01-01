@@ -42,6 +42,8 @@ SAMPLES = (
     ("одноимённый довод функции", FILE, ROOT_PY + 'def f(ROOT):\n    return ROOT / "docs"\n', 0),
     ("проба", "scripts/test_tool.py", ROOT_PY + 'open(ROOT / "dev-map.yaml")\n', 0),
     ("код самой копии", "tools/tool.py", ROOT_PY + 'open(ROOT / "dev-map.yaml")\n', 0),
+    ("каталог над корнем — не данные проекта", FILE,
+     "from pathlib import Path\ndrop(Path(__file__).resolve().parents[2])\n", 0),
     ("bash: git от корня", "scripts/tool.sh", ROOT_SH + 'git -C "$ROOT" status\n', 1),
     ("bash: данные через свою папку", "harness/demons/tool.sh",
      'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\ncat "$HERE/../../docs/a.md"\n', 1),
@@ -51,6 +53,23 @@ SAMPLES = (
      'LIB="$(dirname "$(readlink -f "$0")")/../../scripts/lib"\n. "$LIB/say.sh"\n', 0),
     ("bash: через project_root", "scripts/tool.sh", MOVED_SH + 'git -C "$ROOT" status\n', 0),
 )
+
+
+PARTED_PY = ROOT_PY + """PARTS = ("a",)
+for _part in PARTS:
+    exec(compile((ROOT / "scripts" / "lib" / f"tool_{_part}.py").read_text(), "", "exec"), globals())
+"""
+PARTED_SH = ROOT_SH + 'HARNESS_SCRIPTS="$ROOT/scripts"\nsource "$HARNESS_SCRIPTS/lib/shell_tool_a.sh"\n'
+
+
+def parted_tree(base: Path) -> Path:
+    """Точка входа чиста сама, данные от корня ищет её часть: место файла и имя корня у части от входа."""
+    tree = base / "tree"
+    for path, text in ((FILE, PARTED_PY), ("scripts/lib/tool_a.py", 'open(ROOT / "dev-map.yaml")\n'),
+                       ("scripts/shell-tool.sh", PARTED_SH), ("scripts/lib/shell_tool_a.sh", 'cat "$ROOT/docs/a.md"\n')):
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text(text, encoding="utf-8")
+    return tree
 
 
 def scripts_dir(base: Path) -> Path:
@@ -102,10 +121,14 @@ def main() -> int:
         base = Path(raw).resolve()
         scripts = scripts_dir(base)
         sys.path.insert(0, str(scripts / "lib"))
-        from own_place import own_places
+        from own_place import own_places, untranslated
         for name, path, text, want in SAMPLES:
             got = own_places(path, text)
             judge.check(name, len(got) == want, f"ждали {want}, вышло {got}")
+        found = untranslated(parted_tree(base))
+        judge.check("часть судится вместе со своей точкой входа", found == ["scripts/lib/shell_tool_a.sh", "scripts/lib/tool_a.py"], found)
+        found = untranslated(HERE.parent)
+        judge.check("у копии непереведённых файлов нет", not found, found)
         commits(judge, scripts, base)
     print(f"{'САМОТЕСТ ПРОВАЛЕН' if judge.failures else 'САМОТЕСТ ПРОЙДЕН'}: "
           f"проверок {judge.paths}, неудач {judge.failures}")

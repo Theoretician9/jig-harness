@@ -61,10 +61,7 @@ source "$HERE/lib/models.sh"
 }
 
 записать_команду() {  # конфиг, новая команда
-    local conf="$1" cmd="$2"
-    # Правка строки на месте: конфиг — данные сервера, переписывать его целиком
-    # значило бы терять комментарии и чужие ключи.
-    sudo sed -i "s|^AGENT_START_CMD=.*|AGENT_START_CMD=\"$cmd\"|" "$conf"
+    записать_ключ "$1" AGENT_START_CMD "$2"
 }
 
 показать() {
@@ -137,8 +134,12 @@ source "$HERE/lib/models.sh"
 
 записать_ключ() {  # конфиг, ключ, значение — заменить строку или дописать ключ
     local conf="$1" key="$2" val="$3"
-    if grep -q "^${key}=" "$conf"; then
-        sudo sed -i "s|^${key}=.*|${key}=\"${val}\"|" "$conf"
+    # Свой файл пишет писатель панели: каталог конфига бывает закрыт, а конфиг — симлинком.
+    # sudo остаётся для файла root; без --follow-symlinks sed заменил бы ссылку файлом.
+    if [ -w "$conf" ]; then
+        python3 "$HERE/lib/panel_writer.py" --set-key "$conf" "$key" "$val" model.sh
+    elif grep -q "^${key}=" "$conf"; then
+        sudo sed -i --follow-symlinks "s|^${key}=.*|${key}=\"${val}\"|" "$conf"
     else
         printf '%s="%s"\n' "$key" "$val" | sudo tee -a "$conf" >/dev/null
     fi

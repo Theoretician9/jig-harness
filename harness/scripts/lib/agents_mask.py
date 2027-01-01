@@ -12,17 +12,28 @@ import copy
 import functools
 import json
 import os
+import posixpath
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import quote
 
 import config
 import neighbor
+from agents_paths import COVERED, FROM_WORDS, HIDDEN_PATH, SIGN, Paths
+from agents_paths import sign as _sign
 
 PANEL = next(path for path in (Path(__file__).resolve().parents[depth] / place for depth, place in ((2, "harness/panel"), (2, "panel")))
              if path.is_dir())
-COVERED = "(ключ)"
+SECRET_FILE = _sign("секрет")
+# Хеш в команде git остаётся целым: его знаки уходят в запас, где их не примет за ключ ни один образец, и возвращаются последними.
+ASIDE = str.maketrans("0123456789abcdef", "".join(map(chr, range(0xFDD2, 0xFDE2))))
+BACK = {spare: letter for letter, spare in ASIDE.items()}
+GIT_READS = (r"(?:show|log|diff|checkout|switch|cherry-pick|reset|rebase|merge|merge-base|rev-parse|rev-list|revert|branch|cat-file|ls-tree|worktree|tag"
+             r"|format-patch|range-diff|restore|describe|blame|push|fetch)")
+GIT_PLACE = re.compile(rf"\bgit\s+(?:-[Cc]\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+){{0,6}}{GIT_READS}\b[^\n;|&]*(?:\s[\"']?\^?|\.\.)$"
+                       r"|(?:^[-+ ]?\s*(?:tree|parent|object|index|Merge:|Updating|HEAD is now at)|\bcommit)\s+(?:[0-9a-f]{7,40}(?:\s+|\.\.)){0,8}$")
 # Инструменты самого харнеса. Прочее — подключённые службы: почта, браузер, чужие документы.
 OWN_TOOLS = frozenset({"Bash", "BashOutput", "Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glob", "LS", "Agent", "Task",
                        "SendMessage", "Monitor", "TaskStop", "TaskOutput", "KillShell", "ListAgents", "ToolSearch", "Skill", "TodoWrite"})
@@ -30,6 +41,7 @@ SECRET_NAME = r"[\w.-]*(?:\.(?:pem|p12|pfx|key|token|kdbx)|id_(?:rsa|ed25519|ecd
 # Команда, чей вывод бывает секретом. Лишнее «скрыто» дешевле одного показанного ключа.
 SECRET_WORK = re.compile(
     r"SECRETS_DIR|(?:^|[\s'\"=/(])(?:secrets?|секреты)/|/(?:secrets?|секреты)\b|\.ssh\b|\.gnupg\b"
+    r"|\b(?:cd|pushd|ls|tree|find)\s+[\"']?\.?(?:secrets?|секреты)(?![\w.-])"
     r"|(?:^|[\s'\"=/(<])\.env(?:\.(?!example|sample|template|dist)\w+)*(?![\w.])|[/\s'\"][\w-]+\.env(?![\w.(])"
     r"|\.credentials|\bcredentials\.\w|\bsecrets?\.(?:ya?ml|json|toml|ini|txt)\b|service[_-]?account[\w-]*\.json|\.claude\.json"
     r"|\.netrc|\.pgpass|\.npmrc|\.git-credentials|запасной-(?:код|вход)|панель-(?:ключ|внутренний|сессии|токены)"
@@ -49,7 +61,6 @@ EDGE = r"(?:(?<![\w-])|(?<=^[+-]))"
 BODY = re.compile(r"(?:(?<![\w+/=.-])|(?<=^[+-]))(?=[\w+/=]*[A-Z])(?=[\w+/=]*[a-z])(?=[\w+/=]*\d)[A-Za-z0-9+/]{40,}={0,2}(?![\w+/=.-])", re.M)
 # Ключ короче предела общей маски; слитное имя из слов (TestCase2Handler) — не ключ.
 RANDOM = re.compile(EDGE + r"(?=\w*[A-Za-z])(?=\w*\d)[A-Za-z0-9_]{20,}(?![\w-])", re.M)
-WORD = re.compile(r"[A-Z]?[a-z]{2,}|[A-Z]{2,}(?![a-z])|\d+|_+(?:[A-Za-z](?=_))?")
 # Перенос внутри значения: терминал и правка рвут длинное, во второй строке бывают отступ и знак правки.
 BREAK = r"\s*\n[ \t]*[+-]?[ \t]*"
 BREAKS, REST = re.compile(BREAK), re.compile(r"([ \t+-]*)([\w+/=-]{4,})")
@@ -90,6 +101,7 @@ QUERY = re.compile(r"([?&](?:sig|signature|key|code|state|auth|sid|session|hash|
 GREP_LINE = re.compile(r"^([^\s:]{1,200}?)(?::|-\d+-).*$", re.M)
 SECTION = re.compile(r"^(?=diff --git |==> [^\n]{1,300} <==$)", re.M)
 SPARE_CODE = re.compile(EDGE + r"[A-HJ-NP-Za-hj-np-z2-9]{5}(?:-[A-HJ-NP-Za-hj-np-z2-9]{5}){4}(?![\w-])", re.M)      # вид — harness/panel/login.py
+ABSOLUTE = re.compile(r"(?<![\w/.~-])/[\w.@+-]+(?:/[\w.@+-]+)*")
 KNOWN_MIN = 6
 TAIL_PARTS = 3
 
@@ -114,8 +126,31 @@ def secret_work(tool: str, asked: dict, place: str = "") -> bool:
     """Читала ли работа секрет. place — каталог, где она шла: `cat token` в каталоге секретов пути не называет."""
     words = [str(asked.get(key) or "") for key in ("command", "file_path", "notebook_path", "path", "pattern", "glob")]
     named = [f" {word} " for word in (*words, f"{place}/") if word]
-    places = _secret_places(os.environ.get("SECRETS_DIR"), os.environ.get("HARNESS_INSTALL_CONF"))
+    places = _places_now()
+    if any(_leads_to_secret(path, places) for word in named for path in ABSOLUTE.findall(word)):
+        return True
     return any(SECRET_WORK.search(word) or KEY_FILE.search(word) and KEY_READ.search(word) or any(place in word for place in places) for word in named)
+
+
+@functools.lru_cache(maxsize=16384)
+def _leads_to_secret(path: str, places: tuple) -> bool:
+    """Ссылка с обычным именем, ведущая в хранилище."""
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return False
+    return real != path and any(real == place or real.startswith(f"{place}/") for place in places)
+
+
+def secret_names() -> set:
+    """Имена файлов хранилища: имя само бывает ключом. Слово из одних букв и имя, которое есть и в коде проекта, ключом не
+    служат, а закрыть их — исказить код."""
+    folder = str(config.конфиг().get("SECRETS_DIR") or "")
+    names = {name for name in map(os.path.basename, {*_places_now()} - {folder}) if len(name) >= KNOWN_MIN and not name.isalpha()}
+    if not names:
+        return names
+    listed = subprocess.run(["git", "-c", "core.quotepath=false", "-C",str(config.конфиг().get("PROJECT_DIR") or "."), "ls-files", "-z"], capture_output=True, check=False, timeout=60)
+    return names - {os.path.basename(path) for path in listed.stdout.decode("utf-8", "replace").split("\0")}
 
 
 @functools.lru_cache(maxsize=4096)
@@ -127,7 +162,7 @@ def _without_files(text: str) -> str:
     """Команда файла секрета не назвала, а вывод его несёт: git diff и git show по всему дереву, head по маске."""
     if "diff --git " not in text and "==> " not in text:
         return text
-    return "".join(part if not SECTION.match(part) or not any(map(_secret_file, part.partition("\n")[0].split()[1:])) else "(файл секрета)\n"
+    return "".join(part if not SECTION.match(part) or not any(map(_secret_file, part.partition("\n")[0].split()[1:])) else SECRET_FILE + "\n"
                    for part in SECTION.split(text))
 
 
@@ -148,6 +183,10 @@ def _secret_places(*_places) -> tuple:
     return tuple(filter(None, (str(config.конфиг().get("SECRETS_DIR") or ""), *map(str, judge.пути_секретов(judge.ПАСПОРТ, judge.КОНФИГ)))))
 
 
+def _places_now() -> tuple:
+    return _secret_places(os.environ.get("SECRETS_DIR"), os.environ.get("HARNESS_INSTALL_CONF"))
+
+
 def _written(value: str) -> set:
     """Одно значение во всех записях, в которых его печатают: в JSON, в адресе, в base64 с любого места, шестнадцатерично."""
     raw, forms = value.encode(), {value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], quote(value, safe="")}
@@ -159,6 +198,11 @@ def _written(value: str) -> set:
     return {form for form in forms if len(form) >= KNOWN_MIN}
 
 
+def _render(text: str) -> str:
+    import overview
+    return SIGN.sub(lambda found: overview.bracketed(found[1]), text).translate(BACK)
+
+
 class Mask:
     """Маска одного прохода: набор значений и имена учёток читаются один раз."""
 
@@ -168,12 +212,16 @@ class Mask:
             sys.path.append(str(PANEL))
         import letters
         import overview
-        self._cover, self._clean, self._private = letters.cover, overview.cleaner(), letters.PRIVATE
+        # Пути к этому шагу уже рассудил Paths.
+        self._cover, self._clean, self._private = letters.cover, overview.cleaner(_sign, lambda found: found[0]), letters.PRIVATE
         # Длинные первыми: значение внутри другого не оставит хвост. Поиск строкой: образец из сотен записей вдесятеро дороже.
         self._known = sorted({form for value in known or () for form in _written(value)}, key=len, reverse=True)
-        conf = config.конфиг()
-        project = str(conf.get("PROJECT_DIR") or "").rstrip("/")
+        # Без границ слова: имя стоит и внутри другого — у запасной копии, у снимка с приставкой.
+        names = "|".join(map(re.escape, sorted(secret_names(), key=len, reverse=True)))
+        self._names = re.compile(names) if names else None
+        project = str(config.конфиг().get("PROJECT_DIR") or "").rstrip("/")
         starter = str(config.katalog_paketa())
+        self._paths = Paths((project, starter), re.sub(r"[^a-zA-Z0-9]", "-", project), _secret_file)
         roots = [rf"{re.escape(project)}/\.claude/worktrees/[\w.-]+", re.escape(project)] if project else []
         self._roots = re.compile(rf"(?<![\w/.-])(?:{'|'.join([*roots, *([re.escape(starter)] if starter else [])])})(?:/|(?![\w.-]))") if roots else None
 
@@ -183,9 +231,16 @@ class Mask:
         more._known = sorted({*self._known, *(form for value in values for form in _written(value))}, key=len, reverse=True)
         return more
 
+    def _from_root(self, text: str) -> str:
+        """Пути проекта — от его корня; сам корень — точка, чтобы `cd <корень>` осталась командой."""
+        def short(found: re.Match) -> str:
+            return "" if found[0].endswith("/") and re.match(r"[\w.@{$*~+-]", text[found.end():found.end() + 1]) else "."
+        return self._roots.sub(short, text) if self._roots else text
+
     def _exact(self, text: str) -> str:
         """То, что узнаётся только целиком, — до разреза."""
         text = self._private.sub(COVERED, _without_files(text))
+        text = self._names.sub(HIDDEN_PATH, text) if self._names else text
         flat = BREAKS.sub("", text)
         # Знак правки в начале строки перенос съедает: значение, начатое с него, видно только в самом тексте.
         for form in [form for form in self._known if form in flat or form[0] in "+-" and form in text]:
@@ -193,17 +248,28 @@ class Mask:
         return text
 
     def _formed(self, text: str) -> str:
-        text = GREP_LINE.sub(lambda line: "(файл секрета)" if _secret_file(line[1]) else line[0], text)
-        text = self._roots.sub("", text) if self._roots else text
+        return _render(self._covered(text))
+
+    def _covered(self, text: str) -> str:
+        text = GREP_LINE.sub(lambda line: SECRET_FILE if _secret_file(line[1]) else line[0], text)
+        text = self._from_root(text)
         lowered = text.lower()
         for signs, sample, cover in BY_SIGN:
             if any(sign in lowered for sign in signs):
                 text = sample.sub(cover, text)
-        text = PHONE.sub("(телефон)", CARD.sub("(карта)", RANDOM.sub(_random, DIGEST.sub(r"\1…", BODY.sub(COVERED, SPARE_CODE.sub(COVERED, text))))))
-        return _torn(self._cover(text, self._clean))
+        # Тело ключа само с косыми чертами: оно закрывается раньше путей, иначе суд путей разорвал бы его на куски.
+        text = self._paths.text(DIGEST.sub(_digest, BODY.sub(_body, SPARE_CODE.sub(COVERED, text))))
+        text = PHONE.sub(_sign("телефон"), CARD.sub(_sign("карта"), RANDOM.sub(_random, text)))
+        return _torn(self._cover(text, self._clean, _sign))
 
     def text(self, value) -> str:
         return self._formed(self._exact(str(value)))
+
+    def edit(self, value: str) -> tuple[str, str]:
+        """(закрытая правка, чем она отличается от настоящей): правку копируют, и расхождение должно быть названо."""
+        text = self._covered(self._exact(value))
+        hidden, rooted = len(SIGN.findall(text)), self._roots and self._roots.search(value)
+        return _render(text), "; ".join([f"скрыто мест: {hidden}"] * bool(hidden) + ["пути показаны от корня проекта"] * bool(rooted))
 
     def cut(self, value, limit: int) -> tuple[str, int]:
         """(закрытый текст, сколько знаков вырезано). Длинное — начало и конец: итог команды стоит в конце."""
@@ -218,18 +284,31 @@ class Mask:
         return self._formed(start) + f"\n… вырезано {gone} знаков …\n" + shown, gone
 
     def path(self, value: str) -> str:
-        """Имя файла: внутри проекта — от корня, чужое — хвостом, файл секрета — без имени."""
+        """Имя файла: внутри проекта — от корня, чужого дома и проекта — хвостом без двух первых звеньев, файл секрета — без имени."""
         value = str(value)
         if secret_work("Read", {"file_path": value}):
-            return "(файл секрета)"
-        inside = self._roots.sub("", value, count=1) if self._roots else value
-        if not inside.startswith("/"):
+            return _render(HIDDEN_PATH)
+        inside = self._from_root(value)
+        if not self._paths.foreign(posixpath.normpath(inside)):
             return self.text(inside)
-        return "…/" + self.text("/".join(inside.strip("/").split("/")[-TAIL_PARTS:]))
+        parts = inside.strip("/").split("/")
+        return _render(HIDDEN_PATH) + "/" + self.text("/".join(parts[min(2, len(parts) - 1):][-TAIL_PARTS:]))
+
+
+def _digest(found: re.Match) -> str:
+    """Хеш коммита в команде git и в её выводе — целиком: значения хранилища вырезаны раньше. В прочих местах — начало."""
+    line = found.string[max(found.string.rfind("\n", 0, found.start()) + 1, found.start() - 400):found.start()]
+    usual = len(found[0]) == 40 and found.string[found.end():found.end() + 1] != "@" and GIT_PLACE.search(line)
+    return found[0].translate(ASIDE) if usual else found[1] + _sign("хеш")
+
+
+def _body(found: re.Match) -> str:
+    """Длинный путь без точек и дефисов похож на строку ключа, но каждое его звено — из слов."""
+    return found[0] if "/" in found[0] and not any(FROM_WORDS.sub("", part) for part in found[0].split("/")) else COVERED
 
 
 def _random(found: re.Match) -> str:
-    return COVERED if WORD.sub("", found[0]) else found[0]
+    return COVERED if FROM_WORDS.sub("", found[0]) else found[0]
 
 
 def _after(found: re.Match) -> str:
@@ -252,7 +331,7 @@ SIGNS = ("pass", "pwd", "парол", "secret", "credential", "key", "token", "�
 BY_SIGN = (
     (("-----end",), KEY_END, COVERED),
     (("eyj",), JWT, COVERED),
-    (("://",), TORN_ADDRESS, "(адрес)"),
+    (("://",), TORN_ADDRESS, _sign("адрес")),
     (("логин", "login", "user"), BOTH, _after),
     (("cookie",), COOKIE, _cookie),
     (("curl", "\ttrue\t", "\tfalse\t"), COOKIE_SENT, _after),
@@ -274,7 +353,7 @@ def _torn(text: str) -> str:
     """Ключ разорван концом строки: начало узнано по примете, остаток на следующей строке приметы не несёт."""
     lines = text.split("\n")
     for number in range(1, len(lines)):
-        rest = REST.match(lines[number]) if lines[number - 1].rstrip().endswith((COVERED, "<СКРЫТО>")) else None
+        rest = REST.match(lines[number]) if lines[number - 1].rstrip().endswith(COVERED) else None
         if rest and any(map(str.isdigit, rest[2])) and any(map(str.isalpha, rest[2])):
             lines[number] = rest[1] + COVERED + lines[number][rest.end():]
     return "\n".join(lines)

@@ -51,13 +51,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф                                     # noqa: E402
 import door_subjects                                      # noqa: E402
 import owner_word                                         # noqa: E402
 import yaml_fast                                          # noqa: E402
+from roots import project_root                            # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 
 # Ключ ручки. Значения ЛАТИНИЦЕЙ: вход единственного писателя настроек узкий
 # нарочно (буквы, цифры и «_ . % -») — то же правило, что у LANG_LEVEL.

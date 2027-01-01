@@ -31,6 +31,7 @@
 # Имена переменных латиницей (память: cyrillic-in-bash-names).
 set -uo pipefail
 export LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 TZ=Asia/Qostanay
+unset OWNER_TZ
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
@@ -141,6 +142,11 @@ case_check "Ф2: 16:40, отказ 429 с resetsAt — лимит держитс
 case_check "Ф3: 17:20, за 10 мин до сброса — всё ещё держится (пинок рано)" \
     "1 $RESET $WAKE" "$(verdict 17:20:05 "")"
 case_check "Ф4: 17:30:15, подъём прошёл — не держится" "0" "$(verdict 17:30:15 "")"
+# Заметка CLI «at 5:30pm» — без пояса: это часы машины, а не владельца в другом поясе.
+for zone in Europe/Moscow Asia/Tokyo; do
+    case_check "Ф6: 16:20, владелец в поясе $zone — сброс всё равно 17:30 по часам машины" \
+        "1 $RESET $WAKE" "$(OWNER_TZ=$zone verdict 16:20:09 "$SCREEN")"
+done
 python3 "$T/retime.py" "$TAIL" "$T/f-clean.jsonl" "$(virt 16:15:00)" clean >/dev/null
 case_check "Ф5 контроль: хвост без машинных признаков (слова «лимит» в ответах остались) — не лимит" \
     "0" "$(python3 "$JUDGE" --действует "$T/f-clean.jsonl" 2>/dev/null | head -1 | tr '\t' ' ')"
@@ -201,7 +207,7 @@ A_DIR="$T/projects/${T//\//-}-project"
 # 1000k, лимит застаёт смену с назревшей ротацией, и её отказ — ещё один голос
 # владельцу. Живой порог 75 → 50 (07.11) сделал этот случай обычным.
 SEED=""
-for c in "$HERE/../config/harness.conf" "${HARNESS_CONF:-/etc/harness/harness.conf}"; do
+for c in "$HERE/../harness/config/harness.conf" "$HERE/../config/harness.conf" "${HARNESS_CONF:-/etc/harness/harness.conf}"; do
     [ -f "$c" ] && { SEED="$c"; break; }
 done
 [ -n "$SEED" ] || { echo "ПЛОХО: образца harness.conf нет — проверять нечем"; exit 1; }
@@ -225,6 +231,8 @@ HELPER_FRESH_MIN=20
 KICK_ANSWER_WAIT_MIN=5
 TG_CHAT_ID=""
 TG_TOKEN_FILE="/nonexistent"
+OWNER_TZ=""
+TWO_AGENTS_ALARM=0  # подставной claude стенда и настоящий агент машины — «два агента», вторая весть
 CONF
 
 stand() {  # $1 = файл экрана ("" — пустой экран): свежий LOG_DIR, карта с работой, панель

@@ -94,7 +94,7 @@ module._launch_layout = lambda *a, **k: True
 module._напечатать_эталон = lambda: steps.append("печать")
 module._пересобрать_карточки = lambda: steps.append("карточки")
 module.пересобрать_производные = lambda: []
-module.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=0))
+module.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=0, stderr=""))
 module._разложить_пакет()
 print(json.dumps(steps, ensure_ascii=False))
 """

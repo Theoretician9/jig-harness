@@ -366,6 +366,9 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     if мимо_места:
         return deny(мимо_места)
 
+    if not место_взято and (тяжёлая := heavy_past_slot(cmd)):
+        return deny(тяжёлая)
+
     finishing = finishing_shift_block(cmd, видимое)
     if finishing:
         return deny(finishing)
@@ -738,6 +741,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "  · значение из списка несекретных имён — docker exec <контейнер> printenv LOG_LEVEL,\n"
             "    … env | grep '^NODE_ENV='; прочие имена — только длина и признак\n"
             "  · задан ли секрет — docker exec <контейнер> sh -c 'echo ${#ИМЯ}'\n"
+            "  · своя оболочка — env | cut -d= -f1, printenv PATH, echo \"${#ИМЯ}\"; процессы — ps aux, ps -ef (без буквы e)\n"
             "  · состояние контейнера — docker inspect -f '{{.State.Status}}' <контейнер>, '{{json .Mounts}}'…\n"
             "  · образ или сеть, а не контейнер — docker image inspect, docker network inspect\n"
             "  · состав compose — docker compose config --quiet (верен ли файл), --services, --images"

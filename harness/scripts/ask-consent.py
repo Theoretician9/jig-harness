@@ -53,6 +53,7 @@ import door_subjects                                       # noqa: E402
 import events                                              # noqa: E402
 import owner_word                                          # noqa: E402
 import push_subject                                        # noqa: E402
+from roots import project_root                             # noqa: E402
 
 ОТКАЗ = 2
 ПОВТОР = owner_word.КОД_ПОВТОРА
@@ -300,7 +301,7 @@ def предмет_поезда(предмет: str, репо: str | None, дв�
 
 def предмет_обновления_runner(предмет: str, репо: str | None, дверь: str | None) -> tuple[str, list[str]]:
     """Предмет обновления runner — полный sha коммита master проекта: «Да» закрепляет весь tar."""
-    проект = репо or str(КОРЕНЬ)
+    проект = репо or str(project_root(КОРЕНЬ))
     коммит = _git(проект, "rev-parse", "master")
     if not re.fullmatch(r"[0-9a-f]{40}", коммит):
         raise Отказ(f"обновление runner: master проекта не коммит: {коммит[:80]!r}")

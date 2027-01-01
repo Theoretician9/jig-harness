@@ -77,8 +77,9 @@ import copy_seal                                         # noqa: E402
 import copy_layer                                        # noqa: E402
 import config_backfill                                   # noqa: E402
 import copy_edit_patch                                   # noqa: E402
+from roots import project_root                           # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 
 
 # Договоры, которые другие читают ТЕКСТОМ этого файла, стоят в точке входа: установщик и его
@@ -251,9 +252,24 @@ def prerequisite_gaps() -> list[str]:
             for level, _name, words, packages in rows if level == "обязательное"]
 
 
+ROOT_DEBT = "ДОЛГ root"   # так судья внешних вызовов метит службу, чей новый файл ждёт root
+
+
+def root_debts() -> list[str]:
+    """Долги root судья печатает и отвечает 0: служба отработала, коммит её не исправит."""
+    judge = _SCRIPTS / "check-external-callers.py"
+    try:
+        done = subprocess.run([sys.executable, str(judge), "--службы"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as error:
+        return [f"{ROOT_DEBT}: службы не осмотрены: {error}"]
+    if "[внешние вызовы]" not in done.stdout:   # итог судья печатает всегда; код 1 — беды не root
+        return [f"{ROOT_DEBT}: службы не осмотрены (код {done.returncode}): {done.stderr.strip()[-300:]}"]
+    return [line.strip() for line in done.stdout.splitlines() if ROOT_DEBT in line]
+
+
 def root_part_left() -> list[str]:
-    """Всё, что довезёт только root-часть установки: её места в /etc и недостающие пакеты."""
-    return root_part_gaps() + prerequisite_gaps()
+    """Всё, что довезёт только root: её места в /etc, недостающие пакеты и службы на прежнем файле."""
+    return root_part_gaps() + prerequisite_gaps() + root_debts()
 
 
 def _schedule_gaps(etc: Path) -> list[str]:
@@ -540,6 +556,7 @@ def main(argv: list) -> int:
         if итог.get("поставлено"):   # новые ключи образца — забота обновления, не человека (слово владельца 10.12)
             итог["ключи настроек"] = config_backfill.after_install(КОРЕНЬ, итог.get("архив раскладки"),
                                                                    _позвать_писателя_тревог)
+            _signal_install_troubles(итог.get("доустановка"))
             итог["ключ выпуска"] = _with_key_gap(_pin_release_key())
         report = _report_install(итог, before, said, math.ceil((time.monotonic() - started) / 60))
         print(f"[обновление] отчёт установки хозяину: {report or 'отправлен'}")
