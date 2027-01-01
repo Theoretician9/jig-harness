@@ -188,7 +188,9 @@ typical_background_start() { # $1=сборка
     TYPICAL_BG_OUT=$(mktemp -t publish-typical-XXXXXX); CLEANUP_DIRS+=("$TYPICAL_BG_OUT")
     say "замок 6г · старт $(date -Is)"
     train_stage 6г начало
-    { lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1; bg_rc=$?
+    # Стенд идёт здесь мимо пула: пока жив этот процесс, пул держит долю выпуска. Нет метки — стенд идёт и так.
+    { release_local release_mark_take "$BASHPID" 2>/dev/null || true
+      lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1; bg_rc=$?
       # Секунды шагов стенда — в строку конца стадии: журнал поезда видит, где ушло время.
       mapfile -t stage_fields < <(sed -n 's/^замок 6г · типовая копия: шаг «\([^»"]*\)» — \([0-9]*\) с$/шаг \1\n\2/p' "$TYPICAL_BG_OUT")
       train_stage 6г конец "$bg_rc" "${stage_fields[@]}"

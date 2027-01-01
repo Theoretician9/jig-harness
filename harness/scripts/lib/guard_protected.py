@@ -461,7 +461,10 @@ _PARALLEL_VALUED = frozenset({"-j", "--jobs", "-P", "-n", "-N", "-L", "-a", "-I"
 def _run_by_xargs(argv: list[str], source: str, place: str | None) -> tuple[list[str], str | None]:
     """(команда, которую запустит xargs: вместо метки или в конце — слово со входа; её каталог)."""
     parallel = os.path.basename(argv[0]) == "parallel"
-    if parallel and set(_SOURCES) & set(argv):          # входа не читает: цели названы в команде, её судит _run_by
+    listed = next((i for i, word in enumerate(argv) if word in _SOURCES), None) if parallel else None
+    if listed is not None and argv[listed].startswith("::::"):          # цели — строки файла: их, как и вход, не видно
+        argv, source = argv[:listed], "${__stdin}"
+    elif listed is not None:          # входа не читает: цели названы в команде, её судит _run_by
         return ["echo"], place
     options, inner = _split_options(argv[1:], _PARALLEL_VALUED if parallel else _XARGS_СО_ЗНАЧЕНИЕМ)
     flags = dict(options)

@@ -846,6 +846,14 @@
     класс: C2
   "scripts/test_disk_report.py":
     класс: D
+  "scripts/disk-owners.py":
+    класс: C2
+  "scripts/lib/disk_owners.py":
+    класс: C2
+  "scripts/test_disk_chain.py":
+    класс: D
+  "scripts/test_disk_owners.py":
+    класс: D
   "scripts/tmp-sweep.py":
     класс: C3
     причина: "удаляет файлы из /tmp (И-1): боевой ход только на стенде со своим TMPDIR"

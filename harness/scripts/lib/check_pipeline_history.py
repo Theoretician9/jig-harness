@@ -213,10 +213,9 @@ def _judge_history(only=()) -> int:
 
 def _все_карточки() -> list:
     """Все карточки карты — чтобы найти задачу любого статуса, не только wip."""
-    import yaml
     try:
-        данные = yaml.safe_load((БУМАГИ / "dev-map.yaml").read_text(encoding="utf-8"))
-    except (OSError, ValueError, ImportError):
+        данные = _разбор_карты((БУМАГИ / "dev-map.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return []
 
     # Слой (product | infra | platform) объявлен у ЛИНИИ карты, а не у карточки,

@@ -429,6 +429,42 @@ def _changed_after_question(goal: str) -> str:
     return f"{why}\n  Спросить заново: python3 scripts/protected-delete.py --спросить <полный путь цели>"
 
 
+def _volumes_changed(goal: str) -> str:
+    """Почему «Да» на снос томов не о тех, что есть сейчас: за сутки имя мог занять новый том, а в прежний — записать."""
+    import delete_consent
+    import disk_owners
+    import docker_road
+    import shutil
+    command = door_subjects.VOLUME_SUBJECT.fullmatch(goal)["command"].split() if goal.startswith("docker-volumes:") else []
+    if command[:3] != ["docker", "volume", "rm"] or not shutil.which("docker"):
+        return ""
+    names = [word for word in command[3:] if word != "-f"]
+    try:
+        done = docker_road.run(("volume", "inspect", "--format", "{{.CreatedAt}}\t{{.Mountpoint}}", *names), 3)
+        if done.returncode and "no such volume" not in done.stderr.lower():
+            return "docker не ответил: те ли это тома, не доказано"
+        rows = [row.split("\t") for row in done.stdout.splitlines() if row]
+        if not rows and done.returncode:
+            return ""                                     # стирать нечего
+        made, places = [datetime.datetime.fromisoformat(row[0]).timestamp() for row in rows], [row[1] for row in rows]
+        pressed = слово_вл.последнее_решение("удаление", goal)
+        asked = delete_consent.asked_at(слово_вл.носитель().папка, goal, pressed.get("nonce"))
+        if max(made) >= asked + 1:
+            return "том с этим именем создан после вопроса владельцу — спроси заново"
+        points = door_subjects.mount_points()
+        if points is None or any(disk_owners.inside(point, place) for point in points for place in places):
+            return "внутри тома подключён другой диск: снос стёр бы и его. Сперва отключи"
+        # Предел мал: у сторожа свой срок на всю команду.
+        written = disk_owners.changed_since(places, asked + 1, 3)
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return "docker не ответил: те ли это тома, не доказано"
+    except disk_owners.Unproven as беда:
+        return f"писали ли в том после вопроса, не доказано: {беда}"
+    except слово_вл.НетНосителя as беда:
+        return f"журнал согласий не прочитан: {беда}"
+    return "в том писали после вопроса владельцу — спроси заново" if written else ""
+
+
 def _кнопка_на_цель(есть_причина: bool, цель: str) -> tuple[dict | None, str]:
     """Дверь данных: «Да» КНОПКОЙ на realpath цели (owner_word.судить_кнопкой) плюс причина в команде.
 
@@ -444,6 +480,7 @@ def _кнопка_на_цель(есть_причина: bool, цель: str) ->
     if not открыто:
         return None, причина
     беда = "" if названный else _changed_after_question(предмет)
+    беда = беда or _volumes_changed(предмет)
     if беда:
         return None, беда
     ПРОПУЩЕНО_КНОПКОЙ[предмет] = причина
@@ -452,8 +489,9 @@ def _кнопка_на_цель(есть_причина: bool, цель: str) ->
 
 def _как_просить(корень: str) -> str:
     """Готовая просьба кнопки: хук-дверь сама не просит. Имя файла в секретах бывает ключом (И-3) — в отказе только корень."""
-    return ("  Кнопку просит оркестратор: python3 scripts/ask-consent.py --вид удаление --предмет-двери "
-            f"<полный путь цели под {корень}> --почему …")
+    return (f"  Кнопку просит оркестратор — одну на весь список, пути полные, под {корень}:\n"
+            "    python3 scripts/protected-delete.py <путь1> … <путьN> --спросить\n"
+            "  По «Да» та же команда без --спросить их и удалит.")
 
 
 def _след_пропуска() -> str | None:
@@ -575,7 +613,7 @@ def _may_reach(goal: str, place: str | None, roots: list[str]) -> bool:
 
 def unseen_goal_refusal(cmd: str, место: str | None = "") -> str | None:
     """Отказ удалению, чьей цели из команды не видно, а оказаться ею может защищённый путь (И-1)."""
-    roots = _защищённые_корни() if _ERASES_AT_ALL.search(cmd) and re.search(r"[$`]|\bxargs\b", cmd) else []
+    roots = _защищённые_корни() if _ERASES_AT_ALL.search(cmd) and re.search(r"[$`]|\b(?:xargs|parallel)\b", cmd) else []
     for _, argv, _, here, _ in _unfolded(cmd, место) if roots else ():
         goal = next((goal for goal in _цели_удаления(argv) if goal and _UNSEEN.search(goal) and _may_reach(goal, here, roots)), None) \
             if argv and os.path.basename(argv[0]) != "rmdir" else None

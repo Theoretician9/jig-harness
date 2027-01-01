@@ -156,8 +156,7 @@ def run_pre_commit(ctx: Context, where: Path, env: dict, report: Report, *mode: 
                 last_beat = now
             late = now - started > ctx.gates_timeout
             if late or yield_now():
-                os.killpg(gate.pid, signal.SIGKILL)
-                gate.wait()
+                kill_tree(gate)
                 if not late:
                     raise PackYields()
                 report.fields.update(причина="не дошли", ступень="pre-commit", красные=[])
@@ -231,24 +230,33 @@ def judged_by_master(ctx: Context, where: Path, env: dict, base: str, tip: str, 
                      yield_now=lambda: False):
     """Ветку, правящую суд, судит и версия master: собственную она могла отключить, а коммит помощника
     полного набора не гонит. Тело with — собственный суд; runner тем временем судит составной коммит.
-    Гейты, которых он не гонит, — здесь, а недоступен он — здесь все."""
+    Гейты, которых он не гонит, — здесь, а недоступен он — здесь все. Прощённая красная выбора (blameless)
+    сливает ветку, поэтому суда master не отменяет: она поднимается после него."""
     edited = judge_edits(ctx, base, tip, report)
     if not edited:
         yield
         return
-    subject, second, call = judge_commit(ctx, base, tip, edited), Report("-"), None
+    subject, second, call, forgiven = judge_commit(ctx, base, tip, edited), Report("-"), None, None
     with tempfile.TemporaryDirectory(prefix="mq-judge-") as out:
         if ctx.runner_address and "ворота" in ctx.runner_kinds:
             package = report.fields["пакет_судили"] or package_view(ctx, base, tip)
             call = ClientCall(*gates_args(where, base, subject, package), "--ступени", json.dumps(
                 [{"имя": "pre-commit", "потолок_с": ctx.gates_timeout}], ensure_ascii=False), "--итог-в", out,
                               env=runner_client_env(ctx, env))
+        _local.second = call
         try:
             yield
-        except BaseException:
-            if call:
-                stop_client(call)
-            raise
+        except BaseException as cut:
+            if isinstance(cut, Stop) and blameless(report.fields):
+                forgiven = cut
+            elif isinstance(cut, PackYields) and answered_red(call):
+                say(CUT_SHORT)    # собственный суд ветки оборван (leave_round), вердикт — ниже
+            else:
+                if call:
+                    stop_client(call)
+                raise
+        finally:
+            _local.second = None
         say("ветка правит суд: судит и версия master")
         try:
             code, stdout, stderr = await_client(ctx, call, yield_now) if call else (CLIENT_UNAVAILABLE, "", "")
@@ -269,6 +277,8 @@ def judged_by_master(ctx: Context, where: Path, env: dict, base: str, tip: str, 
             raise
         finally:
             git(where, "read-tree", "--reset", "-u", tip)
+        if forgiven:
+            raise forgiven
 
 
 def pick_checks(where: Path, spans: list, direct: bool = False) -> list[str]:
@@ -375,14 +385,12 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
                 heartbeat()
                 last_beat = now
             if yield_now():
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+                kill_tree(proc)
                 raise PackYields()
             if acquired is None and marker.exists():
                 acquired = now
             if (acquired or began + ceiling) + ceiling < now:
-                os.killpg(proc.pid, signal.SIGKILL)  # потолок
-                proc.wait()
+                kill_tree(proc)  # потолок
                 raise Stop(3, f"ворота выбора не дошли: дольше потолка {ceiling / 60:g} мин")
             time.sleep(0.2)
         # Прогон короче шага опроса: метку место поставило, а цикл её не застал — секунды без ожидания.
@@ -434,9 +442,10 @@ def master_memory_file(ctx: Context) -> Path:
     return ctx.log_dir / "mq-master-red.json"
 
 
-def master_verdicts(ctx: Context, where: Path) -> dict:
+def master_verdicts(ctx: Context, where: Path, greens: bool = False) -> dict:
     """Запомненные итоги, чьих файлов master с узнавания не трогал: выбор очереди по диапазону
-    узнавание..master их не называет. Якорь живых — нынешний master. where стоит на base цепочки."""
+    узнавание..master их не называет. Якорь живых — нынешний master. where стоит на base цепочки.
+    Сверка — полный выбор, больше минуты: пока красных в памяти нет, она нужна лишь красной ветке (greens)."""
     try:
         memory = json.loads(master_memory_file(ctx).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -445,6 +454,8 @@ def master_verdicts(ctx: Context, where: Path) -> dict:
     # Перенос на новый sha срок не продлевает: «когда» — час узнавания, а не переноса.
     memory = {name: v for name, v in memory.items()
               if time.time() - v.get("когда", 0) <= ctx.master_memory_ttl}
+    if not greens and not any(v["красна"] for v in memory.values()):
+        return {}
     kept = {}
     for anchor in {v["sha"] for v in memory.values()}:
         try:
@@ -469,9 +480,11 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
     (ложная красная master только строже: флейк ветки тогда красный). Возврат — красные выбора,
     красные и на master."""
     reds = [n for n in report.fields["красные"] if n in report.fields["выбор"]]
+    if set(reds) - set(known):
+        git(where, "read-tree", "--reset", "-u", "master")
+        known = known or master_verdicts(ctx, where, greens=True)
     unknown = [n for n in reds if n not in known]
     if unknown:
-        git(where, "read-tree", "--reset", "-u", "master")
         output, rest = master_on_runner(ctx, where, env, unknown)
         if rest:
             output += run_in_slot(where, rest, {**env, "HARNESS_GATES_NO_RECHECK": "|".join(rest),

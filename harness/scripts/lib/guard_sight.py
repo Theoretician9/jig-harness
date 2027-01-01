@@ -247,7 +247,7 @@ def _targets_at_sight(word: str, here: list[str], values: list[str]) -> list[str
 
 # Цель берётся не словом: rm $(…), xargs rm, переменная из подстановки, кроме mktemp. find -L уходит по ссылкам, куда — надо обойти.
 _ERASER_AT_SIGHT = re.compile(r"\b(?:rm|unlink|shred)\b")
-_TAKES_GOAL_AT_SIGHT = ((_ERASER_AT_SIGHT, re.compile(r"\$\(|`")), (re.compile(r"\bxargs\b"), _ERASER_AT_SIGHT))
+_TAKES_GOAL_AT_SIGHT = ((_ERASER_AT_SIGHT, re.compile(r"\$\(|`")), (re.compile(r"\b(?:xargs|parallel)\b"), _ERASER_AT_SIGHT))
 _TAKEN_AT_SIGHT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?(?:\$\(|`)(?!\s*mktemp\b)|\b(?:read|mapfile|readarray|printf)\s+(?:-\w+\s+)*([A-Za-z_]\w*)")
 _GIVEN_AT_SIGHT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=|\bfor\s+([A-Za-z_]\w*)")
 _CHAINED_AT_SIGHT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?\$\{?([A-Za-z_]\w*)")       # D=$OPTARG: не видно и D

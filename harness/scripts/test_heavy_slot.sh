@@ -6,7 +6,7 @@
 # Двери мутаций: HEAVY_SLOT_SH — обёртка; HEAVY_SLOT_GATES, HEAVY_SLOT_PRECOMMIT,
 # HEAVY_SLOT_ACCEPTANCE — вызывающие, которые обязаны идти через пул; HEAVY_SLOT_PUBLISH —
 # выпуск, который ставит метку (и), HEAVY_SLOT_RELEASE_LIB — её библиотека.
-# --только-память — один случай (ц); --только-короткие — (ч) и (ш).
+# --только-память — один случай (ц); --только-короткие — (ч) и (ш); --только-выпуск — (щ).
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
@@ -231,6 +231,114 @@ owner_gone_cases() {
     drop_run
     rm -f "$EVENTS"
 }
+
+mark_release() { bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$1"; }
+mark_local() { bash -c 'source "$1"; release_local release_mark_take "$2"' _ "$RELEASE_LIB" "$1"; }
+holder_of() { cut -d' ' -f3- "$T/log/heavy-slots/$1.who" 2>/dev/null; }
+alive_for() { sleep 900 >/dev/null 2>&1 & PIDS+=("$!"); printf -v "$1" '%s' "$!"; }  # $1 = имя переменной для pid
+end_pid() { kill -KILL "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
+start_probe() {  # доводы — команда; ставит PROBE
+    setsid bash "$SLOT" -- "$@" </dev/null >/dev/null 2>"$T/probe.err" &
+    PROBE=$!
+    PIDS+=("$PROBE")
+}
+wait_held() {  # ждёт, пока место возьмёт pid $1
+    local _
+    for _ in $(seq 1 100); do grep -q "^$1 " "$T"/log/heavy-slots/[12].who 2>/dev/null && return; sleep 0.2; done
+    echo "  ПЛОХО стенд: $1 не взял место" >&2
+}
+
+release_idle_cases() {
+    echo "(щ) выпуск идёт: места закрыты, только пока у него местная работа"
+    # БОЛЬНОЙ СЛУЧАЙ: ворота выпуска шли на втором сервере, два места стояли пустыми, 13 проб ждали до часа.
+    local release work first second _
+    unset HEAVY_SLOTS HEAVY_SLOT_RELEASE_SHARE
+    printf 'HEAVY_SLOTS=2\nHEAVY_SLOT_RELEASE_SHARE=2\n' > "$HARNESS_CONF"
+    alive_for release
+    mark_release "$release"
+    timeout 20 bash "$SLOT" -- true 2>/dev/null
+    case_check "(щ) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, местной работы нет — проба идёт сразу" 0 "$?"
+
+    start_probe sleep 900; first=$PROBE; wait_held "$first"
+    start_probe sleep 900; second=$PROBE; wait_held "$second"
+    start_probe true; wait_tickets 1
+    HARNESS_RELEASE_PID="$release" timeout 20 bash "$SLOT" -- echo заявка-выпуска >/dev/null 2>&1
+    case_check "(щ) БОЛЬНОЙ СЛУЧАЙ: выпуск пришёл, все места заняты пробами — идёт сразу, на своё место" \
+        "0 echo заявка-выпуска " "$? $(holder_of r1)"
+    sleep 3
+    case_check "(щ) проба места выпуска не берёт — ждёт" 1 "$(live_tickets)"
+    kill -KILL -- "-$first" "-$second" 2>/dev/null
+    wait_tickets 0
+
+    alive_for work
+    mark_local "$work"
+    start_probe true; wait_tickets 1
+    sleep 4
+    case_check "(щ) местная работа выпуска идёт — проба ждёт и говорит почему" "1 1" \
+        "$(live_tickets) $(grep -c 'идёт выпуск' "$T/probe.err")"
+    end_pid "$work"
+    case_check "(щ) местная работа кончилась, выпуск ещё идёт — ждущая проба пошла" снят "$(gone "$PROBE")"
+    end_pid "$PROBE"
+
+    # Стенд поезда и наборы двери выката разом: у каждой работы своё слово.
+    local other
+    alive_for other; mark_local "$other"
+    alive_for work; mark_local "$work"
+    start_probe true; wait_tickets 1
+    end_pid "$work"
+    sleep 4
+    case_check "(щ) две местные работы: кончилась одна — вторая места держит" 1 "$(live_tickets)"
+    end_pid "$other"
+    case_check "(щ) кончились обе — ждущая проба пошла" снят "$(gone "$PROBE")"
+    end_pid "$PROBE"
+
+    alive_for work
+    mark_local "$work"
+    case_check "(щ) слова кончившихся работ убраны" 1 "$(ls "$HARNESS_RELEASE_MARK".local* | wc -l)"
+    start_probe true; wait_tickets 1
+    sleep 2
+    printf 'HEAVY_SLOTS=2\nHEAVY_SLOT_RELEASE_SHARE=1\n' > "$HARNESS_CONF"
+    case_check "(щ) долю убавили в harness.conf — ждущая проба её перечитала и пошла" снят "$(gone "$PROBE")"
+    end_pid "$PROBE"
+    end_pid "$work"
+
+    # Памяти хватает на одну: выпуск ждёт одну идущую пробу и проходит раньше пришедшей до него.
+    memory 1000
+    start_probe sleep 900; first=$PROBE; wait_held "$first"
+    start_probe bash -c 'echo проба >> "$1"' _ "$T/release-order"; wait_tickets 1
+    HARNESS_RELEASE_PID="$release" start_probe bash -c 'echo выпуск >> "$1"; sleep 1' _ "$T/release-order"
+    wait_tickets 2
+    sleep 3
+    case_check "(щ) памяти нет — ждут и проба, и выпуск" 2 "$(live_tickets)"
+    kill -KILL -- "-$first" 2>/dev/null
+    for _ in $(seq 1 100); do [ "$(cat "$T/release-order" 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.2; done
+    case_check "(щ) память освободилась — выпуск раньше пробы, пришедшей до него" "выпуск проба" \
+        "$(paste -sd' ' "$T/release-order" 2>/dev/null)"
+    memory 64000
+    end_pid "$release"
+    # Пережил свой выпуск: место выпуска нужно следующему, а общие заняты.
+    HEAVY_SLOTS=1 start_probe sleep 900; first=$PROBE; wait_held "$first"
+    HEAVY_SLOTS=1 HARNESS_RELEASE_PID="$release" timeout 5 bash "$SLOT" -- true 2>/dev/null
+    case_check "(щ) выпуска нет, а потомок жив — места выпуска не берёт, ждёт как все (timeout 124)" 124 "$?"
+    kill -KILL -- "-$first" 2>/dev/null
+    rm -f "$HARNESS_RELEASE_MARK" "$HARNESS_RELEASE_MARK".local*
+    printf 'HEAVY_SLOTS=2\n' > "$HARNESS_CONF"
+
+    # Поезд сам говорит, что стенд типовой копии (6г) идёт здесь: слово живо, пока жив стенд.
+    case_check "(щ) 6г поезда — местная работа, пока идёт" "идёт кончилась" "$(TMPDIR="$T" bash -c '
+        . "$1"; . "$2/lib/publish_typical.sh"; CLEANUP_DIRS=(); seen=$3
+        say() { :; }; train_stage() { :; }; typical_red_stops_gates() { :; }
+        lock_typical_copy() { release_local release_mark_owner >/dev/null && echo идёт > "$seen"; }
+        typical_background_start сборка; sleep 3  # без wait: поезд забирает итог стенда только после ворот
+        cat "$seen"; release_local release_mark_owner >/dev/null || echo кончилась' _ "$RELEASE_LIB" "$HERE" "$T/typical" 2>/dev/null | paste -sd' ')"
+}
+
+if [ "${1:-}" = --только-выпуск ]; then
+    export HEAVY_SLOT_MEMINFO="$T/meminfo"
+    memory 64000
+    release_idle_cases
+    finish
+fi
 
 if [ "${1:-}" = --только-короткие ]; then
     export HEAVY_SLOT_MEMINFO="$T/meminfo"
@@ -457,6 +565,7 @@ sleep 60 >/dev/null 2>&1 &
 REL=$!
 PIDS+=("$REL")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL"
+mark_local "$REL"  # у выпуска местная работа: доля держится
 case_check "(и) метка выпуска: pid выпуска в первом поле" "$REL" "$(cut -d' ' -f1 "$HARNESS_RELEASE_MARK" 2>/dev/null)"
 HEAVY_SLOTS=2 timeout 8 bash "$SLOT" -- true 2>"$T/rel.err"
 case_check "(и) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, места свободны — новая заявка ждёт (timeout 124)" 124 "$?"
@@ -477,7 +586,7 @@ case_check "(и) и событие heavy.slot-overflow" 1 "$(grep -c '"heavy.slo
 bash -c 'source "$1"; release_mark_drop' _ "$RELEASE_LIB"
 case_check "(и) снятие не своим процессом — метка цела" 1 "$([ -s "$HARNESS_RELEASE_MARK" ] && echo 1 || echo 0)"
 # Тот же pid, другое время старта: pid выпуска занят новым процессом — выпуска нет.
-printf '%s 1\n' "$REL" > "$HARNESS_RELEASE_MARK"
+printf '%s 1\n' "$REL" | tee "$HARNESS_RELEASE_MARK" > "$HARNESS_RELEASE_MARK.local-$REL"
 HEAVY_SLOTS=2 timeout 20 bash "$SLOT" -- true
 case_check "(и) pid метки занят другим процессом (время старта не то) — выпуска нет" 0 "$?"
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL"
@@ -585,6 +694,7 @@ sleep 60 >/dev/null 2>&1 &
 REL2=$!
 PIDS+=("$REL2")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL2"
+mark_local "$REL2"  # у выпуска местная работа: доля держится
 case_check "(л) стенд: метка выпуска — pid своего выпуска" "$REL2" "$(cut -d' ' -f1 "$HARNESS_RELEASE_MARK" 2>/dev/null)"
 rm -f "$EVENTS"
 HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
@@ -710,17 +820,18 @@ case_check "(о) держатель убит — место 1 свободно, 
 echo "(п) выпуск держит свою долю пула, а не весь пул"
 # БОЛЬНОЙ СЛУЧАЙ 13.12: ход поезда 15:18–17:07 закрыл пул целиком — при 6 местах три стояли
 # пустыми, а пробы помощников и очереди ждали «идёт выпуск» почти 2 ч. Доля выпуска —
-# HEAVY_SLOT_RELEASE_SHARE (2) верхних мест; прочие места остаются общими. Стенд: 3 места.
+# HEAVY_SLOT_RELEASE_SHARE (2) верхних мест, пока у него местная работа; прочие — общие. Стенд: 3 места.
 sleep 60 >/dev/null 2>&1 &
 REL3=$!
 PIDS+=("$REL3")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL3"
+mark_local "$REL3"  # у выпуска местная работа: доля держится
 who_has() { grep -l -- "$1" "$T"/log/heavy-slots/*.who 2>/dev/null | sed 's@.*/@@' | paste -sd' '; }
 HEAVY_SLOTS=3 timeout 20 bash "$SLOT" -- echo метка-п-общая 2>"$T/p.err" >/dev/null
 case_check "(п) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, общее место свободно — заявка идёт сразу (код 0)" 0 "$?"
 case_check "(п) общая заявка взяла общее место 1, не долю выпуска" "1.who" "$(who_has метка-п-общая)"
 HEAVY_SLOTS=3 HARNESS_RELEASE_PID="$REL3" timeout 20 bash "$SLOT" -- echo метка-п-выпуск >/dev/null
-case_check "(п) потомок выпуска идёт сразу и берёт место своей доли (2), а не общее" "0:2.who" "$?:$(who_has метка-п-выпуск)"
+case_check "(п) потомок выпуска идёт сразу и берёт своё место (r1), а не общее" "0:r1.who" "$?:$(who_has метка-п-выпуск)"
 HEAVY_SLOTS=3 setsid bash "$SLOT" -- sleep 30 </dev/null >/dev/null 2>&1 &
 PHOLDER=$!
 PIDS+=("$PHOLDER")
@@ -953,5 +1064,6 @@ wait_tickets 0
 
 short_first_cases
 owner_gone_cases
+release_idle_cases
 
 finish

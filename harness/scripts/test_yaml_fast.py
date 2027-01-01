@@ -170,6 +170,10 @@ def test_map_in_parts(yaml_fast) -> None:
         aliased = text.replace("title: \"Карточка 0:", "глубина: &d {к: 1}\n        title: \"Карточка 0:").replace(
             "title: \"Карточка 1:", "глубина: *d\n        title: \"Карточка 1:")
         check("якорь между карточками — обычный разбор, данные те же", plain(aliased), yaml_fast.load_map(aliased))
+        # Карточка вне lines[].tasks осталась бы номером, и гейт пайплайна не увидел бы её wip.
+        for name, other in (("под чужим ключом линии", text.replace("    tasks:\n", "    other:\n", 1)),
+                            ("в другом разделе", text + "extra:\n  - id: q\n    items:\n      - id: t.x\n        status: wip\n")):
+            check(f"карточки {name} — те же данные", plain(other), yaml_fast.load_map(other))
         with tempfile.TemporaryDirectory() as folder:
             memory = Path(folder) / "cards" / "map.json"
             check("с пустой памятью — те же данные", plain(text), yaml_fast.load_map(text, memory))

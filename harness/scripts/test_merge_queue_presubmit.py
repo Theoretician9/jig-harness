@@ -326,8 +326,13 @@ def case_mutation_red_on_master(tmp: Path) -> None:
     mq.commit_files(s.proj, {"scripts/tool.py": "x = 5\n"}, "master увёл код из-под мутации")
     branch, wt = s.tree("p8")
     s.change(wt, "scripts/tool.py", "x = 5\ny = 0\n", "ветка правит тот же файл")
-    code, data, _ = s.queue(branch, "--только-предпроверка", "--json")
-    mq.check("п8: код 0, отказов нет", (0, []), (code, presubmit_fields(data)))
+    code, data, out = s.queue(branch, "--только-предпроверка", "--json")
+    # Поломка: правка одной строки большого файла тянет сверку всех его мутаций — предел 300 с.
+    mq.check("п8: правка мимо текста мутации — запись не сверяется", (0, False), (code, "стоит и на master" in out))
+    s.change(wt, TABLE, s.read(TABLE) + "    заметка: ветка тронула запись\n", "ветка правит запись")
+    code, data, out = s.queue(branch, "--только-предпроверка", "--json")
+    mq.check("п8: запись тронута — сверена, беда master не в счёт", (0, [], True),
+             (code, presubmit_fields(data), "стоит и на master" in out))
 
 
 def case_clean(tmp: Path) -> None:
@@ -435,7 +440,7 @@ def case_package_twin_red_on_master(tmp: Path) -> None:
     s = package_stand(tmp, "p13")
     mq.commit_files(s.proj, {"scripts/tool.py": "x = 5\n"}, "master увёл код из-под мутации")
     branch, wt = s.tree("p13")
-    s.change(wt, "scripts/tool.py", "x = 5\ny = 0\n", "ветка правит тот же файл")
+    s.change(wt, TABLE, s.read(TABLE) + "    заметка: ветка тронула запись\n", "ветка правит запись")
     code, data, _ = s.queue(branch, "--только-предпроверка", "--json")
     mq.check("п13: код 0, отказов нет", (0, []), (code, presubmit_fields(data)))
 

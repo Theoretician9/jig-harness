@@ -568,14 +568,14 @@ def unspent(folder: Path, goal: str, since: float) -> list[str]:
     return [path for path in paths if spent.get(path, since - 1) < since]
 
 
-def refused_since(goal: str, since: float, carrier: Носитель | None = None) -> float | None:
-    """Когда нажато «Нет» на отдельный путь этого списка не раньше since — или None."""
-    if not delete_list.is_list(goal):
+def refused_since(goal: str, since: float, carrier: Носитель | None = None, itself: bool = False) -> float | None:
+    """Когда нажато «Нет» на отдельный путь этого списка (itself — на сам предмет) не раньше since — или None."""
+    if not itself and not delete_list.is_list(goal):
         return None
     folder = _взять(carrier).папка
     refused = [row for row in _решения_кнопок(folder / ЖУРНАЛ_КНОПОК)
                if row["событие"] == "нет" and row.get("вид", ВИД_ПО_УМОЛЧАНИЮ) == "удаление"]
-    marks = delete_list.last_marks(_list_paths(folder, goal), "цель", refused, _moment)
+    marks = delete_list.last_marks([goal] if itself else _list_paths(folder, goal), "цель", refused, _moment)
     return max((when for when in marks.values() if when >= since), default=None)
 
 

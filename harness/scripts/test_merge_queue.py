@@ -151,9 +151,10 @@ echo "только=$only" >> "$LOG_DIR/stub-gates-sh.log"
 echo "ключи=$*" >> "$LOG_DIR/stub-gates-args.log"
 # Чьё дерево судят (первая строка node_lib.py) и каким красным соло не нужен (М4).
 echo "без_соло=${HARNESS_GATES_NO_RECHECK:-}|узел=$(head -1 scripts/node_lib.py)" >> "$LOG_DIR/stub-no-recheck.log"
-# Сон — фоном в той же группе, pid в журнал: В3 судит, что потолок убил группу, а не один bash.
+# Сон — под timeout, как проверка у боевого gates_check.sh: он уходит в свою группу. pid в журнал: В3 судит,
+# что потолок снял и его, а не одну группу запуска.
 if [ -n "${MQ_STUB_GATES_SLEEP:-}" ]; then
-  sleep "$MQ_STUB_GATES_SLEEP" & echo $! > "$LOG_DIR/stub-gates-sleep.pid"; wait $!
+  timeout -k 5 "$MQ_STUB_GATES_SLEEP" sleep "$MQ_STUB_GATES_SLEEP" & echo $! > "$LOG_DIR/stub-gates-sleep.pid"; wait $!
 fi
 red=0
 fresh=0
@@ -5334,6 +5335,47 @@ def case_master_green_remembered(tmp: Path) -> None:
           {"проба-узла": {"sha": s.sha(), "красна": False}}, master_memory(s))
 
 
+SPANS_LOG_STUB = """import os
+import runpy
+import sys
+from pathlib import Path
+
+# Заглушка пишет диапазоны каждого своего запуска и отвечает настоящим выбором.
+if __name__ == "__main__":
+    spans = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--диапазон"]
+    with Path(os.environ["LOG_DIR"], "spans.log").open("a", encoding="utf-8") as log:
+        print(" ".join(spans), file=log)
+globals().update(runpy.run_path({real!r}, run_name=__name__))
+"""
+
+
+def memory_spans(tmp: Path, label: str, red: bool) -> tuple[int, int]:
+    """(код зелёной ветки, сколько раз выбор считан по диапазону «узнавание..master») при одном итоге в памяти."""
+    s = Stand(tmp / label)
+    queue = queue_with_stub_selection(tmp / f"{label}-копия", SPANS_LOG_STUB)
+    s.logs.mkdir(parents=True, exist_ok=True)
+    anchor = s.sha()
+    (s.logs / "mq-master-red.json").write_text(json.dumps(
+        {"проба-узла": {"sha": anchor, "красна": red, "когда": time.time() - 600}}, ensure_ascii=False), encoding="utf-8")
+    s.change(s.proj, "docs/заметка.md", "сдвиг master\n", "документ")
+    branch, wt = s.tree("p1")
+    s.change(wt, "a.txt", "a1\n")
+    code, _ = run_copy(s, queue, branch, "--json")
+    path = s.logs / "spans.log"
+    spans = path.read_text(encoding="utf-8").split() if path.exists() else []
+    return code, sum(span.startswith(anchor) for span in spans)
+
+
+def case_master_memory_green_is_lazy(tmp: Path) -> None:
+    """Память без красных master на зелёном круге не сверяется: сверка — ещё один полный выбор."""
+    # Одна зелёная запись в памяти стоила бы каждому кругу второго выбора, больше минуты, а нужна она
+    # только ветке со своей красной.
+    # Поломка: master_verdicts сверяет память всегда; или не сверяет и красную — master краснеет чужим соло.
+    print("М4-1л) зелёный итог master сверяется, только когда нужен")
+    check("М4-1л: в памяти зелёная — код 0, выбора по сдвигу master нет", (0, 0), memory_spans(tmp, "м41л", False))
+    check("М4-1л: в памяти красная — код 0, выбор по сдвигу master один", (0, 1), memory_spans(tmp, "м41л-к", True))
+
+
 def quarantine_queue(s: Stand, name: str, quarantined_on_branch: bool) -> tuple[int, dict, str]:
     """Ветка красит проба-узла; карантин стенда — на ветке (своя запись) или уже в master."""
     branch, wt = s.tree(name)
@@ -6303,6 +6345,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_master_red, case_master_green_remembered, case_queue_own_files,
          case_master_unrun_not_remembered, case_master_memory_expires,
          case_master_memory_full_run,
+         case_master_memory_green_is_lazy,
          # карантин master не пускает новую красную: красные до кода
          case_quarantine_new_red, case_quarantine_red_on_master,
          # отказ не по вине ветки (lq1): красные до кода

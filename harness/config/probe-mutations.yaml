@@ -552,6 +552,8 @@
     - 's@^    return срок if срок > 0 else СРОК_ПО_УМОЛЧАНИЮ$@    return СРОК_ПО_УМОЛЧАНИЮ@'
     - 's@Path(os.environ.get("HOST_INDEPENDENCE_MARK")@Path(None@'
     - 's@^    return отчёт(ВОРОТА, ДАННЫЕ, путь_метки_по_умолчанию())$@    return отчёт(ВОРОТА, ДАННЫЕ)@'
+    - 's@^            return отчёт(ВОРОТА, ДАННЫЕ, шард=круг)$@            return отчёт(ВОРОТА, ДАННЫЕ, путь_метки_по_умолчанию())@'
+    - 's@^    return max(1, min(задач, int(ворот)) if ворот.isdigit() else задач)$@    return max(1, задач)@'
     мутация_случай:
     - 'no_mark_full: базы нет — круг целиком'
     - 'week_passed_full: метке неделя — круг целиком'
@@ -572,6 +574,8 @@
     - 'clean_full_writes_mark: главный вход не пишет метку'
     - 'data_is_closure_leaf: замыкание читает внутрь данных'
     - 'data_is_closure_leaf: правка общего реестра гонит пробы'
+    - 'shard_circle: шард пошёл по метке вместо своей доли'
+    - 'shard_circle: дорожек больше, чем у ворот'
   scripts/./test_host_independence_scope.py:
     # gates.sh: условие HOST_INDEPENDENCE_CHECK у строки «хозяин машины».
     механизм: scripts/gates.sh
@@ -6847,8 +6851,57 @@
     - 's#^    return "\\n".join(\[\*env.values(), .*$#    return ""#;s#^                      link\["строка_на_вход"\] or "", piped\])$##'
     - 's#^    below = .*$#    below = []#'
     - 's#^    return _COMMENT_LINE\[comment\].*$#    return code#'
-    - 's#^        if code and _ERASES_IN_CODE.search(code) and .*$#        if False:#'
-    - 's#^    if any(_внутри(place or "/", root) or root in code for root in roots):$#    if any(root in code for root in roots):#'
+    - 's#^        if erases and code and _ERASES_IN_CODE.search(code) and .*$#        if False:#'
+    - 's#^    if any(_внутри(place or "/", root) or _path_named(root, code) for root in roots):$#    if any(_path_named(root, code) for root in roots):#'
+    - 's#^            if program := _writes_live_data(.*$#            if False:#;s#^                return _READ_ONLY_REFUSAL.*$#                pass#'
+    - 's#^        return _python_only_reads(code)$#        return True#'
+    - 's#^        return _awk_only_reads(code)$#        return True#'
+    - 's#^        return not any(_NODE_LOADS.*$#        return True#'
+    - 's#^        return bool(code) and not opened and .*$#        return True#'
+    - 's#_sigils_only_read(program, code) or program == "sqlite3" and _sql_only_reads(code)$#True or True#'
+    - 's#^    return all(isinstance(mode, ast.Constant) and .*$#    return True#'
+    - 's#_path_named(root, text) or _path_named(root, joined) or any#_path_named(root, text) or any#'
+    - 's#^    roots = \[root for root in roots if not any(_внутри(root, path) .*$#    pass#'
+    - 's#^    if listed is not None and argv\[listed\].startswith("::::"):.*$#    if False:#'
+    - 's#^    return next(filter(None, (foreign_code_refusal(inner, where) .*$#    return None#'
+    - 's#^    read_names = .*$#    read_names = set()#'
+    - 's#^    return not loose and not any(#    return not any(#'
+    - 's#^        elif isinstance(node, ast.MatchClass) and .*$#        elif False:#'
+    - 's#^    if any(isinstance(node, ast.Attribute) and node.attr == "O_RDONLY".*$#    if any(False and bool(node)#;s#^           or isinstance(getattr(node, "ctx", None), ast.Store) and .* for node in nodes):$#           for node in nodes):#'
+    - 's#^    if re.search(r.\\brequire\\s\*.*_NODE_NAMES_MODULES.*$#    if False:#'
+    - 's#^    if any(name in bound - known for name in .*$#    if False:#'
+    - 's#^    if any("\[" in part for part in pulled) or not _node_opens_to_read(.*$#    if False:#'
+    - 's# or script and words\[script - 1\].startswith("-")##'
+    - 's#return bool(code) and not opened and _sigils#return bool(code) and _sigils#'
+    - 's#^    code, before = re.sub(r"(,|.*$#    before = None#'
+    - 's# or start in paths and _part_inserted(part, start, text)##'
+    - 's# for word in re.findall(r"\[\\w.@+/-\]+", text) if "../" in word} if "../" in text else set()$# for word in ()}#'
+    - 's#_part_named(part, text, not at)#_part_named(part, text, False)#'
+    - 's#if not _SQL_READS_PRAGMA.fullmatch(line)\]#if True]#'
+    - 's#^    data = {root: _data_inside(root, .*$#    data = {root: [root] for root in roots}#'
+    - 's#^    return root in text and bool(.*$#    return root in text#'
+    - 's#^            elif not _new_code(entry.path):$#            elif False:#'
+    - 's#^                waiting.append(entry.path)$#                pass#'
+    - 's#^                database = _DATABASE_FILE.*$#                database = False#'
+    - 's# and name not in sys.modules and not any(hasattr(owner, name) for owner in known)##'
+    - 's#^            elif not _new_code(entry.path):$#            else:#'
+    - 's# or any(entry.name in _DATABASE_MARKS for entry in entries):$#:#'
+    - 's#^    return names if any(_SOURCE_FILE.fullmatch(.*$#    return names#'
+    - 's#^    return any(not name.rpartition(b"/").*$#    return any(True for name in inside)#'
+    - 's# or entry.is_symlink() and os.path.isdir(entry.path) and .*$#:#'
+    - 's#(?:-wal|-shm|-journal)?##'
+    - 's#version not in (2, 3, 4)#version not in (2, 3)#'
+    - 's#^    walked = _walked(named, place)$#    walked = set()#'
+    - 's# or _WALKS_SOURCE.search(text):$#:#'
+    - 's#^    named = _seen_from_host(named, place) if .*$#    pass#'
+    - 's#^    named = _LEFT_OUT.sub(.*$#    pass#'
+    - 's#|(?:(?<=\[(,!~&|{};=?:\\n\])|(?<=\\bprint)|(?<=\\breturn)|^)\[ \\t\]\*/#|/#'
+    - 's#^    if _NODE_TAGGED.search(bare) or #    if #'
+    - 's# if at >= keyed and key.fullmatch(word))$# if at == keyed)#'
+    - 's# or program == "perl" and _PERL_RUNS_REPLACEMENT.search(code):$#:#'
+    - 's#^    code = _SQL_COPIES_OUT.sub(.*$#    code = _SQL_COPIES_OUT.sub("select 1", code)#'
+    - 's#^    return bool(re.search(.*, bare.replace(.*$#    return False#'
+    - 's#^    named = "\\n".join(\[named, \*_behind_masks(.*$#    pass#'
     мутация_случай:
     - '&& rm -rf "$NEIZV"'
     - '&& rm -rf "$(pwd)/kopii"'
@@ -6878,6 +6931,55 @@
     - '# rm -rf и os.remove(f) здесь не нужны'
     - 'fs.rmSync('
     - 'python3 -c "import shutil; shutil.rmtree(''a'')"'
+    - 'os.O_WRONLY | os.O_TRUNC'
+    - 'io.FileIO('''
+    - 'awk ''{print > '
+    - 'fs.openSync('''
+    - 'sysopen(F, '
+    - 'fopen('''
+    - 'mode=''r+b'')'
+    - ''' + '''
+    - 'tarfile.open('''
+    - 'parallel rm -rf :::: /tmp/spisok'
+    - 'echo "$(python3 -c '
+    - 'while read f; do python3 -c '
+    - 'P.replace(P('
+    - 'case object(write_text=u)'
+    - 'os.O_RDONLY = 577'
+    - 'Object.values(require(''fs''))'
+    - 'const F = (() => 1)'
+    - 'o[''fl'' + ''ag'']'
+    - 'ruby -r fileutils -e '
+    - 'perl -ne ''print'' ''>'
+    - "awk '{print $1,\n"
+    - '.format('''
+    - '&& python3 -c "open(''../'
+    - '&& python3 -c "open(''src/'
+    - 'PRAGMA integrity_check'
+    - '/kod && python3 -c "open(''src/a.py'''
+    - '/var/lib/zqxdef/a'
+    - '/kod/pgdata/f'', ''w'')'
+    - '/kod/src/redis/f'', ''w'')'
+    - '/kod/app.sqlite3'', ''w'')'
+    - 'self.os = self.system'
+    - '/kod/src/fresh/b.py'', ''w'')'
+    - '/kod/seed/base/1'', ''w'')'
+    - '/kod-baza/uploads/1'', ''w'')'
+    - '/kod/storage/1'', ''w'')'
+    - '/kod/linked/f'', ''w'')'
+    - '/kod/app.sqlite3-wal'', ''w'')'
+    - '/kod-v4/src/ab.py'', ''w'')'
+    - '/kod'').rglob(''*'')'
+    - 'Path(''.'').rglob(''*.py'')'
+    - '/kod:/a python:3 python3 -c "open(''/a/pg/base/1'
+    - '-not -path ''./data/*'
+    - 'awk ''{x = 4 / 2; print > FILENAME'
+    - 'F`return 1; '
+    - 'node -e "console.log(1)" -e '
+    - 'unlink $ARGV/e'
+    - '.backup /'
+    - 'if (1) /"/.test(1)'
+    - '/kod && perl -pi -e ''s/a/b/'' */base/1'
   scripts/hooks/test_guard_bash.py#train_wrapper:
     механизм: [scripts/lib/guard_syntax.py, scripts/lib/guard_places.py, scripts/lib/guard_consent.py]
     доказательство: python3 scripts/hooks/test_guard_bash.py --случай поезд
@@ -7227,7 +7329,7 @@
     - 's/^                   \*(_spec_danger(spec, files, scene) for .*$/                   ])/'
     - 's/^    if any(_touches(word, place, scene) or _BLOCK_DEVICE.match(word) for word in link\["пишет"\]):$/    if False:/'
     - 's/^    return \[part for word in words for part in .*$/    return []/'
-    - 's/^    return _PROTECTED if any(root in code for .*$/    return None/'
+    - 's/^    return _PROTECTED if any(_path_named(root, code) for .*$/    return None/'
     - 's/^    имена = {_имя_compose(и) for и in имена_продукта()} | _protected_projects()$/    имена = set()/'
     - 's/re.compile(r"(?<!<)<<-?/re.compile(r"<<-?/'
     - 's/^    scene.substitutions.extend(\(.*\))$/    scene.substitutions[:] = [\1]/'
@@ -7932,13 +8034,18 @@
     - 's/^    "нечитаема": Decision("весть", "метка нечитаема"),$/    "нечитаема": Decision("молчу", ""),/'
     - 's/^        print(f"весть: {verdict.reason}")$/        print(f"весть: {verdict.reason}"); write_mark(mark_file, pct)/'
     - 's/^    if verdict.kind == "молчу":$/    survey(cfg)\n    if verdict.kind == "молчу":/'
-    - 's/^        lines.append(f"Повторю через/        lines.append("docker system df:\\n" + subprocess.run(["docker", "system", "df"], capture_output=True, text=True).stdout)\n        lines.append(f"Повторю через/'
+    - 's/^    main, extra = advice(report, offers, now)$/    main, extra = advice(report, offers, now); main.append(subprocess.run(["docker", "system", "df"], capture_output=True, text=True).stdout)/'
     - 's/^    return int(words\[-1\]) if words and words\[-1\].isdigit() else 0$/    return 0/'
     - 's/^    prefix, note, sizes, late = ("sudo", "-n"), ""/    prefix, note, sizes, late = (), ""/'
     - 's/^            prefix, note = (), NOT_VISIBLE$/            prefix, note = (), ""/'
     - 's/^        mark_file.unlink(missing_ok=True)$/        pass/'
     - 's/now = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")/now = dt.datetime.now().isoformat(timespec="seconds")/'
     - 's/^    found = sorted(glob.glob(place)) if .*$/    found = [place]/'
+    - 's/^    if level > mark.level:$/    if False:/'
+    - 's/^    return \[name for name, image in rows if not DATABASE_IMAGE.*$/    return [name for name, _ in rows][:STOP_ROWS]/'
+    - 's/^             and not refused_lately(row\["subject"\], now)$/             and True/'
+    - 's/^            offers.pop()$/            offers = offers[:-1]; extra = []/;s/^    return compose(), offers$/    return compose(), report["offers"]/'
+    - 's/^        if not offers and level < 2:$/        if False:/'
     мутация_случай:
     - 'рост на 3 п.п. не весть — порог ≥ 4 (A2)'
     - 'повтор по «>» вместо «>=» — ровно repeat_h ч молчит (A3)'
@@ -7954,6 +8061,124 @@
     - 'перевзвод не снимает метку (A1)'
     - 'метка без пояса — читается нечитаемой, «молчу» не наступает (A1)'
     - 'маска пути не раскрывается — прогоны ворот в описи не названы (A20)'
+    - 'места на двое суток, а весть ждёт срока повтора (A23)'
+    - 'предложение остановить называет контейнер базы (A23)'
+    - 'совет, на который нажато «Нет», приходит снова (A24)'
+    - 'кнопка уходит на совет, которого нет в тексте (A24)'
+    - 'владельцу уходит весть без единого совета (A19)'
+  scripts/test_disk_chain.py:
+    механизм: scripts/disk-report.py
+    доказательство: python3 scripts/test_disk_chain.py
+    подмена: из-копии
+    мутация:
+    - 's/^        if verdict.returncode:$/        if False:/'
+    мутация_случай:
+    - 'исполнитель зовёт дверь и без «Да» (A25)'
+  scripts/./test_disk_chain.py:
+    механизм: harness/demons/disk-cleanup.sh
+    доказательство: python3 scripts/./test_disk_chain.py
+    подмена: из-копии
+    мутация:
+    - 's@^trap unfinished EXIT$@:@'
+    - 's@^            disk_task --key disk-cleanup:full "Диск всё ещё занят".*$@            : ;;@'
+    мутация_случай:
+    - 'уборка, упавшая до решения, молчит о полном диске (A26)'
+    - 'закрытая при полном диске карточка не заводится снова (A26)'
+  scripts/test_disk_owners.py:
+    # Опись советует удалять: каждая причина промолчать снимается по одной (И-1).
+    механизм: scripts/disk-owners.py
+    доказательство: python3 scripts/test_disk_owners.py
+    подмена: из-копии
+    мутация:
+    - 's/^        if days >= least:$/        if True:/'
+    - 's/ if spelled or linked else self.blind$/ if spelled else self.blind/'
+    - 's/^            return f"внутри база {inside.base}"$/            pass/'
+    - 's/^    if on_stand(root):$/    if False:/'
+    - 's/^            walk\["split"\]\[stuck\] = .*$/            walk["missed"].append(stuck); return/'
+    - 's/^    return os.getloadavg.* > per_core$/    return False/'
+    - 's/^        if copy_seal.is_whole(Path(path)):$/        if True:/;s/ or judge.door.list_refusal(paths, paths, judge.roots, judge.knobs)//'
+    - 's/^            if dirty.strip() or ahead.strip():$/            if False:/'
+    - 's/^        if inside.secret:$/        if False:/'
+    - 's/^        return "" if newer else "последняя копия своего рода"$/        return ""/'
+    - 's/^        return "сессия идёт" if .*$/        return ""/'
+    - 's/^        if sum(not same_files or has | torn <= other for other in newer) >= keep:$/        if len(newer) >= keep:/'
+    - 's/^        if anonymous and not inside.base:$/        if anonymous:/'
+    - 's/^            self.blind = str(err)$/            pass/'
+    - 's/"git", "--no-optional-locks", /"git", /'
+    - 's/ and size <= 2 \* kb and finished(other)$/ and size <= 2 * kb/'
+    - 's/^    return left <= .*$/    return True/'
+    мутация_случай:
+    - 'свежее ничьё советуется удалить (O2)'
+    - 'сайт за ссылкой советуется удалить (O3)'
+    - 'каталог с базой внутри советуется удалить (O3)'
+    - 'проба уборки обходит настоящий диск (O8)'
+    - 'тяжёлое место не делится, опись его теряет (O5)'
+    - 'обход идёт на занятом сервере (O6)'
+    - 'без целых свежих копий советуется удалить старые (O10)'
+    - 'каталог с незакоммиченной работой советуется удалить (O15)'
+    - 'каталог с секретом внутри советуется удалить (O18)'
+    - 'последняя копия своего рода советуется удалить (O19)'
+    - 'рабочий каталог живой сессии советуется удалить (O20)'
+    - 'ночи без дампа заменяют последнюю, где он есть (O23)'
+    - 'безымянный том с базой тонет в общей кнопке (O21)'
+    - 'чужие процессы не видны, а место советуется удалить (O24)'
+    - 'опись переписывает индекс чужого git (O29)'
+    - 'брошенная копия заменяет последнюю своего рода (O28)'
+    - 'новейшие копии испортились, а старые удаляются (O28)'
+  scripts/./test_disk_owners.py:
+    механизм: scripts/protected-delete.py
+    доказательство: python3 scripts/./test_disk_owners.py
+    подмена: из-копии
+    мутация:
+    - 's/^    if not listed and not door_subjects/    if False and not door_subjects/'
+    - 's/^    return no_copy_left(\[path\], roots, knobs) if night else ""$/    return ""/'
+    - 's/^    return points is None or any(.*$/    return False/'
+    - 's/^    user = neighbor.модуль("disk-owners").user_now.*$/    user = ""/'
+    - 's/^        if mount_of(place) != home:$/        if False:/'
+    - 's/ if listed or shown else ""$/ if listed else ""/'
+    - 's/^        след({\*\*row, "ts": now_iso(), "итог": f"стирание сорвалось.*$/        pass/'
+    - 's/^    if torn:$/    if False:/'
+    мутация_случай:
+    - 'дверь берёт любой путь вне корней, а не только названный описью (O12)'
+    - 'последняя целая ночная копия удаляется по «Да» (O13)'
+    - 'подключённый внутри диск стирается вместе с каталогом (O16)'
+    - 'место, занятое после «Да», удаляется (O17)'
+    - 'диск, подключённый во время стирания, стирается (O26)'
+    - 'снятое новой описью место удаляется, хотя его берёт контейнер (O25)'
+    - 'обрыв стирания в след не попадает (O27)'
+    - 'повтор списка молчит о недостёртом (O27)'
+  scripts/././test_disk_owners.py:
+    механизм: scripts/lib/disk_owners.py
+    доказательство: python3 scripts/././test_disk_owners.py
+    подмена: из-копии
+    мутация:
+    - 's/^        return "берёт контейнер"$/        return ""/'
+    - 's/^    return "открыто программой" if .*$/    return ""/'
+    - 's/^        raise Unproven("docker не ответил")$/        return []/'
+    - 's/^    _code, found = _output(_root_prefix(), look, /    _code, found = _output((), look, /'
+    мутация_случай:
+    - 'каталог, смонтированный в контейнер, советуется удалить (O3)'
+    - 'каталог открытого процесса советуется удалить (O3)'
+    - 'молчащий docker читается как «никто не держит» (O4)'
+    - 'без root чужие процессы сходят за отсутствующие (O24)'
+  scripts/./././test_disk_owners.py:
+    механизм: scripts/lib/guard_data.py
+    доказательство: python3 scripts/./././test_disk_owners.py --случай O22
+    подмена: из-копии
+    мутация:
+    - 's/^    беда = беда or _volumes_changed(предмет)$/    pass/'
+    - 's/ if written else ""$/ if False else ""/'
+    мутация_случай:
+    - 'том, созданный после вопроса, стирается прежним «Да» (O22)'
+    - 'том, в который писали после вопроса, стирается прежним «Да» (O22)'
+  scripts/././././test_disk_owners.py:
+    механизм: scripts/disk-report.py
+    доказательство: python3 scripts/././././test_disk_owners.py --случай O25
+    подмена: из-копии
+    мутация:
+    - 's/^             and untouched(row))$/             )/'
+    мутация_случай:
+    - 'записанное после описи предлагается удалить (O25)'
   scripts/./test_disk_report.py:
     # Уборка как носитель тревоги: перевзвод, вывод, недоставка, лимит, выключатель шага 10.
     механизм: harness/demons/disk-cleanup.sh
@@ -7963,7 +8188,7 @@
     - 's/^        if \[ -e "\$HEARTBEAT_DIR\/disk-alert" \]; then$/        if false; then/'
     - 's/"\$\*" || true; }$/"$*"; }/'
     - 's/^                say "оповещение НЕ доставлено — весть отложена до следующего прогона"$/                python3 "$REPORT" --отправлено --занято "$NOW_PCT"; say "оповещение НЕ доставлено — весть отложена до следующего прогона"/'
-    - 's/^        3:молчу\*)     say "\${first#молчу: }" ;;$/        3:молчу*)     say "${first#молчу: }"; tg_send "$DECISION" ;;/'
+    - 's/^        3:молчу\*)     say "\${first#молчу: }"$/        3:молчу*)     say "${first#молчу: }"; tg_send "$DECISION"/'
     - 's/^if \[ "\$TMP_SWEEP_ENABLED" = 1 \]; then$/if true; then/'
     # Шаг 10в — снимки ворот (уборка /tmp).
     - 's/^    if \[ "$DRY_RUN" != 1 \]; then$/    if true; then/'
@@ -10610,8 +10835,8 @@
     доказательство: bash scripts/test_watchers_wave2.sh --сторож disk-cleanup
     подмена: HARNESS_DISK_CLEANUP
     мутация:
-    - 's@ "$text" --task disk-cleanup:full --вид авария >/dev/null@ "$text" --вид авария >/dev/null@'
-    - 's@^                tg_send "Автоуборка отработала@                "$PROJECT_DIR/scripts/tg_send.sh" "Автоуборка отработала@'
+    - 's@^            disk_task --key disk-cleanup:full "Диск занят после уборки" .*сейчас\." || true$@            :@'
+    - 's@^                disk_task --key disk-cleanup:full "Диск занят, а решение тревоги сломано" .*$@                :@'
     - 's@^        pogasit_disk$@        :@'
     - 's@перевзведена"; pogasit_disk ;;$@перевзведена" ;;@'
     - 's@--resolve disk-cleanup:full || true; }$@--resolve disk-cleanup:full; }@'
@@ -15032,6 +15257,17 @@
     - 'д3) соло с OOM зелёное'
     - 'а) образ частей остаётся на диске'
     - 'в6) у красного набора не сказано, что повтора упавших не было'
+  # Дверь выката при идущем выпуске: её здешние наборы держат долю мест сами.
+  scripts/test_door_checks_parts.sh#foreign-release:
+    механизм: scripts/lib/door_checks_parts.sh
+    доказательство: bash scripts/test_door_checks_parts.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    release_local release_mark_take "\$\$" || true .*$@    :@'
+    - 's@^    \[ "\${STACK_CHECK_HOLD_SLOTS:-}" != 1 \] || release_local release_mark_drop$@    :@'
+    мутация_случай:
+    - 'з2: идёт и выпуск, и местный набор двери — новой заявке места нет (20 с)'
+    - 'з: по концу снята и метка здешней работы'
   # С10-F: Набор второго сервера через служебный API.
   scripts/test_door_checks_remote_api.sh:
     механизм: [scripts/lib/door_checks_api.sh, scripts/lib/door_checks_memo.sh, scripts/lib/door_checks_run.sh]
@@ -20601,6 +20837,19 @@
     - 'М4-1с: протухший (3 ч из 2) — ветка с соло, узнавание заново, «когда» свежее'
     - 'М4-1с: свежий (1 ч из 2) — узнавания нет, «когда» прежнее'
     - 'М4-1с: протухший (3 ч из 2) — ветка с соло, узнавание заново, «когда» свежее'
+  # Зелёный итог master сверяется, только когда нужен красной ветке; красный — на каждом круге.
+  scripts/test_merge_queue.py#master-memory-lazy:
+    механизм: scripts/lib/merge_queue_gates.py
+    доказательство: env MQ_CASES=case_master_memory_green_is_lazy,case_master_green_remembered python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if not greens and not any(v\["красна"\] for v in memory.values()):$@    if False:@'
+    - 's@^    if not greens and not any(v\["красна"\] for v in memory.values()):$@    if not greens:@'
+    - 's@^        known = known or master_verdicts(ctx, where, greens=True)$@@'
+    мутация_случай:
+    - 'М4-1л: в памяти зелёная'
+    - 'М4-1л: в памяти красная'
+    - 'М4-1з: обе ветки с соло, master гонялся один раз без соло'
   # Сдвиг master файлом «судит полный прогон» сбрасывает память итогов: пустой выбор — не «не тронут».
   scripts/test_merge_queue.py#master-memory-full-run:
     механизм: scripts/lib/merge_queue_gates.py
@@ -20920,11 +21169,13 @@
     - 's@"входы проб", "новый файл"))@"входы проб"))@'
     - 's@"--diff-filter=AR", span\]@"--diff-filter=A", span]@'
     - 's@^    if lost:$@    if False:@'
+    - 's@^    return f in inputs\["added"\] and any(.*$@    return f in inputs["added"] and bool(patterns)@'
     мутация_случай:
     - '4 полный выбор, ветка добавила файл'
     - '1 БОЛЬНОЙ: --прямые, ветка добавила файл'
     - '2 --прямые, ветка переименовала файл'
     - '5 ключ без проверки'
+    - '8 БОЛЬНОЙ: ветка paper'
   # Боевой список новые_файлы_судят: — данные, поэтому мутируется копия release-train.yaml.
   scripts/test_select_checks_added.py#live-list:
     механизм: harness/config/release-train.yaml
@@ -20968,14 +21219,12 @@
     - 's@\*\*({} if train else train_data@**({} if False else train_data@'
     - 's@v\[-MEDIAN_OF_LAST:\]@v@'
     - 's@if all(s in measured for s in own)@if any(s in measured for s in own)@'
-    - 's@DOOR_DEFAULT.findall(TRAILING_COMMENT.sub("", text))@DOOR_DEFAULT.findall(text)@'
-    - 's@endswith(f"/{folder}/{tail}")} or fits$@endswith(f"/{tail}")}@'
-    - 's@if len(same) == 1 or f in fits:$@if True:@'
     - 's@if f not in key_files and not (f == GATES@if not (f == GATES@'
-    - 's@|\\{\[^{}\\n\]\*\\})+)@)+)@'
     - 's@^    placed = placed_by_heavy(.*$@    placed = {}@'
     - 's@stand_subjects, imports_too=False)@stand_subjects)@'
     - 's@if check.name in placed and (heavy or .*$@if check.name in placed:@'
+    - 's@^    stand_copies.drop_shared_doors(.*$@@'
+    - 's@^    if gone:$@    if False:@'
     мутация_случай:
     - '1 БОЛЬНОЙ: --прямые берёт'
     - '2 тяжёлая без замера'
@@ -20987,14 +21236,35 @@
     - '4а входы_проб_очереди'
     - '2г медиана'
     - '2д шард без замера'
-    - '1 БОЛЬНОЙ: --прямые берёт'
-    - '6 тёзка в подкаталоге'
-    - '5 тёзка рядом с пробой'
     - '7 файл ключей'
-    - '1 БОЛЬНОЙ: --прямые берёт'
     - '8в БОЛЬНОЙ: тяжёлая кладёт'
     - '8г импорт положенного файла'
     - '8е БОЛЬНОЙ: дольше порога'
+    - '13 БОЛЬНОЙ: правлена чужая запись'
+    - '20 ключ без проверки'
+  # Разбор двери подмены: комментарий, тёзки по пути и вложенная подстановка.
+  scripts/lib/stand_copies.py#doors:
+    механизм: scripts/lib/stand_copies.py
+    доказательство: python3 scripts/test_select_checks_doors.py
+    подмена: из-копии
+    мутация:
+    - 's@DOOR_DEFAULT.findall(TRAILING_COMMENT.sub("", text))@DOOR_DEFAULT.findall(text)@'
+    - 's@endswith(f"/{folder}/{tail}")} or fits$@endswith(f"/{tail}")}@'
+    - 's@if len(same) == 1 or f in fits:$@if True:@'
+    - 's@|\\{\[^{}\\n\]\*\\})+)@)+)@'
+    - 's@^            touched = touched_records(diffs_of(f)) if marks else \[\]$@            touched = []@'
+    - 's@^        if before\[0\] != after\[0\]:$@        if False:@'
+    - 's@^        old, new = Counter(before\[1:\]), Counter(after\[1:\])$@        old, new = Counter(before[2:]), Counter(after[2:])@'
+    - 's@^                same = twins\[Path(f).name\] | {f}$@                same = twins[Path(f).name] | {*files}@'
+    мутация_случай:
+    - '1 БОЛЬНОЙ: --прямые берёт'
+    - '6 тёзка в подкаталоге'
+    - '5 тёзка рядом с пробой'
+    - '1 БОЛЬНОЙ: --прямые берёт'
+    - '14 правлена строка своей записи'
+    - '16 правка вне записей'
+    - '16а БОЛЬНОЙ: чужая запись вставлена'
+    - '23 БОЛЬНОЙ: файл переехал'
   # Правило «кладёт в стенд»: новый импорт положенного поимённо файла берёт пробу и в --прямые;
   # дольше порога и без замера — называются.
   scripts/test_select_checks_stands.py:
@@ -21007,12 +21277,14 @@
     - 's@in names for name in after - before):$@in names for name in after):@'
     - 's@^                found\[f\] = True$@                found = {f: True}@'
     - 's@"судит обходом", "входы проб", "новый файл"@"входы проб", "новый файл"@'
+    - 's@= {} if direct else call_graph(@= call_graph(@'
     мутация_случай:
     - '2 БОЛЬНОЙ: новый импорт'
     - '11 на пороге'
     - '3 импорт переставлен'
     - '8а пачка из двух диапазонов'
     - '14 БОЛЬНОЙ: файл обойдённого каталога'
+    - '19 БОЛЬНОЙ: --прямые'
   scripts/lib/stand_copies.py#imports:
     механизм: scripts/lib/stand_copies.py
     доказательство: python3 scripts/test_select_checks_stands.py
@@ -23226,6 +23498,74 @@
     мутация_случай:
     - 'т12: base = HEAD ветки, а не master'
     - 'т12: base в строке журнала есть'
+  # Второй сервер красен на pre-commit — круг обрывается: и местная часть выбора, и собственный суд ветки под судом master.
+  scripts/test_merge_queue_fail_fast.py#cut-short:
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_gates.py, scripts/lib/merge_queue_runner.py]
+    доказательство: python3 scripts/test_merge_queue_fail_fast.py --случай case_kinds
+    подмена: из-копии
+    мутация:
+    - 's@^    return must_yield(ctx) or cancelled() or answered_red(.*$@    return must_yield(ctx) or cancelled()@'
+    - 's@^            here = run_here_part(ctx, where, env, spans, plan, lambda: yield_now() or answered_red(call),$@            here = run_here_part(ctx, where, env, spans, plan, yield_now,@'
+    - 's@^        call.red = any(.*$@        call.red = True@'
+    - 's@^        call.proc.terminate()$@        pass@'
+    - 's@^                doomed += \[int(child) for child in .*$@                pass@'
+    мутация_случай:
+    - '(к1ж) круг оборван, а не доведён'
+    - '(к1д) круг оборван, а не доведён'
+    - '(к1е) код 3, красна местная'
+    - '(к1ж) долгое задание снято на runner'
+    - '(к1д) проверка здесь снята'
+  # Прощённая красная выбора сливает ветку: суд master обязан быть дослушан до неё.
+  scripts/test_merge_queue_fail_fast.py#master-after-forgiven:
+    механизм: scripts/lib/merge_queue_gates.py
+    доказательство: python3 scripts/test_merge_queue_fail_fast.py --случай after_forgiven
+    подмена: из-копии
+    мутация:
+    - 's@^            if isinstance(cut, Stop) and blameless(report.fields):$@            if False:@'
+    мутация_случай:
+    - '(к1з) суд master красен'
+  # Пачка после обрыва: отказана одна виновная, соседи судимы полностью и слиты.
+  scripts/test_merge_queue_fail_fast.py#cut-pack:
+    механизм: scripts/lib/merge_queue_runner.py
+    доказательство: python3 scripts/test_merge_queue_fail_fast.py --случай cut_pack
+    подмена: из-копии
+    мутация:
+    - 's@^        call.red = any(step\["имя"\] == "pre-commit" and step\["код"\] for step in steps)$@        call.red = False@'
+    мутация_случай:
+    - '(к1и) долгая проверка виновной не доведена'
+  # Снятие прогона: потомок в своей сессии тоже снят.
+  scripts/test_merge_queue_fail_fast.py#kill-tree:
+    механизм: scripts/lib/merge_queue_context.py
+    доказательство: python3 scripts/test_merge_queue_fail_fast.py --случай kill_tree
+    подмена: из-копии
+    мутация:
+    - 's@^    for pid in doomed:$@    for pid in doomed[:1]:@g'
+    мутация_случай:
+    - '(к1к) потомки сняты'
+  # Предпроверка сверяет только мутации, чей текст правка задела: файл в диффе — ещё не повод.
+  scripts/test_merge_queue_presubmit.py#texts-moved:
+    механизм: scripts/lib/merge_queue_presubmit.py
+    доказательство: python3 scripts/test_merge_queue_presubmit.py --случай mutation
+    подмена: из-копии
+    мутация:
+    - 's@^    return done.returncode != 0 or done.stdout != lines$@    return True@'
+    - 's@^    return done.returncode != 0 or done.stdout != lines$@    return False@'
+    мутация_случай:
+    - 'п8: правка мимо текста мутации — запись не сверяется'
+    - 'п6: код 3'
+  # Какие записи берёт предпроверка: встречные мутации, удалённый файл механизма, «мутация_файл» инварианта.
+  scripts/test_merge_queue_fail_fast.py#picked:
+    механизм: scripts/lib/merge_queue_presubmit.py
+    доказательство: python3 scripts/test_merge_queue_fail_fast.py --случай mutation_picked
+    подмена: из-копии
+    мутация:
+    - 's@, "-e", "t hit")\]$@)]@'
+    - 's@^    if rev(project, f"{tree}:{path}") is None:$@    if False:@'
+    - 's@item.get("мутация_файл") or item.get("файл"@item.get("файл"@'
+    мутация_случай:
+    - 'п6б: код 3'
+    - 'п6в: код 3'
+    - 'п6г: код 3'
   # Прощённая красная master — весть смене сразу, повтор только после нового узнавания, неотданную досылает дежурный.
   scripts/test_merge_queue_red_master.py#shift-told:
     механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_watch.py]
@@ -23642,6 +23982,17 @@
     - 'Ж (и) docs/приёмка/ в ключе, но не под память/: итог не взят'
     - 'Ж (а) после A — коммит добавленной строки .tasks-triaged: итог взят'
     - 'Ж (м) после A — зелёная полная на sha чужой ветки, затем служебный коммит: итог взят'
+  # Карта разбирается заново: память карточек снята; карта рабочего дерева читается мимо неё.
+  scripts/test_pipeline_trailer_card.py#map-once:
+    механизм: [scripts/lib/check_pipeline_history.py, scripts/lib/check_pipeline_map.py]
+    доказательство: python3 scripts/test_pipeline_trailer_card.py --случай карта
+    подмена: из-копии
+    мутация:
+    - 's@^    return yaml_fast.load_map(текст, .*$@    return yaml_fast.load(текст) or {}@'
+    - 's@^        данные = _разбор_карты(@        import yaml; данные = yaml.safe_load(@'
+    мутация_случай:
+    - 'Т-11 в карте сменилась одна карточка: суд прежний, вся карта заново не разбирается'
+    - 'Т-11 в карте сменилась одна карточка: суд прежний, вся карта заново не разбирается'
   # Гейт пайплайна судит крупную работу по карточке трейлера Dev-Map, а не по числу wip.
   scripts/test_pipeline_trailer_card.py:
     механизм: [scripts/check-pipeline.py, scripts/lib/check_pipeline_cards.py, scripts/lib/check_pipeline_commit.py, scripts/lib/check_pipeline_verdict.py]
@@ -23813,7 +24164,7 @@
     # дыры прошлого круга: по потолку убит один bash; место ждут без предела; потолок из ветки (Н-1)
     # «--поезд» в вызове выбора — не мутация: очередь зовёт без --всё, и флаг выбора не меняет
     # (правило 4 снято, К-1 вариант 2; сверка 20.11 на 7 файлах — выбор одинаков)
-    - 's@^                os.killpg(proc.pid, signal.SIGKILL)  # потолок$@                proc.kill()@'
+    - 's@^                kill_tree(proc)  # потолок$@                proc.kill()@'
     - 's@"scripts/heavy-slot.sh", "--не-дольше", str(int(place_wait) or 1), "--место-очереди", "--",@"scripts/heavy-slot.sh", "--место-очереди", "--",@'
     - 's@^    ceiling = selection_ceiling(project) \* 60$@    ceiling = selection_ceiling(where) * 60@'
     мутация_случай:
@@ -23982,7 +24333,7 @@
     - 's@ if label == "строкой-путём" else pattern@ if False else pattern@'
     - 's@^DEFAULT_CALL_DEPTH = 2$@CALL_DEPTH = 3@'
     - 's@^    ("кто зовёт", rule_called),$@@'
-    - 's@^    inputs\["calls"\] = call_graph(@    inputs["calls"] = {} if train else call_graph(@'
+    - 's@= {} if direct else call_graph(@= {} if direct or train else call_graph(@'
     - 's@who.без_слов(p.read_text(encoding="utf-8", errors="replace"), p.suffix)@p.read_text(encoding="utf-8", errors="replace")@'
     мутация_случай:
     - 'БОЛЬНОЙ: граф «кто зовёт» — файл через звено (глубина 2) выбирает проверку'
@@ -24216,21 +24567,21 @@
     - 's@grep -q .harness-checks\\\.slice. "\${HARNESS_CHECKS_SLICE_CGROUP_FILE@grep -q НЕТ-ТАКОГО "${HARNESS_CHECKS_SLICE_CGROUP_FILE@'
     - 's@^    \[ "\$waited" -gt "\${HEAVY_SLOT_WAIT_EVENT_S:-5}" \] || return 0$@    return 0@'
     - 's@"секунд=\$waited"@"секунд=0"@'
-    - 's@^SLOTS="\${HEAVY_SLOTS:-4}"$@SLOTS=4@'
+    - 's@^    SLOTS="\${HEAVY_SLOTS:-4}"$@    SLOTS=4@'
     - 's@^export HEAVY_SLOT_HELD=1$@:@'
     - 's@ -ge "\$MAX_WAIT" \]; then$@ -ge 99999 ]; then@'
     - 's@heavy.slot-overflow skipped@heavy.slot-overflow-x skipped@'
     - 's@^trap .kill -TERM "\$child" 2>/dev/null. TERM INT HUP$@:@'
     - 's@^exit "\$rc"$@exit 0@'
-    - 's@^    RELEASE=\$(release_mark_owner) && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] || RELEASE=""$@    RELEASE=""@'
-    - 's@ && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] || RELEASE=""$@ || RELEASE=""@'
-    - 's@идёт выпуск (pid \$RELEASE)@все места заняты@'
+    - 's@^    RELEASE=\$(release_mark_owner) || RELEASE=""$@    RELEASE=""@'
+    - 's@^    if \[ -n "\$RELEASE" \] && \[ "\$RELEASE" = "\${HARNESS_RELEASE_PID:-}" \]; then$@    if [ -n "$RELEASE" ]; then@'
+    - 's@идёт выпуск, его работа здесь@все места заняты@'
     - 's@for k in \${QUEUE_PLACE:+mq} \$pool; do@for k in $pool; do@'
     - 's@^timeout -k 10 "\$LIMIT" @@'
-    - 's@^        \[ -z "\$RELEASE" \] || open=\$COMMON$@        [ -z "$RELEASE" ] || open=0@'
-    - 's@^        \[ -z "\$RELEASE" \] || open=\$COMMON$@        :@'
-    - 's@^        pool="\$(seq "\$((COMMON + 1))" "\$SLOTS") \$(seq 1 "\$COMMON")"$@        pool=$(seq 1 "$SLOTS")@'
-    - 's@^SHARE="\${HEAVY_SLOT_RELEASE_SHARE:-2}"$@SHARE=0@'
+    - 's@^        \[ -z "\$LOCAL_WORK" \] || open=\$COMMON$@        [ -z "$LOCAL_WORK" ] || open=0@'
+    - 's@^        \[ -z "\$LOCAL_WORK" \] || open=\$COMMON$@        :@'
+    - 's@^        pool="\$(seq -f .r%g. 1 "\$SHARE") \$(seq 1 "\$SLOTS")"$@        pool=$(seq 1 "$SLOTS")@'
+    - 's@^    SHARE="\${HEAVY_SLOT_RELEASE_SHARE:-2}"$@    SHARE=0@'
     - 's@^    if \[ -n "\$SLOT" \] && \[ "\$MEM_MB" -gt 0 \] && ! memory_allows .*$@    if false; then@'
     - 's@^    \[ "\$held" -gt 0 \] && \(.*\)$@    \1@'
     - 's@^    \[ -n "\$MEM_FREE" \] || return 0$@    MEM_FREE=${MEM_FREE:-0}@'
@@ -24250,20 +24601,57 @@
     - '(е) событие heavy.slot-overflow'
     - '(з) TERM обёртке — её команда (sleep) тоже кончилась'
     - '(з) код команды 7 — код обёртки 7'
-    - '(и) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, места свободны — новая заявка ждёт (timeout 124)'
     - '(и) потомок выпуска (HARNESS_RELEASE_PID) берёт место сразу'
+    - '(и) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, места свободны — новая заявка ждёт (timeout 124)'
     - '(и) ждущая заявка говорит, что ждёт выпуск'
     - '(к) все места заняты — заявка с --место-очереди идёт сразу, код 0'
     - '(м) событие heavy.slot-timeout: место, команда, предел'
     - '(п) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, общее место свободно — заявка идёт сразу (код 0)'
     - '(п) общее место занято, доля выпуска свободна — общая заявка ждёт (timeout 124)'
-    - '(п) потомок выпуска идёт сразу и берёт место своей доли (2), а не общее'
+    - '(п) потомок выпуска идёт сразу и берёт своё место (r1), а не общее'
     - '(п) общее место занято, доля выпуска свободна — общая заявка ждёт (timeout 124)'
     - '(ц) БОЛЬНОЙ СЛУЧАЙ: три заявки по 2500 МБ при 3000 доступных — по одной, прошли все'
     - '(ц) памяти меньше заявки, мест никто не держит — заявка идёт'
     - '(ц) память не читается — судят только места'
     - '(ц) держатель своё уже занял (300 МБ из 200) — второй раз не вычитается'
     - '(ц) памяти нет дольше предела 3 с — заявка идёт, код 0'
+  # Общие места закрывает только здешняя работа выпуска, а не весь его ход.
+  scripts/test_heavy_slot.sh#release-idle:
+    механизм: scripts/heavy-slot.sh
+    доказательство: bash scripts/test_heavy_slot.sh --только-выпуск
+    подмена: HEAVY_SLOT_SH
+    мутация:
+    - 's@^        \[ -z "\$LOCAL_WORK" \] || open=\$COMMON$@        [ -z "$RELEASE" ] || open=$COMMON@'
+    - 's@^        \[ -z "\$LOCAL_WORK" \] || open=\$COMMON$@        :@'
+    - 's@^        pool="\$(seq -f .r%g. 1 "\$SHARE") \$(seq 1 "\$SLOTS")"$@        pool=$(seq 1 "$SLOTS")@'
+    - 's@^    read_places 2>/dev/null .*$@    :@'
+    - 's@^    put_ticket "\$((2 \* FIRST_S))" "" .*$@    put_ticket 0 ""@'
+    - 's@^    if \[ -n "\$RELEASE" \] && \[ "\$RELEASE" = "\${HARNESS_RELEASE_PID:-}" \]; then$@    if [ -n "${HARNESS_RELEASE_PID:-}" ]; then@'
+    мутация_случай:
+    - '(щ) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, местной работы нет — проба идёт сразу'
+    - '(щ) местная работа выпуска идёт — проба ждёт и говорит почему'
+    - '(щ) БОЛЬНОЙ СЛУЧАЙ: выпуск пришёл, все места заняты пробами — идёт сразу, на своё место'
+    - '(щ) долю убавили в harness.conf — ждущая проба её перечитала и пошла'
+    - '(щ) память освободилась — выпуск раньше пробы, пришедшей до него'
+    - '(щ) выпуска нет, а потомок жив — места выпуска не берёт, ждёт как все (timeout 124)'
+  scripts/test_heavy_slot.sh#release-idle-works:
+    механизм: scripts/lib/release_mark.sh
+    доказательство: bash scripts/test_heavy_slot.sh --только-выпуск
+    подмена: из-копии
+    мутация:
+    - 's@^        HARNESS_RELEASE_MARK="\$path.local-.*$@        HARNESS_RELEASE_MARK="$path.local-1"@'
+    - 's@^                rm -f "\$mark"$@                :@'
+    мутация_случай:
+    - '(щ) две местные работы: кончилась одна — вторая места держит'
+    - '(щ) слова кончившихся работ убраны'
+  scripts/test_heavy_slot.sh#release-idle-typical:
+    механизм: scripts/lib/publish_typical.sh
+    доказательство: bash scripts/test_heavy_slot.sh --только-выпуск
+    подмена: из-копии
+    мутация:
+    - 's@^    { release_local release_mark_take .*$@    {@'
+    мутация_случай:
+    - '(щ) 6г поезда — местная работа, пока идёт'
   scripts/test_heavy_slot.sh#gates:
     механизм: scripts/gates.sh
     доказательство: bash scripts/test_heavy_slot.sh
@@ -26654,6 +27042,61 @@
     - '(к1) среда задания'
     - '(л1) runner_here_names ⊇ все имена gates-live.yaml'
     - '(л2) remote_plan: ни одно из них не уходит на runner'
+  # Недельный прогон: срок, уступка, продолжение с места, «без итога — не зелёное», одна карточка.
+  scripts/test_weekly_gates.py:
+    механизм: scripts/weekly-gates.py
+    доказательство: python3 scripts/test_weekly_gates.py
+    подмена: из-копии
+    мутация:
+    - 's@time.time() - started >= EVERY_DAYS \* DAY$@False@'
+    - 's@^        if server_turn.holders(self.logs, server_turn.TRAIN):$@        if False:@'
+    - 's@^    ctypes.CDLL(None).prctl(1, signal.SIGTERM).*$@    pass@'
+    - 's@^            found\[name\] = \[UNCHECKED, "итог из кэша"\]$@            pass@'
+    - 's@^        run\["results"\].update(judged)$@        run["results"].update(judged); judged = {}@'
+    - 's@^            if done.returncode:$@            if False:@'
+    - 's@^        if self.names or self.state.get("overdue") or .*$@        if True:@'
+    - 's@^            part\["tries"\] += not away$@            part["tries"] += 2@'
+    - 's@^        sweep(self.dir)$@        pass@'
+    - 's@^        sweep(args.state)  # .*$@        pass@'
+    - 's@^        if time.time() - run\["started"\] >= EVERY_DAYS \* DAY:$@        if False:@'
+    - 's@^JOBS = 1  # .*$@JOBS = 4@'
+    - 's@^        return PART_SEC if SHARD.search(name) else UNKNOWN_SEC  # .*$@        return UNKNOWN_SEC@'
+    - 's@ " (обкатка", UNMEASURED)@ " (обкатка", GREEN)@'
+    - 's@^        if live_sha:  # .*$@        if False:@'
+    - 's@^        return "выключен"$@        return ""@'
+    - 's@^    if owner_pause.состояние()\[0\] != "нет":  # .*$@    if False:@'
+    - 's@^        return "«Стоп» владельца" if .*$@        return ""@'
+    - 's@^        if why := forbidden(self.names):$@        if why := "":@'
+    - 's@^                if not why and part\["where"\] != REMOTE and self.probe_waits(process.pid):$@                if False:@'
+    - 's@^            crowded = self.probe_waits()$@            crowded = False@'
+    - 's@^    except ValueError:$@    except ZeroDivisionError:@'
+    - 's@^        row.update({key: min(row\[key\], now) .*$@        pass@'
+    - 's@^        part\["not_before"\] = min(part\["not_before"\], now + PAUSE_SEC)$@        pass@'
+    мутация_случай:
+    - 'срок: 7,1 суток — пошёл'
+    - 'занято (TRAIN): ничего не отправлено, причина названа'
+    - 'клиент убитого захода снят'
+    - 'без итога: прогон не полон, все три названы'
+    - 'уступка: после поезда — остаток, сделанное не повторено'
+    - 'красные: писатель отказал — весть отложена, не потеряна'
+    - 'просрочка: тревога одна'
+    - 'недоступен: попытки не сожжены, прогон открыт'
+    - 'здешняя: уступка сняла и саму проверку'
+    - 'здешняя: сироту убитого захода следующий снял'
+    - 'не влезла: через неделю прогон закрыт неполным, имя названо'
+    - 'одной дорожкой: и там, и здесь'
+    - 'настоящие ворота: шард без замера — сам себе часть, а не минута'
+    - 'не измерено: прогон закрыт неполным, имена названы'
+    - 'коммит: у живой — свой, не срез'
+    - 'запрет (выключатель пуст): ни заданий, ни карточек'
+    - 'запрет (пауза): ни заданий, ни карточек'
+    - 'запрет («Стоп»): ни заданий, ни карточек'
+    - 'выключен посреди: заход кончен, часть снята'
+    - 'место пробе: здешняя часть снята'
+    - 'место пробе: пока ждёт — второй сервер идёт, здешняя нет'
+    - 'повреждено: заход цел, второго прогона нет'
+    - 'часы: начало в будущем — срок от нынешнего мига, прогон не начат'
+    - 'часы: отдых части — не дольше обычного'
   # Ворота пачки и ворота поезда — по очереди: ждёт один ход, уступает раз и без вины, срочная проходит.
   scripts/test_server_turn.py:
     механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_runner.py, scripts/lib/merge_queue_watch.py,
@@ -26758,9 +27201,9 @@
     - 's@^    alert("--key", OVERRUN_KEY,@    0 and alert("--key", OVERRUN_KEY,@'
     - 's@^                raise Unavailable("связь потеряна на прогоне")$@                pass@'
     - 's@^        waited = take_probe_place(d, run_id, req.place)$@        pass@'
-    - 's@is_gates = path.read_text(encoding="utf-8") == GATES$@is_gates = path.read_text(encoding="utf-8") != PROBE@'
-    - 's@^        if orphan(path.name):$@        if False:@'
-    - 's@^    return PROBE if req.tree else GATES$@    return PROBE@'
+    - 's@^    gates = owners.count(GATES)$@    gates = len(owners) - owners.count(PROBE)@'
+    - 's@^        if not orphan(path.name):$@        if True:@'
+    - 's@^    return PROBE if req.tree else .*$@    return PROBE@'
     - 's@^            fcntl.flock(lock, fcntl.LOCK_EX)$@            pass@'
     - 's@^        if left <= 0:$@        if True:@'
     - 's@^                raise TrainRunning(f"нет места @                raise Unavailable(f"нет места @'
@@ -26775,7 +27218,7 @@
     - 's@ or not TICKET_NAME.fullmatch(path.name):$@:@'
     - 's@^                report_aliens(line)$@                pass@'
     - 's@{0 if place.first else 1}-{came}@1-{came}@'
-    - 's@^        (pending_dir(d) / run_id).write_text(GATES, encoding="utf-8")$@        pass@'
+    - 's@^        (pending_dir(d) / run_id).write_text(owner_of(req), encoding="utf-8")$@        pass@'
     - 's@^            report_place("skipped", @            0 and report_place("skipped", @'
     - 's@^        cancel_orphans(d)  # клиент умер.*$@        pass@'
     - 's@^    pending.write_text(owner, encoding="utf-8")$@    pending.write_text(owner if owner == PROBE else "", encoding="utf-8")@'
@@ -26785,6 +27228,7 @@
     - 's@^        if signal.getsignal(number) is not signal.SIG_IGN: .*$@        if True:@'
     - 's@^        shutil.copy2(tree / git_out(tree, "rev-parse", "--git-path", "index"), f"{tmp}/index")$@        git_out(tree, "read-tree", "HEAD", env=env)@'
     - 's@\["nice", "-n", "19", \*step\["команда"\]\]@step["команда"]@'
+    - 's@ - owners.count(BACKGROUND), gates$@, gates@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -26848,6 +27292,7 @@
     - '(пул-nohup) закрытый терминал'
     - '(л-новый) новый файл'
     - '(л-nice) команда пробы'
+    - '(предел-фон) фоновые ворота мест'
   # Постановка на runner: временный отказ повторяется, второго задания и повтора отказа по существу нет.
   scripts/test_remote_run_fallback.py:
     механизм: scripts/remote-run.py

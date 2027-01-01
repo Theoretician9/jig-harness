@@ -108,7 +108,7 @@ def load_map(text: str, memory: Path | None = None) -> dict:
     """Данные карты задач, то же, что load(text), но разбираются только карточки не из памяти.
 
     Карта в 2,5 МБ стоит 4–10 с одного ядра, а меняется в ней карточка-другая. Любое сомнение
-    (другой отступ, якоря между карточками, сбой процесса) — обычный разбор всего текста.
+    (другой отступ, якоря между карточками, карточка вне lines[].tasks, сбой процесса) — обычный разбор всего текста.
     """
     pieces = CARD.findall(text)
     if len(pieces) < SMALL_MAP:
@@ -120,9 +120,13 @@ def load_map(text: str, memory: Path | None = None) -> dict:
     try:
         frame = load(CARD.sub(lambda _: f"      - {next(places)}\n", text))
         known.update(zip(new, parse_cards(list(new.values())), strict=True))
+        placed = 0
         for line in frame["lines"]:
             if line.get("tasks"):
                 line["tasks"] = [known[keys[n]] for n in line["tasks"]]
+                placed += len(line["tasks"])
+        if placed != len(pieces):
+            raise ValueError("карточка вне lines[].tasks осталась бы номером")
     except (yaml.YAMLError, OSError, RuntimeError, KeyError, IndexError, TypeError, ValueError):
         return load(text)
     if memory and new:

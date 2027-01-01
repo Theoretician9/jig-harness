@@ -20,6 +20,7 @@
 #   5. Чистит кеши пакетных менеджеров пользователя
 #   6. Снимает осиротевших помощников инструментария (см. шаг 6)
 #   7. Убирает отходы службы истории разговоров (каталоги задаются в harness.conf)
+#   11. Снимает опись «чьё место» (disk-owners.py): она только читает; лишнее из неё удаляет кнопка владельца
 #
 # Чего НЕ делает намеренно:
 #   - не трогает образы, на которых работают контейнеры
@@ -141,6 +142,8 @@ DISK_MAX_PCT="${DISK_MAX_PCT:-85}"
 DISK_TRIGGER_PCT="${DISK_TRIGGER_PCT:-80}"
 # На сколько пунктов ниже порога карточка о неснятом давлении гасится.
 PRESSURE_REARM_PP=5
+# С этой занятости владельцу пишут, даже когда предложить нечего (то же число — CRITICAL_PCT у disk-report.py).
+DISK_CRITICAL_PCT=95
 # Удаление в /tmp включается только данными: умолчание в коде тоже 0.
 TMP_SWEEP_ENABLED="${TMP_SWEEP_ENABLED:-0}"
 # Уборка docker и /var/tmp включена и без ключа: копия, чей конфиг старше ключа, иначе не
@@ -160,6 +163,9 @@ DOCKER_SWEEP_PROTECT="${DOCKER_SWEEP_PROTECT:-}"
 # Список СВОИХ (регулярка по compose-проекту или имени): пустой — боевой ход отказывает.
 DOCKER_SWEEP_OWN="${DOCKER_SWEEP_OWN:-}"
 DOCKER_IMAGE_KEEP_H="${DOCKER_IMAGE_KEEP_H:-168}"
+# Настройкой можно держать больше версий, но не меньше: работающая и два шага отката — предел защиты.
+DOCKER_KEEP_VERSIONS="${DOCKER_KEEP_VERSIONS:-3}"
+[[ "$DOCKER_KEEP_VERSIONS" =~ ^[0-9]{1,3}$ ]] && [ "$DOCKER_KEEP_VERSIONS" -ge 3 ] || DOCKER_KEEP_VERSIONS=3
 DOCKER_IMAGE_PRESSURE_H="${DOCKER_IMAGE_PRESSURE_H:-48}"
 DOCKER_STOPPED_KEEP_H="${DOCKER_STOPPED_KEEP_H:-24}"
 DOCKER_VOLUME_KEEP_DAYS="${DOCKER_VOLUME_KEEP_DAYS:-14}"
@@ -204,7 +210,7 @@ run() {
 LOCK_FILE="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/disk-cleanup.lock"
 mkdir -p "$(dirname "$LOCK_FILE")"
 exec 9>>"$LOCK_FILE"
-flock -n 9 || { say "прогон уже идёт (лок $LOCK_FILE) — выхожу"; exit 0; }
+LOCK_FREE=1; flock -n 9 || LOCK_FREE=0
 
 used_kb() { df --output=used / | tail -1 | tr -d ' '; }
 pct()     { df --output=pcent / | tail -1 | tr -d ' %'; }
@@ -214,6 +220,36 @@ alert_task() {
     [ -f "${PROJECT_DIR:-/nonexistent}/scripts/alert-task.py" ] || return 0
     python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1
 }
+# Замер занятого места: по нему весть считает, на сколько дней хватит диска.
+[ "$DRY_RUN" = 1 ] || python3 "$REPORT" --замер >/dev/null 2>&1 || say "замер места не записан: прогноз роста будет неполным"
+
+# Порядок действий смены: карточка называет его путём, слова в ней короче предела карты.
+DISK_ORDER="Порядок: harness/шаблоны-задач/disk-full.md. Опись: python3 scripts/disk-owners.py --показать. Безопасное убери сама, прочее — кнопкой владельца, подбери настройки уборки."
+disk_task() {  # --key <ключ> <заголовок> <что случилось>; открытую карточку повтор не плодит. 1 — задачи нет нигде
+    local rc=0
+    [ -f "${PROJECT_DIR:-/nonexistent}/scripts/alert-task.py" ] || { say "карточка о диске не заведена: нет alert-task.py"; return 1; }
+    # Линия — та, над которой смена работает: карточку неактивной линии будильник смене не называет.
+    alert_task "$1" "$2" --title "$3" --text "$DISK_ORDER $4" --line "${ACTIVE_LINE:-harness}" || rc=$?
+    [ "$rc" != 1 ] || { rc=0; alert_task "$1" "$2" --title "$3" --text "$DISK_ORDER $4" || rc=$?; }
+    [ "$rc" = 0 ] || say "карточка о диске не заведена сейчас (alert-task.py: код $rc; 4 — отложена в очередь)"
+    [ "$rc" = 0 ] || [ "$rc" = 4 ]
+}
+# Уборка, оборванная до решения тревоги, молчала бы о полном диске каждый час: под set -e её роняет любой
+# непредвиденный отказ шага.
+DECIDED=0
+unfinished() {
+    local rc=$? now_pct
+    [ "$DECIDED" = 0 ] && [ "$DRY_RUN" = 0 ] || return 0
+    now_pct=$(pct) || return 0
+    [ "${now_pct:-0}" -ge "$DISK_MAX_PCT" ] || return 0
+    disk_task --key disk-cleanup:full "Диск занят, а уборка не дошла до конца" "Занято ${now_pct}%, уборка оборвалась (код $rc), журнал disk-cleanup.log." || true
+}
+trap unfinished EXIT
+if [ "$LOCK_FREE" = 0 ]; then
+    say "прогон уже идёт (лок $LOCK_FILE) — выхожу"
+    exit 0
+fi
+
 pogasit_disk() { alert_task --resolve disk-cleanup:full || true; }
 
 # Метка почасового прогона СВОЯ и ставится ВСЕГДА, даже когда убирать нечего:
@@ -222,6 +258,13 @@ pogasit_disk() { alert_task --resolve disk-cleanup:full || true; }
 if [ "$BY_PRESSURE" = 1 ]; then
     touch "$HEARTBEAT_DIR/disk-pressure"
     NOW_PCT=$(pct)
+    # Быстрый рост виден раньше порога: к порогу разбираться было бы поздно.
+    if GROWTH=$(python3 "$REPORT" --рост 2>/dev/null); then
+        say "по давлению: диск быстро растёт: $GROWTH"
+        disk_task --key disk-cleanup:growth "Диск быстро растёт и скоро кончится" "Занято ${NOW_PCT}%. $GROWTH" || true
+    else
+        alert_task --resolve disk-cleanup:growth || true
+    fi
     if [ "$NOW_PCT" -lt "$DISK_TRIGGER_PCT" ]; then
         # Перевзвод тревоги — ДО раннего выхода: почасовой прогон видит спад первым.
         if [ -e "$HEARTBEAT_DIR/disk-alert" ]; then
@@ -234,6 +277,7 @@ if [ "$BY_PRESSURE" = 1 ]; then
         # Не на самом пороге: диск, колеблющийся около него, заводил бы новую карточку на каждом переходе.
         [ "$NOW_PCT" -gt $((DISK_TRIGGER_PCT - PRESSURE_REARM_PP)) ] \
             || alert_task --resolve disk-cleanup:pressure || true
+        DECIDED=1
         say "по давлению: занято ${NOW_PCT}% (порог ${DISK_TRIGGER_PCT}%) — убирать нечего"
         exit 0
     fi
@@ -554,9 +598,12 @@ sys.path.insert(0, sys.argv[2])
 import copy_layer
 d = copy_layer.load_registry('invariants', sys.argv[1])
 имена = {i.get('журнал') for i in d['инварианты'] if str(i.get('журнал','')).endswith('.log')}
-print('|'.join(sorted(re.escape(n) for n in имена if n)))" "$INV" "$HERE/../../scripts/lib" 2>/dev/null)
-    clean_old_except "$LOG_DIR" '*.log' "$LOG_KEEP" "8. логи харнеса" \
-        "guard_exceptions.log|install-.*\.log|rotation-forced\.log${KEEP_LOGS:+|$KEEP_LOGS}" 
+print('|'.join(sorted(re.escape(n) for n in имена if n)))" "$INV" "$HERE/../../scripts/lib" 2>/dev/null) || KEEP_LOGS="?"
+    # Без списка улик их не отличить от мусора: чистить нечем, но и уборку это не роняет.
+    if [ "$KEEP_LOGS" = "?" ]; then say "8. логи харнеса: список улик из $INV не прочитан — не чищу"
+    else clean_old_except "$LOG_DIR" '*.log' "$LOG_KEEP" "8. логи харнеса" \
+        "guard_exceptions.log|install-.*\.log|rotation-forced\.log${KEEP_LOGS:+|$KEEP_LOGS}"
+    fi
 else
     say "8. срок хранения логов не прочитался из $RETENTION — шаг пропущен"
 fi
@@ -688,7 +735,7 @@ if [ "$DOCKER_SWEEP_ENABLED" = 1 ] || [ "$DRY_RUN" = 1 ]; then
         [ "$BY_PRESSURE" = 1 ] && DOCKER_MODE="--давление"
         DOCKER_ARGS=("$DOCKER_MODE" --образы-ч "$DOCKER_IMAGE_KEEP_H"
                      --образы-давление-ч "$DOCKER_IMAGE_PRESSURE_H"
-                     --контейнеры-ч "$DOCKER_STOPPED_KEEP_H"
+                     --контейнеры-ч "$DOCKER_STOPPED_KEEP_H" --хранить-версий "$DOCKER_KEEP_VERSIONS"
                      --тома-дней "$DOCKER_VOLUME_KEEP_DAYS" --свои "$DOCKER_SWEEP_OWN"
                      --метки "$LOG_DIR/уборка-docker-метки.json")
         [ "$DOCKER_SWEEP_NETWORKS" = 1 ] && DOCKER_ARGS+=(--реестр "$RETENTION")
@@ -716,6 +763,8 @@ fi
 # --- итог ---------------------------------------------------------------------
 AFTER_KB=$(used_kb)
 FREED_MB=$(( (BEFORE_KB - AFTER_KB) / 1024 ))
+# Диск рос быстрее, чем шла уборка: освобождено ноль, а не «-0».
+[ "$FREED_MB" -gt 0 ] || FREED_MB=0
 say "=== уборка завершена: освобождено ${FREED_MB} МБ, занято $(pct)% ==="
 
 # Уборка по давлению, не снявшая давления, не «завершена»: место держит то, чего она не трогает.
@@ -725,8 +774,16 @@ if [ "$BY_PRESSURE" = 1 ] && [ "$DRY_RUN" = 0 ] && [ "$(pct)" -ge "$DISK_TRIGGER
     STUCK="давление не снято: занято $(pct)% при пороге ${DISK_TRIGGER_PCT}%, освобождено ${FREED_MB} МБ; ${BIGGEST}"
     say "по давлению: $STUCK"
     [ "$(pct)" -ge "$DISK_MAX_PCT" ] \
-        || alert_task --key disk-cleanup:pressure --title "Уборка по давлению не освобождает диск" --text "$STUCK" \
-        || say "карточка о давлении не заведена сейчас (alert-task.py: код $?; 4 — отложена в очередь)"
+        || disk_task --key disk-cleanup:pressure "Уборка по давлению не освобождает диск" "$STUCK" || true
+fi
+
+# ── Опись: чьё место ────────────────────────────────────────────────────────
+# Раз в сутки, по частям и только на спокойном сервере; весть ниже берёт готовое и сама не меряет.
+# В почасовой прогон опись попадает, лишь когда диску тесно: в норме хватает ночи.
+if [ "$DRY_RUN" = 0 ]; then
+    OWNERS_OUT=$(nice -n 19 ionice -c 3 python3 "$HERE/../../scripts/disk-owners.py" --обход 2>&1) \
+        || OWNERS_OUT="опись диска отказала (код $?): ${OWNERS_OUT:0:300}"
+    say "11. $OWNERS_OUT"
 fi
 
 # Оповещение владельцу. Успех только при ok:true (норма 01-SPEC §7). Отказ
@@ -736,7 +793,7 @@ tg_send() {
     local -x HARNESS_SENDER=harness/demons/disk-cleanup.sh
     local text="$1"
     if [ -x "${PROJECT_DIR:-/nonexistent}/scripts/tg_send.sh" ]; then
-        "$PROJECT_DIR/scripts/tg_send.sh" "$text" --task disk-cleanup:full --вид авария >/dev/null && return 0
+        "$PROJECT_DIR/scripts/tg_send.sh" "$text" --вид авария >/dev/null && return 0
         say "tg_send.sh отказал — оповещение не доставлено"
         return 1
     fi
@@ -759,32 +816,47 @@ tg_send() {
         --data-urlencode "text=$text" | jq -e '.ok == true' >/dev/null
 }
 
+# Разбирает диск смена, поэтому сперва карточка ей. Владельцу уходит только список с кнопками или срочное
+# (95 %): весть «занято, ждёт слова» работы не двигает.
 # Решение тревоги — у disk-report.py: одна весть на пересечение порога, повтор по
 # метке, перевзвод при спаде. Метка пишется только после того, как канал принял
 # весть: недоставленная обязана повториться.
 NOW_PCT=$(pct)
+DECIDED=1
+NO_TASK_TEXT="Автоуборка отработала, но диск всё ещё занят на ${NOW_PCT}%. Освободить удалось ${FREED_MB} МБ — нужен разбор вручную."
 if [ "$DRY_RUN" = 0 ]; then
     rc=0
     DECISION=$(python3 "$REPORT" --тревога --занято "$NOW_PCT" --освобождено "$FREED_MB" 2>&1) || rc=$?
     first=${DECISION%%$'\n'*}
     case "$rc:$first" in
         0:весть*)
+            disk_task --key disk-cleanup:full "Диск занят после уборки" "Занято ${NOW_PCT}% при пороге ${DISK_MAX_PCT}%. Список с кнопками владельцу уходит сейчас." || true
             say "ВНИМАНИЕ: после уборки занято ${NOW_PCT}% (порог ${DISK_MAX_PCT}%) — шлю оповещение (${first})"
             if tg_send "${DECISION#*$'\n'}"; then
                 python3 "$REPORT" --отправлено --занято "$NOW_PCT" >/dev/null 2>&1 || say "метка тревоги не записалась"
                 say "оповещение доставлено (ok:true)"
+                say "$(python3 "$REPORT" --кнопки 2>&1 | paste -sd';' || true)"
             else
                 say "оповещение НЕ доставлено — весть отложена до следующего прогона"
                 exit 1
             fi ;;
-        3:молчу*)     say "${first#молчу: }" ;;
+        4:задача*)
+            say "${first}: разбирает смена"
+            disk_task --key disk-cleanup:full "Диск занят после уборки" "Занято ${NOW_PCT}% при пороге ${DISK_MAX_PCT}%, владельцу предложить пока нечего." \
+                || { tg_send "$NO_TASK_TEXT" || exit 1; } ;;
+        3:молчу*)     say "${first#молчу: }"
+            # Закрытая карточка при полном диске — не конец работы: заводится новая; открытую повтор не плодит.
+            disk_task --key disk-cleanup:full "Диск всё ещё занят" "Занято ${NOW_PCT}% при пороге ${DISK_MAX_PCT}%, список владельцу уже ушёл." || true ;;
         3:перевзвод*) say "диск ниже порога, тревога перевзведена"; pogasit_disk ;;
         3:*)          [ "$NOW_PCT" -ge "$DISK_MAX_PCT" ] || pogasit_disk ;;
         *)
-            # Молчание при поломке хуже шума: прежняя весть, но только если диску правда тесно.
-            say "решение тревоги сломано — шлю прежнюю весть: ${first}"
+            # Поломку разбирает смена. Владельца поднимают диск, который вот-вот встанет, и задача, которую
+            # завести не удалось: иначе о полном диске не узнал бы никто.
+            say "решение тревоги сломано: ${first}"
             if [ "$NOW_PCT" -ge "$DISK_MAX_PCT" ]; then
-                tg_send "Автоуборка отработала, но диск всё ещё занят на ${NOW_PCT}%. Освободить удалось ${FREED_MB} МБ — нужен разбор вручную." || exit 1
+                raised=1
+                disk_task --key disk-cleanup:full "Диск занят, а решение тревоги сломано" "Занято ${NOW_PCT}%, disk-report.py отказал." || raised=0
+                [ "$raised" = 1 ] && [ "$NOW_PCT" -lt "$DISK_CRITICAL_PCT" ] || tg_send "$NO_TASK_TEXT" || exit 1
             fi ;;
     esac
 fi

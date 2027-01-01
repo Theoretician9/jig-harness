@@ -752,6 +752,8 @@ def train_place_cases(check, roots: list[Path]) -> None:
     full = [(alive, "проба")] * limit
     occupy(*[(alive, "проба")] * (quiet - 1))
     check("(предел-место) ворот нет, проб на одну меньше предела — идёт", (0, False), outcome(probes(st)))
+    occupy(*[(alive, "проба")] * (quiet - 1), (alive, "фон"))
+    check("(предел-фон) фоновые ворота мест пробам не убавляют", (0, False), outcome(probes(st)))
     occupy(*[(alive, "проба")] * quiet)
     sent = len(verb_ids(st, "прогнать"))
     refused = probes(st)
@@ -776,6 +778,15 @@ def train_place_cases(check, roots: list[Path]) -> None:
           (10, True), outcome(probes(st)))
     judge.terminate()
     judge.wait(HANG_SEC)
+    occupy()
+    quiet_judge = subprocess.Popen([*judge.args, "--фоном"], env=st.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + HANG_SEC
+    while not (marks := {path.read_text(encoding="utf-8") for path in where.iterdir()} - {""}) \
+            and quiet_judge.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.2)
+    check("(предел-фон-клиент) метку «фон» пишет сам клиент", {"фон"}, marks)
+    quiet_judge.terminate()
+    quiet_judge.wait(HANG_SEC)
     set_body(st)
     occupy(*full, (dead.pid, "ворота"))
     serve(st, отменить={"code": 255})  # иначе сироту снял бы этот же запуск до счёта
@@ -1124,6 +1135,7 @@ def main() -> int:
     check = cases.check
     roots: list[Path] = []
     alone = {"pool_cases": pool_cases, "line_cases": line_cases, "probe_place_cases": probe_place_cases,
+             "train_place_cases": train_place_cases,
              "secret_cases": secret_cases, "seconds_cases": seconds_cases}.get("".join(sys.argv[1:2]))
     if alone:
         try:

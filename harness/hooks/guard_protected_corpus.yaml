@@ -492,12 +492,12 @@ words_and_payloads:
 
     x ''@Y@/srv/shop-data/x''
 
-    E', ours: 0, why: чтение кодом}
+    E'}
 - {want: 2, cmd: 'node - <<''E''
 
     x ''@Y@/srv/shop-data/x''
 
-    E', ours: 0, why: чтение кодом}
+    E'}
 - {want: 0, cmd: rm -rf "$D"}
 - {want: 0, cmd: 'rm -rf "${D:?}"/*'}
 - {want: 0, cmd: 'sudo rm -rf "@Y@/srv/${X:?}"'}

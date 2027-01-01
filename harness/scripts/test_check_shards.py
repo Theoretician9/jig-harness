@@ -22,11 +22,11 @@ scripts/test_update_stale_question.py) и «очередь слияния» (scr
      разделы, gates.sh зовёт обе половины, и правка хука выбирает обе.
 
 Двери (мутации КОПИИ): SHARDS_SUITE_UPDATE, SHARDS_SUITE_QUEUE, SHARDS_SUITE_TRAIN,
-SHARDS_SUITE_SNAPSHOT — наборы; SHARDS_SELECT — select-checks.py; SHARDS_GATES — gates.sh;
+SHARDS_SUITE_SNAPSHOT, SHARDS_SUITE_HOST — наборы; SHARDS_SELECT — select-checks.py; SHARDS_GATES — gates.sh;
 GATES_CHECK_LIB — обёртка ворот; HARNESS_CHECK_SHARDS — путь данных, его читают выбор и обёртка
 (проба подставляет свои данные стенда).
 
-    python3 scripts/test_check_shards.py
+    python3 scripts/test_check_shards.py [--набор "<проверка>"]   # один набор, без выбора и обёртки
 Код 0 — договор держится; 1 — нет.
 """
 from __future__ import annotations
@@ -50,6 +50,7 @@ CHECKLIST = "чек-лист выпуска"
 HACKATHON = "хакатон"
 SNAPSHOT = "коммит судит снимок индекса"
 SNAPSHOT_FULL = f"{SNAPSHOT}: полный набор"
+HOST = "хозяин машины"
 SUITES = {
     ROLLBACK: os.environ.get("SHARDS_SUITE_UPDATE") or str(ROOT / "scripts/test_update_layout_rollback.py"),
     QUESTION: str(ROOT / "scripts/test_update_stale_question.py"),
@@ -57,6 +58,7 @@ SUITES = {
     TRAIN: os.environ.get("SHARDS_SUITE_TRAIN") or str(ROOT / "scripts/test_release_train.py"),
     CHECKLIST: str(ROOT / "scripts/test_publish_check_list.py"),
     HACKATHON: str(ROOT / "scripts/test_hackathon.py"),
+    HOST: os.environ.get("SHARDS_SUITE_HOST") or str(ROOT / "scripts/check-host-independence.py"),
     SNAPSHOT: os.environ.get("SHARDS_SUITE_SNAPSHOT") or str(ROOT / "scripts/test_pre_commit_snapshot.sh"),
 }
 SUITES[SNAPSHOT_FULL] = SUITES[SNAPSHOT]
@@ -256,7 +258,7 @@ def main() -> int:
     data = yaml.safe_load(DATA.read_text(encoding="utf-8")) or {}
     entries = {s.get("проверка"): s.get("число") for s in data.get("шарды") or []}
     want = {ROLLBACK: 5, QUESTION: 2, "очередь слияния": 4, TRAIN: 6, CHECKLIST: 4, HACKATHON: 2,
-            SNAPSHOT: 3, SNAPSHOT_FULL: 4}
+            SNAPSHOT: 3, SNAPSHOT_FULL: 4, HOST: 72}
     case(f"данные: шарды {want}, образец имени есть", entries == want
          and "{i}" in str(data.get("имя", "")) and "{проверка}" in str(data.get("имя", "")),
          f"{DATA}: {data}")
@@ -265,8 +267,11 @@ def main() -> int:
         return 1
     # Набор с числом 1 идёт целиком и договора --шард не обязан знать.
     for check, suite in SUITES.items():
-        if entries[check] > 1:
+        if entries[check] > 1 and (sys.argv[1:2] != ["--набор"] or check == sys.argv[2]):
             judge_suite(check, suite, entries[check])
+    if len(sys.argv) == 3 and sys.argv[1] == "--набор":
+        print(f"ШАРДЫ: {'зелёный' if not failed else 'КРАСНЫЙ'} (ок {len(passed)}, провалов {len(failed)})")
+        return 1 if failed else 0
     judge_snapshot_halves(SUITES[SNAPSHOT])
     judge_heavy(data)
     with tempfile.TemporaryDirectory(prefix="check-shards-") as raw:

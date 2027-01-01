@@ -326,12 +326,50 @@ def queue_cases():
                 "hr.w2 hr.w1", module.branch_trailers(where, tip))
 
 
+# Гейт под счётом: какие тексты карты прошли разбор YAML целиком.
+COUNTED = r"""
+import runpy, sys, yaml
+from pathlib import Path
+plain = yaml.load
+def load(stream, Loader):
+    text = stream if isinstance(stream, str) else stream.read()
+    if text.count("- id: hr.fill") > 100:
+        with open(sys.argv[0] + ".log", "a") as log: log.write("карта\n")
+    return plain(text, Loader=Loader)
+yaml.load = load
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def map_once_case():
+    """БОЛЬНОЙ СЛУЧАЙ: крупный коммит — 31 с процессора, из них 28 — разбор той же карты чистым Python."""
+    filler = [card(f"hr.fill{n}", "plan") for n in range(300)]
+    run([*five_wip(), *filler], "карта прочитана\n\nDev-Map: hr.w1\n")
+    filler[7] = card("hr.fill7", "done")
+    (REPO / "dev-map.yaml").write_text(map_text([*five_wip(), *filler]), encoding="utf-8")
+    (REPO / "app" / "map_once.py").write_text("z = 1\n" * 350, encoding="utf-8")
+    git(REPO, "add", "-A")
+    gate, message = REPO / "scripts" / "check-pipeline.py", WORK / "map-once.txt"
+    message.write_text("правка\n\nDev-Map: hr.w1\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, "-c", COUNTED, str(gate), "--commit-msg", str(message)],
+                          capture_output=True, text=True, timeout=180, cwd=REPO)
+    log = gate.with_name(gate.name + ".log")
+    whole = log.read_text(encoding="utf-8").count("карта") if log.exists() else 0
+    cases.check("Т-11 в карте сменилась одна карточка: суд прежний, вся карта заново не разбирается", (0, True, 0),
+                (done.returncode, "hr.w1: крупная" in done.stdout, whole))
+    git(REPO, "commit", "-qm", "карта сменилась")
+
+
 def main():
+    if sys.argv[1:] == ["--случай", "карта"]:
+        chosen = (build_repo, map_once_case)
+    else:
+        chosen = (gate_cases, handover_cases, memory_cases, queue_cases, map_once_case)
     try:
-        gate_cases()
-        handover_cases()
-        memory_cases()
-        queue_cases()
+        for case in chosen:
+            case()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

@@ -300,12 +300,14 @@ dchk_disk_gate() {  # $1 = лог
 DCHK_MARK_OURS=0
 dchk_mark_take() {
     [ "${STACK_CHECK_HOLD_SLOTS:-}" = 1 ] || return 0
+    release_local release_mark_take "$$" || true  # и при чужом выпуске: наборы двери идут здесь мимо пула
     release_mark_owner >/dev/null 2>&1 && return 0
     release_mark_take && DCHK_MARK_OURS=1
     return 0
 }
 
 dchk_mark_drop() {
+    [ "${STACK_CHECK_HOLD_SLOTS:-}" != 1 ] || release_local release_mark_drop
     [ "$DCHK_MARK_OURS" = 1 ] || return 0
     release_mark_drop
     DCHK_MARK_OURS=0

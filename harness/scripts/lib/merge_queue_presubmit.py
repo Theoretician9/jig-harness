@@ -222,7 +222,7 @@ def table_entries(raw: bytes | None, key: str) -> dict | None:
 
 
 def entry_files(item: dict) -> list[str]:
-    files = item.get("файл", item.get("механизм"))
+    files = item.get("мутация_файл") or item.get("файл", item.get("механизм"))
     return [str(f) for f in (files if isinstance(files, list) else [files]) if f]
 
 
@@ -234,9 +234,35 @@ class TextTable(NamedTuple):
     branch: dict
 
 
+def texts_moved(project: Path, master: str, tree: str, path: str, item: dict) -> bool:
+    """Тронула ли правка файла path текст хоть одной мутации записи: число вхождений меняют только строки
+    диффа. Судят их сами выражения, каждое по нетронутой строке; неразобранное и удалённый файл — да, их
+    назовёт прибор."""
+    texts = item["мутация"] if isinstance(item["мутация"], list) else [item["мутация"]]
+    lines = changed_lines(project, master, tree, path)
+    if lines is None:
+        return True
+    # Первая же замена уводит строку к метке: встречные мутации (True → False и обратно) гасили бы друг друга.
+    script = [arg for text in texts for arg in ("-e", str(text), "-e", "t hit")]
+    done = subprocess.run(["sed", "--sandbox", *script, "-e", "b", "-e", ":hit", "-e", "s/^/+/"], input=lines,
+                          capture_output=True, env={**os.environ, "LC_ALL": "C.UTF-8"})
+    return done.returncode != 0 or done.stdout != lines
+
+
+@functools.lru_cache(maxsize=512)
+def changed_lines(project: Path, master: str, tree: str, path: str) -> bytes | None:
+    """Снятые и добавленные строки файла, без знака диффа; None — файла в tree нет."""
+    if rev(project, f"{tree}:{path}") is None:
+        return None
+    diff = git(project, "diff", "--no-ext-diff", "--no-renames", "--text", "-U0", master, tree, "--", path, binary=True)
+    body = diff.stdout.partition(b"\n@@")[2].split(b"\n")
+    return b"".join(line[1:] + b"\n" for line in body if line[:1] in (b"+", b"-"))
+
+
 def touched_tables(project: Path, master: str, tree: str, changed: set[str],
                    conflicts: list[str]) -> tuple[list[TextTable], list[Finding]]:
-    """Записи, чьи файлы ветка тронула или которые ветка сама поменяла: только их сверка — дело ветки.
+    """Записи, чьи тексты ветка тронула в коде или которые сама поменяла: только их сверка — дело ветки, все
+    сверяют ворота.
     Таблица с маркерами конфликта не читается; сломанная веткой — находка."""
     tables, found = [], []
     for path, key, variable in MUTATION_TABLES:
@@ -253,8 +279,9 @@ def touched_tables(project: Path, master: str, tree: str, changed: set[str],
             continue
         old = table_entries(old_raw, key) or {}
         picked = [name for name, item in new.items()
-                  if item.get("мутация") and (changed & set(map(select_checks.tree_path, entry_files(item)))
-                                               or old.get(name) != item)]
+                  if item.get("мутация") and (old.get(name) != item or any(
+                      texts_moved(project, master, tree, file, item)
+                      for file in changed & set(map(select_checks.tree_path, entry_files(item)))))]
         tables.append(TextTable(variable, key, {n: old[n] for n in picked if n in old}, {n: new[n] for n in picked}))
     return tables, found
 

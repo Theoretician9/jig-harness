@@ -28,6 +28,7 @@
      с их файлами-целями). Путь с подстановкой `${…}` — не путь дерева.
   6. диапазон ДОБАВИЛ или переименовал F (git diff --diff-filter=AR), а файл проверки — в
      `новые_файлы_судят:` (release-train.yaml): новый файл без паспорта судит сверщик реестра.
+     `новые_файлы_шаблоны:` (файл проверки → шаблоны) сужает её до новых файлов по шаблону.
      Правило входит и в `--прямые`; у `--файлы` статуса нет — правило молчит.
   7. F едет в пакет (compare-with-package.py) — берётся весь список `сходимость:`
      (copy-subject-checks.yaml), и тяжёлые его проверки, и в `--прямые`: тем же списком замок 6г
@@ -39,6 +40,8 @@
      медиана её замеров не больше `выбор: тяжёлая_до_с` (release-train.yaml); дольше или без
      замера — называет в stderr строкой `не прогнано, тяжёлые…`: её гонит постоянный прогон master.
      Так же берётся тяжёлая проба, которая кладёт F в свой стенд поимённо: «кто зовёт» тяжёлых не берёт.
+     Общие данные из `двери_общих_данных:` (release-train.yaml: проба → файл → записи) берут пробу, когда
+     правлена запись, где названо хоть одно из слов; список пуст — никогда; без диапазона, вне записей — всегда.
      При `--поезд` правило молчит; `--поезд --тяжёлые-предметы` — только тяжёлые пробы правила,
      отдельная ступень прогона master. Файлы `читатели_по_ключу:` правило не судит — их судят читатели ключа.
   9. диапазон добавил в F импорт (import, source) файла дерева, а проба кладёт в свой стенд поимённо
@@ -78,6 +81,9 @@
     select-checks.py --наборы --всё --имена < наборы.json
     select-checks.py --selftest
 
+`--прямые` — только правила, где проверка названа самой правкой (DIRECT_RULES). Граф вызовов, читатели и
+входы механизмов при нём не считаются, и строки `читатели:` нет: её правило здесь не судит.
+
 `--наборы` — много независимых выборов по одному дереву: в stdin список списков файлов, в stdout
 по строке на набор, та же, что у `--файлы <набор> --всё --имена`. Дерево разбирается один раз
 (это почти всё время выбора), правила те же. Зовёт стоп-линия: набор — коммит диапазона.
@@ -91,6 +97,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import functools
 import importlib.util
 import json
@@ -323,7 +330,14 @@ def rule_registry(check: Check, f: str, inputs: dict) -> bool:
 
 
 def rule_added(check: Check, f: str, inputs: dict) -> bool:
-    return f in inputs["added"] and check_file(check.words) in inputs["added_judges"]
+    patterns = inputs["added_judges"].get(check_file(check.words), ())
+    return f in inputs["added"] and any(fnmatch.fnmatchcase(f, p) for p in patterns)
+
+
+def added_judges(train_data: dict) -> dict:
+    """Файл проверки из `новые_файлы_судят:` → шаблоны новых файлов, которые она судит; без шаблонов — любой."""
+    patterns = train_data.get("новые_файлы_шаблоны") or {}
+    return {own: patterns.get(own, ["*"]) for own in train_data.get("новые_файлы_судят") or ()}
 
 
 def rule_called(check: Check, f: str, inputs: dict) -> bool:
@@ -414,7 +428,7 @@ def picked_cheaply(root: Path, names: list, files: list, added: set) -> list:
     inputs = {"mechanism": mechanism_inputs(root, {check_file(c.words) for c in checks}),
               "probes": probe_inputs(root, probe_spec),
               "outside": set(train_data.get("вне_выбора") or ()), "added": set(added),
-              "added_judges": set(train_data.get("новые_файлы_судят") or ())}
+              "added_judges": added_judges(train_data)}
     return [c.name for c in checks if any(rule(c, f, inputs) for _, rule in CHEAP_RULES for f in files)]
 
 
@@ -606,69 +620,35 @@ def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset(), tex
 DEFAULT_READERS_CEILING = 8
 literal_tails, STRING_LITERAL = stand_copies.literal_tails, stand_copies.STRING_LITERAL
 
-# Умолчание двери подмены; внутри допустима одна вложенная `${…}`: `${X:-${DEMONS}/имя.sh}`.
-DOOR_DEFAULT = re.compile(r"\$\{\w+:-((?:[^{}\n]|\{[^{}\n]*\})+)\}")
-# Хвост пути из простых сегментов и переменная перед ним: `$DEMONS/имя.sh`, `$HERE/../lib/имя.py`.
-DOOR_PATH = re.compile(r"(?:\$\{?(\w+)\}?/)?(?:[^\s$]*?\.\./)?((?:[\w-][\w.-]*/)*[\w-][\w.-]*\.\w+)$")
-# Дверь записи Python: `os.environ.get("X") or HERE / "lib" / "имя.py"` — сегменты пути в кавычках.
-PY_DOOR = re.compile(r"""environ\.get\(\s*["']\w+["']\s*(?:,|\)\s*or\b)[^#\n]*?"""
-                     r"""((?:["'][\w./-]+["']\s*/\s*)*["'][\w./-]+\.\w+["'])""")
-TRAILING_COMMENT = re.compile(r"(?m)(?:^|\s)#\s.*$")
+def probe_texts(root: Path, owns: set, texts: dict | None) -> dict:
+    """texts и тексты проб owns, которых среди кода харнеса нет."""
+    texts = texts or code_texts(root)
+    return texts | {own: who_module().без_слов((root / own).read_text(encoding="utf-8", errors="replace"), Path(own).suffix)
+                    for own in owns - set(texts) if (root / own).is_file()}
 
 
-def door_paths(text: str) -> set:
-    """(переменная каталога, хвост пути) каждого умолчания двери в тексте вне комментариев."""
-    defaults = DOOR_DEFAULT.findall(TRAILING_COMMENT.sub("", text))
-    defaults += ["/".join(re.findall(r"[\w.-]+", path))
-                 for path in PY_DOOR.findall(TRAILING_COMMENT.sub("", text))]
-    return {found.groups() for found in (DOOR_PATH.search(d.strip("\"' ")) for d in defaults) if found}
-
-
-def variable_folder(text: str, variable: str | None, own: str) -> str:
-    """Каталог переменной: буквальный хвост её присваивания, без него — каталог самой пробы (HERE)."""
-    given = re.search(rf"""(?m)^\s*{variable}=["']?[^"'\s]*?((?:/[\w-]+)+)["']?\s*$""", text) if variable else None
-    return given.group(1).strip("/") if given else str(Path(own).parent)
-
-
-def door_subjects(root: Path, owns: set, files: list) -> dict:
+def door_subjects(root: Path, owns: set, files: list, texts: dict | None = None) -> dict:
     """Файл проверки → изменённые файлы, названные умолчанием его двери подмены."""
-    who = who_module()
-    twins = {}
-    for path in tree_paths(root):
-        twins.setdefault(Path(path).name, set()).add(path)
-    changed = {}
-    for f in files:
-        changed.setdefault(Path(f).name, []).append(f)
-    result = {}
-    for own in owns:
-        path = root / own
-        if not path.is_file():
-            continue
-        raw = path.read_text(encoding="utf-8", errors="replace")
-        text = who.без_слов(raw, path.suffix)
-        for variable, tail in door_paths(text):
-            for f in changed.get(Path(tail).name, ()):
-                same = twins.get(Path(f).name, set()) | {f}
-                fits = {t for t in same if f"/{t}".endswith(f"/{tail}")}
-                if len(fits) > 1:            # тёзки и по хвосту: различает каталог переменной
-                    folder = variable_folder(text, variable, own)
-                    fits = {t for t in fits if f"/{t}".endswith(f"/{folder}/{tail}")} or fits
-                if len(same) == 1 or f in fits:
-                    result.setdefault(own, set()).add(f)
-    return result
+    return stand_copies.door_subjects(probe_texts(root, owns, texts), owns, files, tree_paths(root))
+
+
+SHARED_DOORS = "двери_общих_данных"
+
+
+def whole_diffs(root: Path, spans: list, f: str) -> list:
+    """Дифф F каждого диапазона с полным текстом файла вокруг правок."""
+    return [subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U1000000", "--no-color", span, "--", f],
+                           capture_output=True, text=True, errors="replace", check=True).stdout for span in spans]
 
 
 def subjects_of(root: Path, checks: list, files: list, texts: dict | None, parse) -> dict:
     """Имя проверки → файлы из files, которые назвал разбор её пробы parse (stand_copies.py)."""
-    texts = texts or code_texts(root)
     owns = {check_file(c.words) for c in checks} - {None}
 
     def source(path: str) -> str:
         return (root / path).read_text(encoding="utf-8", errors="replace")
 
-    texts = texts | {own: who_module().без_слов(source(own), Path(own).suffix)
-                     for own in owns - set(texts) if (root / own).is_file()}
-    subjects = parse(texts, owns, files, tree_paths(root), source)
+    subjects = parse(probe_texts(root, owns, texts), owns, files, tree_paths(root), source)
     return {c.name: subjects[check_file(c.words)] for c in checks if check_file(c.words) in subjects}
 
 
@@ -846,6 +826,7 @@ def off_train_names(train_data: dict, known: set) -> set:
 
 # Медиана — по последним ходам: прежняя скорость пробы о нынешней не говорит.
 MEDIAN_OF_LAST = 15
+JOURNAL_NAME = re.compile(r'"name": "([^"]*)"')
 
 
 def median_seconds(root: Path, names: list) -> dict:
@@ -854,12 +835,18 @@ def median_seconds(root: Path, names: list) -> dict:
     import gates_cache  # noqa: PLC0415 — путь добавил mechanism_inputs
     logs = config.конфиг().get("LOG_DIR")
     measured = {}
+    shards = {name: shard_names(name, root) for name in names}
+    wanted = {shard for own in shards.values() for shard in own}
+
+    def ours(line: str) -> bool:            # в журнале сотни тысяч строк: разбираются только строки своих имён
+        named = JOURNAL_NAME.search(line)
+        return named is None or "\\" in named.group(1) or named.group(1) in wanted
+
     for journal in (Path(logs, "gates-timing.jsonl"), Path(logs, "runner/gates-timing.jsonl")) if logs else ():
         if journal.is_file():
             with journal.open(encoding="utf-8", errors="replace") as lines:
                 measured.update({n: statistics.median(v[-MEDIAN_OF_LAST:])
-                                 for n, v in gates_cache.pool_seconds(lines).items()})
-    shards = {name: shard_names(name, root) for name in names}
+                                 for n, v in gates_cache.pool_seconds(filter(ours, lines)).items()})
     return {name: sum(measured[s] for s in own) for name, own in shards.items() if all(s in measured for s in own)}
 
 
@@ -888,7 +875,7 @@ class Gathered:
 
 
 def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: list | None = None,
-           name_readers: bool = False, heavy_subjects: bool = False) -> Gathered:
+           name_readers: bool = False, heavy_subjects: bool = False, direct: bool = False) -> Gathered:
     gates_text = (root / GATES).read_text(encoding="utf-8")
     checks = parse_checks(gates_text)
     if not checks:
@@ -898,7 +885,8 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
     legacy = set(train_data.get("очередь_без_входов") or ())  # прежний ключ в конфигах копий
     # `входы_проб_очереди:` — те же входы, но поезд их не видит: его выбор ими не растёт.
     probe_spec = {**(train_data.get("входы_проб") or {}), **({} if train else train_data.get("входы_проб_очереди") or {})}
-    inputs = {"mechanism": mechanism_inputs(root), "probes": probe_inputs(root, probe_spec),
+    # Прямые правила не читают ни входов механизмов, ни графа вызовов, ни читателей: это больше половины цены выбора.
+    inputs = {"mechanism": mechanism_inputs(root, set() if direct else None), "probes": probe_inputs(root, probe_spec),
               "outside": set(train_data.get("вне_выбора") or ()) | {
                   check_file(c.words) for c in checks if c.name in legacy and check_file(c.words)}}
     list_readers = list(train_data.get("объявления_читают") or [])
@@ -922,8 +910,8 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
     if orphan:
         raise LookupError(f"цели_реестров в {TRAIN}: нет проверки с файлом {', '.join(orphan)}")
     inputs["registry"] = registry_targets(root, registries)
-    inputs["added_judges"] = set(train_data.get("новые_файлы_судят") or ())
-    lost = sorted(inputs["added_judges"] - files_of_checks)
+    inputs["added_judges"] = added_judges(train_data)
+    lost = sorted(set(inputs["added_judges"]) - files_of_checks)
     if lost:
         raise LookupError(f"новые_файлы_судят в {TRAIN}: нет проверки с файлом {', '.join(lost)}")
     inputs["added"] = added_files(root, spans)
@@ -934,19 +922,24 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
     inputs["package_files"] = package_files(files) if inputs["converge"] else set()
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
     texts = code_texts(root)
-    inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all), texts)
+    inputs["calls"] = {} if direct else call_graph(root, files_of_checks - {None}, depth, set(always_all), texts)
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"]}
     ceiling = train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)
     # Ключи видны только в диффе: у `--файлы` диапазона нет, файл ключей судят все его читатели.
     key_files = set(train_data.get("читатели_по_ключу") or ())
     by_key = set(train_data.get("читатели_по_ключу") or ()) if spans else set()
     keys_of = {f: changed_keys(root, spans, f) for f in files if f in by_key}
-    inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling, keys_of,
-                                 name_readers)
+    inputs["read_by"] = {} if direct else reads_of(root, checks, files, inputs["calls"], set(always_all), skip,
+                                                   ceiling, keys_of, name_readers)
     # gates.sh, правленый одними объявлениями, пробы ворот не касается (правила объявлений).
     subjects = [f for f in files if f not in key_files and not (f == GATES and inputs["gates_narrow"])]
     inputs["doors"] = ({} if train and not heavy_subjects
-                       else door_subjects(root, files_of_checks - {None}, subjects))
+                       else door_subjects(root, files_of_checks - {None}, subjects, texts))
+    shared = train_data.get(SHARED_DOORS) or {}
+    gone = sorted(set(shared) - files_of_checks)
+    if gone:
+        raise LookupError(f"{SHARED_DOORS} в {TRAIN}: нет проверки с файлом {', '.join(gone)}")
+    stand_copies.drop_shared_doors(inputs["doors"], shared, lambda f: whole_diffs(root, spans or [], f))
     code = [f for f in subjects if f in texts and f not in always_all]
     placed = placed_by_heavy(root, checks, code, texts) if code and (heavy_subjects or not train) else {}
     doored = [c.name for c in checks if c.heavy and (check_file(c.words) in inputs["doors"] or c.name in placed)]
@@ -990,7 +983,7 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
         direct: bool = False, heavy_subjects: bool = False) -> list:
     train = train or live
     files = with_entries(files)
-    tree = gather(root, files, heavy, train, spans, name_readers, heavy_subjects)
+    tree = gather(root, files, heavy, train, spans, name_readers, heavy_subjects, direct)
     checks, train_data, inputs = tree.checks, tree.train_data, tree.inputs
     rows = select(checks, files, train_data.get("всегда_всё") or [], inputs, heavy and not train, direct)
     if not train:

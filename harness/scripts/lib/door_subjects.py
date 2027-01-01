@@ -305,7 +305,7 @@ def has_protected_name(path: str) -> bool:
     return bool(protected_names(path))
 
 
-def _mount_points() -> list[str] | None:
+def mount_points() -> list[str] | None:
     try:
         with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as fh:
             return [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4]) for line in fh]
@@ -329,7 +329,7 @@ def is_disposable(path: str, keep: list[str]) -> bool:
     temp = next((t for t in map(os.path.realpath, TEMP_ROOTS) if real != t and _inside(real, t)), None)
     if temp is None or any(_inside(real, k) or _inside(k, real) for k in keep):
         return False
-    mounts = _mount_points()
+    mounts = mount_points()
     return mounts is not None and not any(
         _inside(m, real) or (_inside(real, m) and m != temp and _inside(m, temp)) for m in mounts)
 

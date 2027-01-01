@@ -12,7 +12,8 @@
     сам корень — нет). Корни — те же, что у сторожа `guard_bash.py`:
     door_subjects.protected_roots (SECRETS_DIR, BACKUP_DIR, PROTECTED_PATHS);
     файл, сам названный в PROTECTED_PATHS, — цель;
-    вне корней — то, что сторож держит по имени (data, backups…): door_subjects.is_named_data;
+    вне корней — то, что сторож держит по имени (data, backups…): door_subjects.is_named_data,
+    и то, что назвала лишним опись диска: disk_owners.offered;
   • перед удалением секрета (файла или дерева) делается копия в
     BACKUP_DIR/секреты-удалённые/ с датой: И-1 — «не терять данные», а не «не удалять файлы»;
   • требуется «Да» КНОПКОЙ на realpath цели (каталог — одна кнопка) в `$LOG_DIR/consent-buttons.jsonl`
@@ -44,10 +45,12 @@
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -59,7 +62,9 @@ sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 import config as конф                                      # noqa: E402
 import delete_consent                                      # noqa: E402
 import delete_list                                         # noqa: E402
+import disk_owners                                         # noqa: E402
 import door_subjects                                       # noqa: E402
+import neighbor                                            # noqa: E402
 import owner_word as слово_вл                              # noqa: E402
 
 НЕ_ПРИМЕНИМО = 77
@@ -161,6 +166,15 @@ def _внутри(путь: Path, корень: Path) -> bool:
     return путь == корень or путь.is_relative_to(корень)
 
 
+MOUNTED = "{} — внутри подключён другой диск: удаление стёрло бы и его. Сперва отключи"
+
+
+def mounted_inside(path: Path) -> bool:
+    """Подключено ли что-то на этом месте или внутри: rmtree границу дисков не видит. Не прочитано — подключено."""
+    points = door_subjects.mount_points()
+    return points is None or any(_внутри(Path(point), path) for point in points)
+
+
 def цель(имя: str, корни: list[tuple[Path, str]],
          по_слову_владельца: bool = False) -> tuple[Path | None, str, str]:
     """(путь, вид корня, причина отказа). Цель — файл или каталог под одним из корней защиты.
@@ -203,6 +217,8 @@ def цель(имя: str, корни: list[tuple[Path, str]],
         return None, вид, f"{путь} не существует"
     if путь.is_dir() and any(_внутри(к.resolve(), путь) for к, _вид in корни):
         return None, вид, f"{путь} — внутри лежит другой корень защиты: удаляй его своей кнопкой"
+    if mounted_inside(путь):
+        return None, вид, MOUNTED.format(путь)
     if вид == "копии":
         беда = _отказ_копии(путь, корень, по_слову_владельца)
         if беда:
@@ -214,6 +230,7 @@ def _цель_по_имени(имя: str, путь: Path, корни: list[str]
     """Цель вне корней: дверь берёт то, что сторож держит по имени (door_subjects.is_named_data).
 
     Без этого сторож просил бы кнопку, а дверь отвечала бы «не нужна»: удалить было бы нечем.
+    Берёт и то, что опись диска посоветовала удалить: там кнопку просит весть, а не сторож.
     Каталог secrets и вне SECRETS_DIR — секреты: вид тот же, поэтому слепок обязателен.
     """
     if any(_внутри(Path(к), путь) for к in корни):
@@ -223,13 +240,28 @@ def _цель_по_имени(имя: str, путь: Path, корни: list[str]
                                                     слово_вл.конфиг_права("harness.conf"))]
     except НетНосителя as беда:
         return None, "", f"{путь} вне корней защиты, а рабочие места машины не прочитаны: {беда}"
-    if not door_subjects.is_named_data(os.path.abspath(имя), беречь):
+    logs = слово_вл.носитель().папка
+    listed, shown = disk_owners.offered(logs, str(путь), {**слово_вл.конфиг_права("harness.conf"),
+                                                                      **слово_вл.конфиг_права("install.conf")}), disk_owners.was_shown(logs, str(путь))
+    if not listed and not door_subjects.is_named_data(os.path.abspath(имя), беречь):
+        if shown:
+            return None, "", f"{путь} — опись удалить его больше не советует: его заняли или меняли"
         return None, "", (f"{путь} вне корней защиты, и по имени это не данные — кнопка не нужна: "
                           "rm полным путём, отдельной командой")
+    user = neighbor.модуль("disk-owners").user_now(str(путь)) if listed or shown else ""
+    if user:
+        return None, "данные", f"{путь} — {user}: место может быть занято, не удаляю"
+    return place_refusal(имя, путь, беречь)
+
+
+def place_refusal(имя: str, путь: Path, беречь: list[str]) -> tuple[Path | None, str, str]:
+    """Годится ли путь вне корней защиты в цели; тем же судом опись диска отбирает, что советовать удалить."""
     if os.path.islink(os.path.abspath(имя)):      # слэш и точка на конце ссылку не прячут
         return None, "данные", f"{имя} — ссылка: дверь удалила бы то, на что она ведёт"
     if not путь.exists():
         return None, "данные", f"{путь} не существует"
+    if mounted_inside(путь):
+        return None, "данные", MOUNTED.format(путь)
     if any(_внутри(Path(м), путь) for м in беречь):
         return None, "данные", f"{путь} — внутри корень защиты, проект, журналы или домашний каталог"
     if "secrets" in door_subjects.protected_names(f"{имя}/{путь}"):
@@ -314,11 +346,36 @@ def копия_перед_удалением(цель_удаления: Path, к
     return цель_копии
 
 
+def mount_of(folder: int) -> str:
+    """Номер подключения открытого каталога: у bind на том же диске номер устройства общий, а этот свой."""
+    with open(f"/proc/self/fdinfo/{folder}", encoding="ascii") as info:
+        return next(line for line in info if line.startswith("mnt_id:"))
+
+
 def remove(path: Path) -> None:
-    if path.is_dir():
-        shutil.rmtree(path)
-    else:
+    """Стереть файл или дерево, не выходя за одно подключение: диск могли подключить уже после проверки цели."""
+    def fail(error: OSError) -> None:
+        raise error
+
+    if not path.is_dir():
         path.unlink()
+        return
+    top = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        home = mount_of(top)
+    finally:
+        os.close(top)
+    for folder, folders, names, place in os.fwalk(path, topdown=False, onerror=fail):
+        if mount_of(place) != home:
+            raise OSError(f"{folder} — внутри подключён другой диск")
+        for name in names:
+            os.unlink(name, dir_fd=place)
+        for name in folders:
+            if stat.S_ISLNK(os.lstat(name, dir_fd=place).st_mode):
+                os.unlink(name, dir_fd=place)
+            else:
+                os.rmdir(name, dir_fd=place)
+    path.rmdir()
 
 
 def след(запись: dict, каталог_логов: Path) -> None:
@@ -344,12 +401,24 @@ def list_refusal(paths: list[str], present: list[str], roots: list[tuple[Path, s
         trouble = цель(path, roots, по_слову_владельца=True)[2]
         if trouble:
             return trouble
+    return no_copy_left(paths, roots, knobs)
+
+
+def no_copy_left(paths: list[str], roots: list[tuple[Path, str]], knobs: dict) -> str:
+    """Отказ, если без этих путей не останется целой свежей ночной копии; пусто — останется."""
     copies = каталог_копий(roots)
     try:
         fresh = copies and delete_list.fresh_copy_left(copies, paths, str(knobs.get("BACKUP_AGE_MAX_HOURS") or ""))
     except OSError as err:
         return f"каталог копий не читается ({err.strerror}) — остаётся ли свежая копия, неизвестно"
     return "" if fresh else "после удаления не осталось бы целой свежей ночной копии — сперва сними её"
+
+
+def last_copy_refusal(path: str, roots: list[tuple[Path, str]], knobs: dict) -> str:
+    """Ночная копия по одной: последнюю целую не отдаёт и «Да» владельца."""
+    import backup_age  # поздний импорт, как в delete_list: нужен только цели-копии
+    night = Path(path).is_dir() and fnmatch.fnmatchcase(Path(path).name, backup_age.OWN_COPY)
+    return no_copy_left([path], roots, knobs) if night else ""
 
 
 class Order(NamedTuple):
@@ -386,6 +455,10 @@ class Order(NamedTuple):
                 return trouble
             if kind == "секреты" and каталог_копий(self.roots) is None:
                 return NO_SNAPSHOT_PLACE
+            if kind == "копии":
+                trouble = last_copy_refusal(path, self.roots, self.knobs)
+                if trouble:
+                    return trouble
         return ""
 
     def ask(self) -> int:
@@ -426,6 +499,9 @@ def delete_order(order: Order, dry: bool, ask: bool) -> int:
         if not dry and слово_вл.просить_ли(why):
             order.ask()
         return 1
+    torn = [path for path in order.paths if path not in left and os.path.lexists(path)]
+    if torn:
+        order.say(f"по этому «Да» уже стирали, но на диске есть: {', '.join(torn)}. Не трогаю: на остаток нужно новое «Да»")
     linked: dict[tuple[int, int], tuple[int, int]] = {}
     changed = delete_consent.changed_since_asked(present, shown, linked)
     if changed:
@@ -494,6 +570,7 @@ def remove_one(order: Order, path: str, changed) -> bool:
     try:
         remove(target)
     except (OSError, shutil.Error) as err:
+        след({**row, "ts": now_iso(), "итог": f"стирание сорвалось: {err}"[:300]}, order.logs)
         raise Stop(f"стирание сорвалось: {err}. Это «Да» на {path} истрачено: на остаток нужно новое «Да» (--спросить)") from err
     return True
 

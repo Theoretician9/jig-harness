@@ -484,6 +484,8 @@ done
 # merge-queue.py или remote-run.py без этой пробы пустила бы в очередь ожидание runner или
 # молчаливый уход в локальный прогон (спека runner §3.1 п. 2, §8).
 проверка "очередь через runner" python3 scripts/test_merge_queue_runner.py
+# Быстрый отказ очереди: без пробы обрыв круга слил бы ветку без вердикта или отказал бы невиновной в пачке.
+проверка "очередь: быстрый отказ" python3 scripts/test_merge_queue_fail_fast.py
 # Ворота поезда и пачки на втором сервере идут по очереди: без пробы они молча пошли бы снова рядом или одна
 # сторона заперла бы другую.
 проверка "второй сервер по очереди" python3 scripts/test_server_turn.py
@@ -1245,6 +1247,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "ночной-правка"    bash scripts/test_nightly_gates_live_edit.sh
     # Ночной по снимку: живое отдельно, писатель стоп-линии, сводная red без карточки; стенд, ~10 с.
     проверка "ночной: стоп-линия" bash scripts/test_nightly_gates_stop_line.sh
+    проверка "недельный полный прогон" python3 scripts/test_weekly_gates.py
     # Пробный LOG_DIR под боевым — отказ, в боевом пусто; равен боевому — как прежде; стенд, секунды.
     проверка "ночной: LOG_DIR под боевым" bash scripts/test_nightly_gates_log_dir_under_live.sh
     # Мутации идут отдельным недельным запуском со своим пределом; проба на стенде, ~1 минута.
@@ -1254,6 +1257,8 @@ if [ "${1:-}" = "--всё" ]; then
     # Пределы самой пробы: таймаут запуска, мягкая остановка, выпавшие записи; настоящий прибор на стенде, ~10 с.
     проверка "пределы-мутаций"  bash scripts/test_mutation_probe_limits.sh
     проверка "тревога-диска"    python3 scripts/test_disk_report.py
+    проверка "диск-полон"       python3 scripts/test_disk_chain.py
+    проверка "опись-диска"      python3 scripts/test_disk_owners.py
     проверка "уборка /tmp"      python3 scripts/test_tmp_sweep.py
     проверка "уборка /var/tmp"  python3 scripts/test_persistent_tmp_sweep.py
     проверка "коммит карты"     bash scripts/test_devmap_selfheal.sh

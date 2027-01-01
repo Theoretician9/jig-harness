@@ -47,6 +47,8 @@ MUTATIONS = "пробы без мутаций"
 CONF = "harness/config/harness.conf"
 MECHANISMS = "harness/config/mechanisms.yaml"
 JOBS = "harness/config/system-jobs.yaml"
+# Новый журнал без образца строки роняет пробу записи, а читателей реестра журналов больше потолка.
+JOURNALS, EVENTS = "harness/config/journals.yaml", "события: проба записи"
 # Посторонний файл: его не читает ни одна из двух сверок.
 UNRELATED = "harness/config/letter-courtesy.yaml"
 # Проверка, останавливавшая поезд, и файл правки, от которой она краснеет.
@@ -70,6 +72,9 @@ TRAIN_STOPS = (
 # Стенд этой пробы — копии живых файлов: новый импорт в любом из них роняет её, и поезд не уходит.
 TREES_PROBE = "scripts/test_tg_send_commit_trees.sh"
 TREES = "хеш-деревья"
+# Заплата, которую судит проба запертой копии: правка файла, на который она ложится, может её сломать.
+RESCUE = "запертая ключом копия отпирается"
+RESCUE_PATCH = ".tasks/*/void-keys-rescue.patch"
 # Данные выбора берутся из рабочего дерева: проба судит их, а не HEAD.
 SELECTION_DATA = ("scripts/gates.sh", "harness/config/release-train.yaml", MECHANISMS)
 
@@ -92,6 +97,11 @@ def stand_copies(text: str) -> list:
     copied = "".join(re.findall(r"^cp (?:.*\\\n)*.*", text, re.M))
     names = (looped.group(1).split() if looped else []) + re.findall(r'"\$HERE/(lib/[\w.-]+)"', copied)
     return [f"scripts/{name}" for name in names]
+
+
+def patched_files(text: str) -> list:
+    """Файлы, которые правит заплата, — из её заголовков."""
+    return re.findall(r"^diff --git a/.+ b/(.+)$", text, re.M)
 
 
 def load_subject():
@@ -183,6 +193,7 @@ def main() -> int:
         check("6 БОЛЬНОЙ: срок в harness.conf — предпроверка зовёт «сроки присмотра»", [PERIODS], cheap([CONF]))
         check("7 mechanisms.yaml — обе", [REGISTRY, PERIODS], cheap([MECHANISMS]))
         check("8 system-jobs.yaml — «сроки присмотра»", [PERIODS], cheap([JOBS]))
+        check(f"14 БОЛЬНОЙ: journals.yaml — «{EVENTS}»", [EVENTS], cheap([JOURNALS]))
         for probe in ("scripts/test_stand_new.py", "harness/panel/test_stand_new.py"):
             check(f"9 БОЛЬНОЙ: новая проба {probe} — «{REGISTRY}» и «{MUTATIONS}»", {REGISTRY, MUTATIONS},
                   set(cheap([probe], {probe})))
@@ -198,7 +209,15 @@ def main() -> int:
         blind = [f for f in [*copies, "scripts/lib/yaml_fast.py"]
                  if sc.picked_cheaply(root, [TREES], [f], set()) != [TREES]]
         check(f"13 БОЛЬНОЙ: правка любого файла стенда берёт «{TREES}»", [], blind)
-        stopped = [name for name, _ in TRAIN_STOPS] + [TREES]
+        patches = list(LIVE_ROOT.glob(RESCUE_PATCH))
+        if patches:
+            targets = [f for patch in patches for f in patched_files(patch.read_text(encoding="utf-8"))]
+            check("стенд: файлы заплаты разобраны", True, bool(targets))
+            blind = [f for f in targets if sc.picked_cheaply(root, [RESCUE], [f], set()) != [RESCUE]]
+            check(f"14 БОЛЬНОЙ: правка любого файла заплаты берёт «{RESCUE}»", [], blind)
+        else:
+            print("  пропуск 14: каталоги задач копиям не едут, заплаты здесь нет")
+        stopped = [name for name, _ in TRAIN_STOPS] + [TREES, RESCUE]
         check("12 посторонний файл — ни одной из них", [], sc.picked_cheaply(root, stopped, [UNRELATED], set()))
 
     print(f"проверено {checked}, плохих {failed}")

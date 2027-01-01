@@ -261,6 +261,20 @@ def main() -> int:
         check("18 настоящее дерево: правка branch_flow.py берёт «один источник среза»", True,
               LIVE_SCAN_CHECK in pick(subject, ROOT, logs, "--файлы", LIVE_SCAN, "--прямые", "--всё")[0])
 
+        lean = load(subject)
+        built = []
+        for name in ("call_graph", "reads_of"):
+            made = getattr(lean, name)
+            setattr(lean, name, lambda *a, _made=made, _name=name, **kw: built.append(_name) or _made(*a, **kw))
+        os.environ["LOG_DIR"] = str(logs)
+        timing(logs, dict.fromkeys(ALL, 5))
+        rows = lean.run(root, ["scripts/hooks/scanned.py"], False, direct=True)
+        check("19 БОЛЬНОЙ: --прямые — граф и читатели не строятся, прямая проба взята",
+              ([], ["обход каталога"]), (built, [c.name for c, _, _ in rows]))
+        built.clear()
+        lean.run(root, ["scripts/hooks/scanned.py"], False)
+        check("20 обычный выбор строит и граф, и читателей", ["call_graph", "reads_of"], built)
+
         select = load(subject)
         checks = select.parse_checks((ROOT / select.GATES).read_text(encoding="utf-8"))
         stands = select.stands_of(ROOT, checks, sorted(set().union(*LIVE_STANDS.values())))

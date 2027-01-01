@@ -7,12 +7,9 @@ def задачи_в_rabote(карта=None) -> list:
     """Все карточки в статусе wip. Отдельно от `задача_карты`, потому что
     отказу нужно НАЗВАТЬ ЧИСЛО: «нужна одна» без «а у тебя три» заставляет
     искать их глазами."""
-    import yaml
-    путь = карта or (БУМАГИ / "dev-map.yaml")
     try:
-        with open(путь, encoding="utf-8") as fh:
-            данные = yaml.safe_load(fh)
-    except (OSError, ValueError, ImportError):
+        данные = _разбор_карты(Path(карта or БУМАГИ / "dev-map.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return []
 
     def обход(узел):
@@ -200,12 +197,9 @@ def tasks_to_judge(named, data):
 
 def задача_карты(карта=None):
     """(id, карточка) единственной задачи в работе. Неоднозначно — (None, None)."""
-    import yaml
-    путь = карта or (БУМАГИ / "dev-map.yaml")
     try:
-        with open(путь, encoding="utf-8") as fh:
-            данные = yaml.safe_load(fh)
-    except (OSError, ValueError, ImportError):
+        данные = _разбор_карты(Path(карта or БУМАГИ / "dev-map.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None, None
     return _single_wip(данные)
 

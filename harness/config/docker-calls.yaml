@@ -5,6 +5,8 @@
   scripts/check-secret-in-logs.py: 2
   scripts/check-security.py: 2
   scripts/check-typical-copy.py: 12
+  # Текст, а не вызов: команда, которую владелец видит на кнопке; сама опись docker только спрашивает.
+  scripts/disk-owners.py: 1
   scripts/docker-sweep.py: 1
   scripts/install-docker.sh: 8
   scripts/install-probe.sh: 25

@@ -91,15 +91,20 @@ def once_per_tree(function):
 
 # Чтение дерева внутри выбора: от файлов правки не зависит, а стоит почти всю цену каждого вызова.
 TREE_READERS = ("parse_checks", "load_yaml", "mechanism_inputs", "registry_targets", "convergence_names",
-                "code_texts", "call_graph", "tree_paths", "door_paths")
+                "code_texts", "call_graph", "tree_paths", "probe_texts")
+TEXT_READERS = ("door_paths", "imported_names")     # то же в разборе текстов проб, lib/stand_copies.py
 
 
 @functools.cache
 def selector():
     """Выбор проверок, который читает дерево один раз на все точки входа; правила судят каждую правку заново."""
     select = load("select_checks", "select-checks.py")
-    for name in TREE_READERS:
-        setattr(select, name, once_per_tree(getattr(select, name)))
+    gone = []
+    for module, names in ((select, TREE_READERS), (select.stand_copies, TEXT_READERS)):
+        gone += [f"{module.__name__}.{name}" for name in names if not hasattr(module, name)]
+        for name in filter(functools.partial(hasattr, module), names):
+            setattr(module, name, once_per_tree(getattr(module, name)))
+    cases.check("функции выбора, которые запоминает проба, на месте (нет — поправь TREE_READERS, TEXT_READERS)", [], gone)
     import gates_cache  # noqa: PLC0415 — нужен только здесь, выбор берёт тот же модуль
     gates_cache.expand_inputs = once_per_tree(gates_cache.expand_inputs)
     who = select.who_module()

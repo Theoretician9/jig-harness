@@ -161,7 +161,7 @@ def delete_text(request: dict, secrets_dir: str, ttl: int) -> str:
         except OSError:
             what = f"Секрет в каталоге {target.parent} (файл не прочитан)."
     else:
-        what = f"Копия {target}."
+        what = f"{'Каталог' if target.is_dir() else 'Файл'} {target}, копия не снимается."
     return f"Сессия просит удалить или перезаписать файл. {what}\nПочему: {why}\nКнопка действует {ttl_phrase(ttl)}."
 
 

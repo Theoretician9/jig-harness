@@ -344,6 +344,8 @@ SAMPLES = [
     ("log", 'trigger-runner.jsonl', {"v": 1, "ts": "2026-11-30T00:41:07+05:00", "src": "scripts/trigger-runner.py", "event": "trigger.decision", "outcome": "skipped", "task": "hr.sample", "task_from": "history", "session": None, "data": {"механизм": "sample", "повод": "срок 3600", "решение": "отложен", "владелец": "расписание"}}, '2026-11-29T19:41:07+00:00'),
     # scripts/gates-quarantine.py --сторож → events.run (формат v1): начало прогона сторожа сроков.
     ("log", 'gates-quarantine-watch.jsonl', {"v": 1, "ts": "2026-12-02T00:14:21+05:00", "src": "scripts/gates-quarantine.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "gates-quarantine-watch"}}, '2026-12-01T19:14:21+00:00'),
+    # scripts/weekly-gates.py → events.run (формат v1): конец захода недельного прогона ворот.
+    ("log", 'weekly-gates.jsonl', {"v": 1, "ts": "2027-01-01T02:30:07+05:00", "src": "scripts/weekly-gates.py", "event": "run.end", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "weekly-gates", "код": 0, "секунд": 1}}, '2026-12-31T21:30:07+00:00'),
     # scripts/git-pack.py → events.emit (формат v1): итог прохода упаковки, снят со стенда.
     ("log", 'git-pack.jsonl', {"v": 1, "ts": "2026-12-31T12:04:26+05:00", "src": "scripts/git-pack.py", "event": "git-pack.pass", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": "s-sample", "data": {"итог": "упаковано всё", "было_мб": 0, "стало_мб": 0}}, '2026-12-31T07:04:26+00:00'),
     # scripts/update_impact.py → events.emit (формат v1): карточка обновления заведена разбором.

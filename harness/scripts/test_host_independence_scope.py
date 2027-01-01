@@ -625,6 +625,31 @@ def partial_red_keeps_mark() -> None:
         check("метка на месте", st.mark.read_bytes() == before)
 
 
+def shard_circle() -> None:
+    """Шард гонит свою долю полного круга: метку не читает и не пишет, иначе доля сошла бы за весь круг."""
+    with stand() as st:
+        def run(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, INSTRUMENT, *args], cwd=st.root, env=st.env(), capture_output=True,
+                                  text=True, timeout=RUN_LIMIT_SEC, stdin=subprocess.DEVNULL)
+        st.put_mark()  # свежая: круг «изменённые» был бы пуст
+        before = st.mark.read_bytes()
+        whole = run("--список").stdout.splitlines()
+        parts = [run("--шард", f"{i}/2", "--список").stdout.splitlines() for i in (1, 2)]
+        check("доли вместе — весь круг, без общих и без тяжёлых",
+              len(whole) > 1 and all(parts) and sorted(parts[0] + parts[1]) == sorted(whole)
+              and not any(line.startswith("тяжёлая ") for line in whole), f"{whole} {parts}")
+        ran = run("--шард", "1/2")
+        names = {line.split(" — ")[0] for line in parts[0]} - {LATE_CHECK[0]}  # её файла в базе нет: следа не будет
+        check("шард прогнал ровно свою долю, трижды",
+              ran.returncode == 0 and st.ran() == dict.fromkeys(names, 3), f"{st.ran()} {ran.stdout}")
+        check("метка на месте", st.mark.read_bytes() == before)
+        os.environ["HARNESS_GATES_JOBS"] = "1"
+        try:
+            check("дорожек не больше, чем у ворот", INSTRUMENT_MODULE.число_задач() == 1)
+        finally:
+            del os.environ["HARNESS_GATES_JOBS"]
+
+
 def full_days_key() -> None:
     """Срок берётся из HOST_INDEPENDENCE_FULL_DAYS, без ключа — 7 суток."""
     age = 3
@@ -814,7 +839,7 @@ CASES = (
     day_before_deadline_changed, no_mark_full, broken_mark_full, unknown_sha_full,
     git_failure_full, instrument_changed_full, nothing_changed_empty, write_mark_shape,
     red_full_marks_reds, findings_name_the_reds, clean_full_writes_mark, default_mark_in_log_dir,
-    partial_keeps_mark, partial_red_keeps_mark, full_days_key, copy_off_key_zero,
+    partial_keeps_mark, partial_red_keeps_mark, shard_circle, full_days_key, copy_off_key_zero,
     copy_off_key_missing, host_on_key_one, gates_line_stays_parsed, sample_conf_keys,
     data_is_closure_leaf,
 )

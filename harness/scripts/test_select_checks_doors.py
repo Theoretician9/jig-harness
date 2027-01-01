@@ -11,6 +11,9 @@
 Тяжёлая проба, которая кладёт файл в свой стенд поимённо, — такой же предмет: правка
 stack-template.py прошла без «базы продукта в ночной копии», потому что двери на него у пробы нет.
 
+Общие данные (карта, реестр механизмов) дверь тоже называет, но берут они пробу только с записью, которую та
+судит: иначе правка любой строки карты стоит очереди девяти минут «сети серверов».
+
 Стенд — свои ворота в git-дереве (тёзок различает список файлов git). Последние случаи — настоящее
 дерево: список дверей берётся своим разбором текста проб, пустой — провал.
 
@@ -76,6 +79,25 @@ fi
     "scripts/lib/twin.py": "A = 2\n",
 }
 
+# Стенд общих данных: реестр записей, из которого проба судит одну, и карта, где она лишь ищет чужой след.
+REGISTRY, MAP = "harness/config/registry.yaml", "map.yaml"
+RECORDS = "механизмы:\n- файл: scripts/mine.py\n  роль: своя\n  когда: всегда\n- файл: scripts/alien.py\n  роль: чужая\n"
+SHARED = {
+    "scripts/gates.sh": 'проверка "судит запись" python3 scripts/test_record.py\nпроверка "сторож карты" python3 scripts/test_guard.py\n'
+                        'проверка "весь реестр" python3 scripts/test_whole.py\n',
+    "harness/config/mechanisms.yaml": "механизмы: []\n",
+    "harness/config/release-train.yaml": (
+        "двери_общих_данных:\n  scripts/test_record.py: {harness/config/registry.yaml: [scripts/mine.py]}\n"
+        "  scripts/test_guard.py: {map.yaml: []}\n"),
+    "scripts/test_record.py": 'R = Path(os.environ.get("R") or ROOT / "harness" / "config" / "registry.yaml")\n',
+    "scripts/test_whole.py": 'R = Path(os.environ.get("R") or ROOT / "harness" / "config" / "registry.yaml")\n',
+    "scripts/test_guard.py": 'M = Path(os.environ.get("M") or ROOT / "map.yaml")\nN = Path(os.environ.get("N") or HERE / "net.py")\n',
+    "scripts/net.py": "A = 1\n",
+    REGISTRY: RECORDS,
+    MAP: "задачи:\n- id: a\n",
+}
+LIVE_SHARED = (("harness/config/mechanisms.yaml", "скорость: судья"), ("dev-map.yaml", "сеть серверов: суд и дверь"))
+
 checked = failed = 0
 
 
@@ -107,6 +129,52 @@ def pick(root: Path, file: str, *extra: str, **env: str) -> tuple[list, list]:
         return [f"код {proc.returncode}: {proc.stderr.strip()}"], []
     return ([n for n in proc.stdout.strip().split("|") if n],
             [line for line in proc.stderr.splitlines() if line.startswith("не прогнано")])
+
+
+def shared_cases(sc, root: Path) -> None:
+    """Дверь на общие данные берёт пробу, только когда правлена запись, которую та судит."""
+    def picked(files: dict, *extra: str) -> list:
+        sc.make_files(root, files)
+        sc.git_in(root, "add", "-A")
+        sc.git_in(root, "commit", "-q", "-m", "правка")
+        proc = subprocess.run([sys.executable, str(SUBJECT), "--корень", str(root), "--имена", "--прямые",
+                               "--диапазон", "HEAD~1..HEAD", *extra], capture_output=True, text=True)
+        return [n for n in proc.stdout.strip().split("|") if n] if proc.returncode == 0 else [proc.stderr.strip()]
+
+    root.mkdir()
+    sc.make_files(root, SHARED)
+    sc.git_in(root, "init", "-q")
+    sc.git_in(root, "add", "-A")
+    sc.git_in(root, "commit", "-q", "-m", "основа")
+    both = ["судит запись", "весь реестр"]
+    alien = RECORDS.replace("чужая", "чужая-2")
+    check("13 БОЛЬНОЙ: правлена чужая запись — проба одной записи не взята, проба всего реестра взята",
+          ["весь реестр"], picked({REGISTRY: alien}))
+    check("14 правлена строка своей записи вдали от её имени — взята", both,
+          picked({REGISTRY: alien.replace("всегда", "ночью")}))
+    check("15 своя запись удалена — взята", both, picked({REGISTRY: "механизмы:\n- файл: scripts/alien.py\n  роль: чужая-2\n"}))
+    check("16 правка вне записей рядом с чужой записью — взята: сомнение", both,
+          picked({REGISTRY: "версия: 2\nмеханизмы:\n- файл: scripts/alien.py\n  роль: чужая-3\n"}))
+    torn = "- файл: scripts/new.py\n  роль: новая\n"
+    picked({REGISTRY: RECORDS})
+    check("16а БОЛЬНОЙ: чужая запись вставлена внутрь своей и забрала её хвост — взята", both,
+          picked({REGISTRY: RECORDS.replace("  когда: всегда\n", torn + "  когда: всегда\n")}))
+    picked({REGISTRY: RECORDS})
+    check("16б чужая запись добавлена в конец сразу за последней — своя не взята", ["весь реестр"], picked({REGISTRY: RECORDS + torn}))
+    check("17 БОЛЬНОЙ: карта, где проба ищет чужой след, её не берёт", [], picked({MAP: "задачи:\n- id: b\n"}))
+    check("18 свой предмет рядом с картой берёт", ["сторож карты"], picked({MAP: "задачи:\n- id: c\n", "scripts/net.py": "A = 2\n"}))
+    check("19 без диапазона записи не видны — взята", both, pick(root, REGISTRY, "--прямые")[0])
+    train = SHARED["harness/config/release-train.yaml"].replace("scripts/test_guard.py", "scripts/test_gone.py")
+    check("20 ключ без проверки с таким файлом — отказ с именем", True,
+          "scripts/test_gone.py" in str(picked({"harness/config/release-train.yaml": train})))
+
+
+def twin_cases(sc) -> None:
+    """Тёзка, которого в дереве уже нет, предмет двери не заслоняет."""
+    texts = {"scripts/test_x.py": 'D="${X_DOOR:-$PKG/hooks/x.sh}"\n'}
+    check("23 БОЛЬНОЙ: файл переехал, старый путь удалён той же правкой, дверь называет третий — взята",
+          {"scripts/test_x.py": {"new/x.sh"}},
+          sc.stand_copies.door_subjects(texts, set(texts), ["old/x.sh", "new/x.sh"], ["new/x.sh"]))
 
 
 def timing(folder: Path, *seconds: float, name: str = "тяжёлая") -> None:
@@ -192,6 +260,18 @@ def main() -> int:
         check("8г импорт положенного файла — не предмет", ([], []), pick(root, "scripts/inner.py", "--прямые"))
         check("8д ступень прогона master берёт и её, --поезд — нет", (["тяжёлая-стенд"], []),
               (pick(root, "scripts/put.py", "--поезд", "--тяжёлые-предметы")[0], pick(root, "scripts/put.py", "--поезд")[0]))
+
+        twin_cases(sc)
+        shared_cases(sc, Path(raw) / "общие-данные")
+
+    listed = sc.load_yaml(ROOT / sc.TRAIN).get("двери_общих_данных") or {}
+    live = {c.name: sc.check_file(c.words) for c in sc.parse_checks((ROOT / sc.GATES).read_text(encoding="utf-8"))}
+    for file, name in LIVE_SHARED:
+        check(f"21 настоящие данные: «{name}» не берётся от любой правки {file}", True, file in listed.get(live[name], {}))
+    for own, files in listed.items():
+        text = (ROOT / own).read_text(encoding="utf-8")
+        check(f"22 настоящие данные: записи {own} названы в самой пробе", [],
+              [mark for marks in files.values() for mark in marks if mark not in text])
 
     checks = sc.parse_checks((ROOT / sc.GATES).read_text(encoding="utf-8"))
     probes = {own for own in (sc.check_file(c.words) for c in checks) if own and (ROOT / own).is_file()}

@@ -86,17 +86,22 @@ def select_tail(files: list) -> list:
     return [имя for имя in готово.stdout.strip().split("|") if имя]
 
 
-NIGHT_CHECKS = "nightly-gates"
+NIGHT_CHECKS, WEEKLY_CHECKS = "nightly-gates", "weekly-gates"
+
+
+def launch_permitted(job: str) -> bool:
+    """Не гасит ли запуск обёртка: режим, выключатель харнеса, свой ключ задания."""
+    try:
+        return subprocess.run(["bash", str(КОРЕНЬ / "scripts" / "run-background.sh"), "--разрешён", job],
+                              capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def night_checks_run() -> bool:
     """Пойдёт ли ночью полный прогон ворот: таймер включён и идёт, а обёртка запуска его не гасит. Имя режима
     не судится: прогон гасят и режим, и выключатель харнеса, и рука на таймере."""
-    try:
-        permitted = subprocess.run(["bash", str(КОРЕНЬ / "scripts" / "run-background.sh"), "--разрешён", NIGHT_CHECKS],
-                                   capture_output=True, timeout=60).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    permitted = launch_permitted(NIGHT_CHECKS)
     timer = f"harness-{NIGHT_CHECKS}.timer"
     return permitted and timer_enabled(timer) and timer_active(timer)
 
@@ -115,12 +120,14 @@ RUN_ALL_HINT = "bash scripts/gates.sh --всё — когда сервер св�
 
 
 def _rerun_hint() -> dict:
-    """Чем прогнать непрогнанное — поле итога хвоста; ночь прогонит сама — пусто."""
-    return {} if night_checks_run() else {"прогнать": RUN_ALL_HINT}
+    """Чем прогнать непрогнанное — поле итога хвоста; недельный прогон или ночь прогонят сами — пусто."""
+    return {} if launch_permitted(WEEKLY_CHECKS) or night_checks_run() else {"прогнать": RUN_ALL_HINT}
 
 
 def _who_runs_words(count: int = 0) -> str:
-    """Кто прогонит непрогнанное: ночь или, где она погашена, никто."""
+    """Кто прогонит непрогнанное: недельный прогон, ночь или, где погашены оба, никто."""
+    if launch_permitted(WEEKLY_CHECKS):
+        return "их прогонит недельный полный прогон"
     if night_checks_run():
         return "их прогонят ночные проверки"
     return f"ночные проверки у вас выключены, эти{f' {count}' if count else ''} никто не прогонит"
@@ -129,7 +136,7 @@ def _who_runs_words(count: int = 0) -> str:
 def unrun_words(выбрать_хвост, архив: Path, набор_s, главные) -> str:
     """Строка вести об обновлении там, где ночь погашена: сколько задетых выпуском проверок не пойдёт вовсе.
     Весть уходит до хвоста, поэтому счёт — по выбору. Счёт сорвался — так и сказано."""
-    if главные is None or night_checks_run():
+    if главные is None or launch_permitted(WEEKLY_CHECKS) or night_checks_run():
         return ""
     try:
         chosen = set(выбрать_хвост(release_files(архив))) - set(набор_s)

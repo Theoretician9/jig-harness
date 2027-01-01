@@ -31,6 +31,7 @@ class ClientCall:
                                      stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
                                      stdout=self.out, stderr=self.err, env=env)
         self.finished = False
+        self.red: bool | None = None    # answered_red: ответ прочитан
 
     def result(self) -> tuple[int, str, str]:
         texts = []
@@ -104,7 +105,37 @@ def await_client(ctx: Context, call: ClientCall, yield_now=lambda: False) -> tup
             continue
 
 
+CUT_SHORT = "второй сервер красен на pre-commit: круг оборван, остальное не судилось"
+# Столько клиент снимает своё задание на runner, получив TERM; дольше держать круг незачем — снимет следующий.
+CLIENT_CANCEL_SECONDS = 25
+
+
+def answered_red(call: ClientCall | None) -> bool:
+    """Второй сервер кончил, и его ступень pre-commit красна: выбор после неё не идёт ни там, ни здесь. Жёлтое и
+    карантин дают код 0; недоступный и оборванный клиент — не красное."""
+    if call is None or call.proc.poll() != 0:
+        return False
+    if call.red is None:
+        call.out.seek(0)
+        try:
+            steps = json.loads(call.out.read())["ступени"]
+        except (ValueError, KeyError):
+            steps = []
+        call.red = any(step["имя"] == "pre-commit" and step["код"] for step in steps)
+    return call.red
+
+
+def leave_round(ctx: Context) -> bool:
+    """Пора бросить свои ворота: ждут выпуск, срочная или поезд, упал соседний прогон, красен суд master."""
+    return must_yield(ctx) or cancelled() or answered_red(getattr(_local, "second", None))
+
+
 def stop_client(call: ClientCall) -> None:
+    if answered_red(getattr(_local, "second", None)):
+        # Срочности нет, а убитый клиент оставил бы задание идти на runner: TERM снимает и его.
+        call.proc.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            call.proc.wait(timeout=CLIENT_CANCEL_SECONDS)
     call.proc.kill()
     call.proc.wait()
     call.result()
@@ -292,16 +323,20 @@ def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, s
         call = ClientCall(*gates_args(where, base, tip, report.fields["пакет_судили"]), "--ступени",
                           json.dumps(plan.stages, ensure_ascii=False), "--итог-в", out,
                           env=runner_client_env(ctx, env))
-        yield_now = lambda: must_yield(ctx) or cancelled()  # noqa: E731
+        yield_now = lambda: leave_round(ctx)  # noqa: E731
+        here = Report("-"), None
         try:
             # Гейты runner.yaml → здесь_pre_commit коробка пропускает, а коммит в ветке помощника их
             # не гонит (лёгкий путь pre-commit-gate.sh): их единственный судья — этот зов.
             if not same:
-                run_pre_commit(ctx, where, env, report, "--здесь", yield_now=yield_now)
-            here = run_here_part(ctx, where, env, spans, plan, yield_now, judged_slot(ctx, report))
-        except (PackYields, Stop):
-            stop_client(call)
-            raise
+                run_pre_commit(ctx, where, env, report, "--здесь", yield_now=lambda: yield_now() or answered_red(call))
+            here = run_here_part(ctx, where, env, spans, plan, lambda: yield_now() or answered_red(call),
+                                 judged_slot(ctx, report))
+        except (PackYields, Stop) as cut:
+            if not (isinstance(cut, PackYields) and answered_red(call)):
+                stop_client(call)
+                raise
+            say(CUT_SHORT)
         code, stdout, stderr = await_client(ctx, call, yield_now)
         try:
             answer = json.loads(stdout) if code in (0, CLIENT_LIMIT) else None
@@ -412,7 +447,7 @@ def finish_settling(call: ClientCall | None) -> None:
 def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, report: Report,
                   known: dict, picked: list | None = None) -> None:
     """Нынешний путь: pre-commit (если дерево не судил хук), затем выбор здесь."""
-    yield_now = lambda: must_yield(ctx) or cancelled()  # noqa: E731
+    yield_now = lambda: leave_round(ctx)  # noqa: E731
     if same:
         report.fields["ворота_с"] = 0
         report.fields["ворота"] = f"то же дерево {same[:8]}"

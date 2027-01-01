@@ -46,6 +46,7 @@ import spec_review                                        # noqa: E402
 import task_history                                       # noqa: E402
 import record_merge                                       # noqa: E402
 import paper_versions                                     # noqa: E402
+import yaml_fast                                          # noqa: E402
 
 
 def _дерево_коммита() -> Path:

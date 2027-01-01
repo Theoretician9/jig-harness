@@ -256,6 +256,23 @@ def cancelled() -> bool:
     return event is not None and event.is_set()
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Снять прогон со всеми потомками: timeout уводит проверку в свою группу, и сигнал группе её не находит.
+    Каждый сперва остановлен — новых детей не родит и исхода снятой проверки в кэш не запишет."""
+    doomed = [proc.pid]
+    for pid in doomed:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGSTOP)
+            for task in Path(f"/proc/{pid}/task").iterdir():
+                doomed += [int(child) for child in (task / "children").read_text().split()]
+    for pid in doomed:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):    # осиротевшие раньше в дереве не видны, но группа у них прежняя
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
 def say(text: str) -> None:
     buffer = getattr(_local, "buf", None)
     print(text, file=OUT if buffer is None else buffer)

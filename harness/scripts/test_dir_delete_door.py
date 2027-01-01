@@ -395,7 +395,7 @@ def probe_named_guards(yard: Path) -> None:
     for name, mounts, want in (("нет", ["/", "/tmp"], True), ("на самом пути", [str(copy)], False),
                                ("внутри него", [f"{copy}/sub"], False), ("над ним", [str(copy.parent)], False),
                                ("не читаются", None, False)):
-        subjects._mount_points = lambda mounts=mounts: mounts
+        subjects.mount_points = lambda mounts=mounts: mounts
         check(f"7) точки монтирования: {name}", want, subjects.is_disposable(str(copy), []))
 
 

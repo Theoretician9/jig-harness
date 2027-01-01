@@ -266,6 +266,15 @@ if [ "${NIGHTLY_GATES_PROBE_ONLY:-}" = 1 ]; then
     exit 0
 fi
 
+# Недельный прогон (scripts/weekly-gates.py) гонит тот же набор; таймер суточного снимает только root,
+# поэтому уступает сам демон. Метка — чтобы сторож меток не звал его мёртвым.
+if [ "${WEEKLY_GATES_ENABLED:-}" = 1 ]; then
+    mkdir -p "$HEARTBEAT_DIR"
+    date -Is > "$HEARTBEAT_DIR/nightly-gates"
+    say "полный прогон ведёт недельный (WEEKLY_GATES_ENABLED=1) — суточного нет"
+    exit 0
+fi
+
 # ── боевой путь ─────────────────────────────────────────────────────────────
 : "${PROJECT_DIR:?пуст PROJECT_DIR}"
 # Пробный прогон с LOG_DIR из окружения не кладёт журналы ВНУТРЬ боевого: ворота,

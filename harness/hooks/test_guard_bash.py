@@ -1003,7 +1003,7 @@ def check_protected_paths() -> tuple[int, int]:
         install.write_text(f'LOG_DIR="{logs}"\nSECRETS_DIR="{keys}"\n'
                            f'BACKUP_DIR="{copies}"\nAUTONOMY="semi"\n' + ПАСПОРТ_ВЛАДЕЛЬЦА, encoding="utf-8")
         harness = pathlib.Path(yard, "harness.conf")
-        harness.write_text(f'PROTECTED_PATHS="{project}"\n', encoding="utf-8")
+        harness.write_text(f'PROTECTED_PATHS="{project} {copies} {guard_value_cases.lay_code_root(pathlib.Path(yard, "kod"))} {guard_value_cases.SHORT_ROOTS}"\n', encoding="utf-8")
         env = dict(os.environ, HARNESS_INSTALL_CONF=str(install),
                    HARNESS_CONF=str(harness))
         why = "HARNESS_DATA_DELETE_WHY='его слово 03.11'"
@@ -1078,7 +1078,7 @@ def check_protected_paths() -> tuple[int, int]:
              f"mv {keys}/gotov.tmp {keys}/novyj"),
         ]
         bad, paths = _judge_cases(cases, env, "защищённый путь", стенд=True)
-        roles = guard_value_cases.judge(guard_value_cases.deletion(str(copies)), _зов_помощника, env, "инвариант И-1")
+        roles = guard_value_cases.judge(guard_value_cases.deletion(str(copies), str(project)) + guard_value_cases.code_root(f"{yard}/kod") + guard_value_cases.short_name(), _зов_помощника, env, "инвариант И-1")
         bad, paths = bad + roles[0], paths + roles[1]
         gaps = guard_value_cases.runner_gaps(ГВАРД)
         bad, paths = bad + bool(gaps or len(ГВАРД._RUNNERS) < 80), paths + 1
@@ -4801,10 +4801,10 @@ def check_docker_volumes_and_force_push() -> tuple[int, int]:
         def judge(kind: str, subject: str, *_, **__) -> tuple[bool, str]:
             asked.append(subject)
             return kind == "удаление" and subject in opened, "проба"
-
         here = os.getcwd()
         with mock.patch.object(ГВАРД.слово_вл, "судить_кнопкой", judge), \
-                mock.patch.object(ГВАРД, "deploy_gate_busy", lambda *_, **__: gate[0]):
+                mock.patch.object(ГВАРД, "deploy_gate_busy", lambda *_, **__: gate[0]), \
+                mock.patch("docker_road.run", lambda args, *_, **__: subprocess.CompletedProcess(args, 1, "", "no such volume")):
             os.chdir(yard)       # каталог без файла compose
             try:
                 for want, command in cases:

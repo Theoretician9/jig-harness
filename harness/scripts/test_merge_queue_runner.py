@@ -83,7 +83,7 @@ rr = load("rr_stand", SCRIPTS / "test_remote_run.py")
 QUEUE = mq.QUEUE
 REMOTE_RUN = Path(os.environ.get("HARNESS_REMOTE_RUN") or SCRIPTS / "remote-run.py")
 ADDRESS = "runner@stand.example"
-HERE_NAME = "проба-вторая"
+TRAIN_FILE, HERE_NAME = "harness/config/release-train.yaml", "проба-вторая"
 THERE_NAME = "проба-узла"
 # Рост стены в тени судится против сна runner, а не против нуля: отправка задания под нагрузкой
 # 10–12 на 8 ядрах добавляет 9–10 с к короткой стене стенда, а ждущая итога тень — весь сон.
@@ -629,19 +629,22 @@ def case_kinds_red_here_precommit(tmp: Path) -> None:
     s.finish()
 
 
+def judged_part(s: RunnerStand) -> str:
+    """Часть судьи в master и пакете: ветку, что её правит, судит и версия master."""
+    part = "scripts/lib/gate_part.sh"
+    mq.commit_files(s.proj, {TRAIN_FILE: s.read(TRAIN_FILE) + f"файлы_суда:\n  - {part}\n", part: ": суд master\n"}, "суд")
+    mq.commit_files(s.pkg, {"harness/" + part: ": суд master\n"}, "суд")
+    return part
+
+
 def case_kinds_master_judge(tmp: Path) -> None:
     # Поломка: ветку, правящую суд, на runner судит только её собственная версия; составной коммит
     # несёт суд ветки; второй суд недоступен — и его нет вовсе.
     print("(к1г) RUNNER_KINDS=ворота: ветка правит суд — рядом идёт суд master на составном коммите")
-    part, train = "scripts/lib/gate_part.sh", "harness/config/release-train.yaml"
     red = {"один_шаг": {"ступени": {"pre-commit": {"код": 1, "вывод": "слова суда\n[pre-commit] GATE FAIL: гейт-мастер\n"}}}}
     for label, answers in (("красный", [red]), ("недоступен", None)):
         s = RunnerStand(tmp / f"к1г-{label}", kinds="ворота", answers=answers)
-        s.change(s.proj, train, s.read(train) + f"файлы_суда:\n  - {part}\n")
-        s.change(s.proj, part, ": суд master\n")
-        s.write(s.pkg, "harness/" + part, ": суд master\n")
-        mq.git(s.pkg, "add", "-A")
-        mq.git(s.pkg, "commit", "-qm", "суд")
+        part = judged_part(s)
         if answers is None:
             s.serve(**{"готов": {"code": 255, "stderr": "ssh: connect to host stand.example: refused\n"}})
         branch, tip = branch_with(s, "k1g", {"scripts/node_lib.py": GREEN_CHANGE.format("к1г"), part: "exit 0\n"})

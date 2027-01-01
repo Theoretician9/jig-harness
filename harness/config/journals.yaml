@@ -492,6 +492,12 @@ journals:
     time_kind: tz
     event_from: "field:событие"
     reason_field: "почему"
+  weekly-gates:
+    file: weekly-gates.jsonl
+    writers: [scripts/weekly-gates.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   devmap-keeper:
     file: devmap-keeper.jsonl
     writers: [scripts/devmap-keeper.py]

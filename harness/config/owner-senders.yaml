@@ -94,6 +94,7 @@ model_task:
     - {kind: card, key: "check-builder:map-damaged", why: "порча карты строителем — срочная работа модели; волна 3", vid: [служебное]}
   harness/demons/disk-cleanup.sh:
     - {kind: card, key: "disk-cleanup:full", why: "диск занят после уборки — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "disk-cleanup:growth", why: "диск кончится за двое суток, порог ещё не достигнут — работа модели, владельцу не пишем"}
     - {kind: card, key: "disk-cleanup:pressure", why: "уборка по давлению давления не сняла, порог тревоги не достигнут — работа модели, владельцу не пишем"}
   harness/demons/dispatcher-stall-watch.sh:
     - {kind: owner-only, why: "сообщение владельца осталось без ответа — весть, чтобы он не ждал молча; тракт приёма чинит этот же сторож", vid: [авария]}

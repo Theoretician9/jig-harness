@@ -468,8 +468,10 @@ disk_report_stub() {  # уборка зовёт disk-report.py рядом с с�
     cat > "$1/tree/scripts/disk-report.py" <<'REPORT'
 import os, sys
 mode = os.environ.get("STAND_REPORT", "quiet")
-if "--отправлено" in sys.argv:
+if {"--отправлено", "--замер", "--кнопки"} & set(sys.argv):
     sys.exit(0)
+if "--рост" in sys.argv:
+    sys.exit(3)
 if mode == "vest":
     print("весть: пересечение порога")
     print("Диск занят после уборки (стенд): нужен разбор.")
@@ -509,13 +511,18 @@ run_watcher() {  # $1 = имя сторожа
 # ── случаи ─────────────────────────────────────────────────────────────────
 steps_of() { ls "$T/$1-base/steps/" | sed -n 's/\.rc$//p' | sort; }
 
+# Шаги, где владельцу прежней вести больше нет: работу получила смена карточкой, сырая
+# весть о диске не уходит. Без писателя карточек весть остаётся — её судят стенды absent и refuse.
+declare -A SPARED=([disk-cleanup-cur/d3-report-broken]=1)
+
 judge_same_as_base() {  # $1 = имя, $2 = вид стенда, $3 = подпись
-    local name="$1" kind="$2" label="$3" step bad=""
+    local name="$1" kind="$2" label="$3" step bad="" want_text
     for step in $(steps_of "$name"); do
         [ "$(cat "$T/$name-$kind/steps/$step.rc")" = "$(cat "$T/$name-base/steps/$step.rc")" ] \
             || bad="$bad $step:код"
-        [ "$(judge texts "$T/$name-$kind/steps/$step.door" "$T/$name-$kind")" \
-          = "$(judge texts "$T/$name-base/steps/$step.door" "$T/$name-base")" ] \
+        want_text="$(judge texts "$T/$name-base/steps/$step.door" "$T/$name-base")"
+        [ -z "${SPARED[$name-$kind/$step]:-}" ] || want_text="$(judge texts /dev/null "$T/$name-$kind")"
+        [ "$(judge texts "$T/$name-$kind/steps/$step.door" "$T/$name-$kind")" = "$want_text" ] \
             || bad="$bad $step:текст"
     done
     case_check "$name: $label — коды и вести владельцу как у эталона" "" "${bad# }"
@@ -583,7 +590,7 @@ base_rcs() { local st; for st in $(steps_of "$1"); do cat "$T/$1-base/steps/$st.
 # Шаг, которого здесь нет, дверь не зовёт.
 declare -A KINDS=(
     [nightly-gates/n1-red]=служебное [nightly-gates/n2-red-again]=служебное [nightly-gates/n3-broken]=служебное
-    [disk-cleanup/d1-full]=авария [disk-cleanup/d2-full-again]=авария [disk-cleanup/d3-report-broken]=авария
+    [disk-cleanup/d1-full]=авария [disk-cleanup/d2-full-again]=авария
     [disk-cleanup/d5-full-pressure]=авария
     [heartbeat-watch/h1-one-dead]=авария [heartbeat-watch/h2-one-dead-again]=авария
     [heartbeat-watch/h3-all-alive]=отчёт [heartbeat-watch/h4-mass]=авария

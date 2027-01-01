@@ -242,6 +242,7 @@ printf '%s' "$1" > "$S/msgs/$((n + 1)).txt"
         f'PROJECT_DIR="{stand}/project"\nLOG_DIR="{stand}/log"\n'
         f'HEARTBEAT_DIR="{stand}/heartbeat"\nTG_CHAT_ID=""\nTG_TOKEN_FILE=""\n', encoding="utf-8")
     set_conf(stand, REPEAT_H)
+    put_report(stand)       # без описи владельцу сказать нечего, и вести не было бы
     # Приманка «удалять нечего»: старый журнал и кеш — Ф1 их не касается.
     old = stand / "decoy/log/old-run.log"
     old.write_text("старый прогон\n")
@@ -589,6 +590,7 @@ def case_a7(stand: Path) -> None:
     """Текст вести: опись вместо docker system df, простые слова, потолок канала, без имён /tmp."""
     if not need_module("A7"):
         return
+    put_report(stand)
     run = alarm(stand, 86, freed_mb=300)
     text = run.rest
     if not PROBE.check("A7", "«весть», код 0, текст есть", verdict(run) == "весть" and run.rc == 0
@@ -599,9 +601,12 @@ def case_a7(stand: Path) -> None:
     PROBE.check("A7", f"нет имени записи /tmp «{SECRET_ENTRY}»", SECRET_ENTRY not in run.out + run.err, text)
     PROBE.check("A7", "процент и убранное: «86 %», «0,3 ГБ»",
                 re.search(r"86\s?%", text) is not None and "0,3 ГБ" in text, text)
-    PROBE.check("A7", "опись: «прочее» (df минус известные места) в ГБ, обхода / нет",
-                re.search(r"прочее[^,.\n]* \d+,\d ГБ", text) is not None and "/var/snap/lxd" not in text, text)
-    PROBE.check("A7", "«ждёт/ждут» — что на слово владельца", re.search(r"жд[её]т|ждут", text, re.I) is not None, text)
+    PROBE.check("A7", "совет: номер, адрес, размер, сколько не меняли; безадресного «прочее» и «ждёт слова» нет",
+                "1. /srv/old-site — 21,0 ГБ — можно удалить: не меняли 214 дней" in text
+                and "прочее" not in text and "ждёт слова" not in text, text)
+    PROBE.check("A7", "чужое и невидимое названы: продукт, «не видно»; мелочь — нет",
+                "продукт 40,0 ГБ" in text and "Не видно: 8,0 ГБ, у меня нет прав root" in text
+                and re.search(r"(?<!\d)0,0 ГБ", text) is None and "программы" not in text, text)
     PROBE.check("A7", f"обещание повтора «{REPEAT_H} ч»", f"{REPEAT_H} ч" in text, text)
     guard = subprocess.run([sys.executable, "-B", str(CHANNEL_GUARD), "--текст", text],
                            env=stand_env(stand), capture_output=True, text=True, timeout=CLI_TIMEOUT)
@@ -665,8 +670,8 @@ def case_a9(stand: Path) -> None:
                 [verdict(quiet), verdict(rearm), verdict(below)] == ["молчу", "перевзвод", "ниже порога"]
                 and du_quiet == 0 and du_after == 0, (quiet, rearm, below, du_after))
     loud = alarm(stand, 86)
-    PROBE.check("A9", "при «весть» du зван (заглушка — носитель описи, иначе случай слеп)",
-                verdict(loud) == "весть" and count_calls(stand, "du") >= 1, (loud, count_calls(stand, "du")))
+    PROBE.check("A9", "и при «весть» du не зван: весть берёт готовую опись",
+                verdict(loud) == "весть" and count_calls(stand, "du") == 0, (loud, count_calls(stand, "du")))
 
 
 def run_twice_at(stand: Path, pct: int) -> tuple:
@@ -843,12 +848,6 @@ def case_a17(stand: Path) -> None:
                    - du_kb("/var/lib/docker/buildkit")) // 1024
     PROBE.check("A17", f"образы docker без вложенных томов и кэша ≈ {want_images} МБ",
                 len(images) == 1 and abs(int(images[0][1]) - want_images) <= 1, images)
-    set_conf(stand, REPEAT_H)
-    text = alarm(stand, 86).rest
-    own = " ".join([*(line for line in text.splitlines() if line.startswith("Ещё убирается само")),
-                    *re.findall(r"[^:;]* — уберётся само", text)])
-    PROBE.check("A17", "весть при выключателях 0: среди «уберётся само» нет /tmp и docker",
-                "/tmp" not in own and "docker" not in own, text)
     module = load_report()
     creators = {"создатели": [
         {"имя": "клоны-помощников", "где": "$PROJECT_DIR/.claude/worktrees", "вид": "каталог",
@@ -865,17 +864,10 @@ def case_a17(stand: Path) -> None:
 
 
 def case_a18(stand: Path) -> None:
-    """Весть называет трёх едоков и судьбу каждого; /var/tmp делится на объявленное и чужое."""
+    """/var/tmp в описи делится на объявленное и чужое."""
     if not need_module("A18"):
         return
     module = load_report()
-    rows = [module.Row("малое", 1024, "харнес", "убираю"), module.Row("чужое", 9 * 1024, "x", "ждёт слова"),
-            module.Row("среднее", 5 * 1024, "харнес", "хозяин y"), module.Row("большое", 20 * 1024, "харнес", "хозяин z")]
-    text = module.alert_text(90, 0, rows)
-    PROBE.check("A18", "топ-3 по размеру с судьбой каждого", "Больше всего занимают: большое 20,0 ГБ — уберётся само; "
-                "чужое 9,0 ГБ — ждёт слова; среднее 5,0 ГБ — уберётся само." in text, text)
-    PROBE.check("A18", "четвёртый — ниже, без повтора первых трёх",
-                "Ещё убирается само: малое 1,0 ГБ." in text and text.count("большое") == 1, text)
     var_tmp = stand / "var-tmp"
     for name in ("proba-c11a2-aaaaaaaa", "proba-c11a2-bbbbbbbb", "klon-pomoshchnika", "proba-c11a2-otchet"):
         (var_tmp / name).mkdir(parents=True)
@@ -901,31 +893,139 @@ def case_a18(stand: Path) -> None:
                 len(operands) > 5 and all(len(o) == 1 for o in operands), operands[:3])
 
 
+def on_disk(stand: Path, name: str, kb: int = 1024 * 1024, days: int = 40) -> dict:
+    """Совет о каталоге, который на стенде есть: о пропавшем весть не говорит."""
+    path = stand / "srv" / name
+    path.mkdir(parents=True, exist_ok=True)
+    return {"subject": str(path), "places": [str(path)], "since": time.time() + 1, "name": f"/srv/{name}", "kb": kb, "changed": time.time() - days * 86400 - 60,
+            "owner": "не знаю", "inside": "внутри файлов 1"}
+
+
+def put_report(stand: Path, **changes) -> dict:
+    """Готовая опись стенда: два совета, живое ничьё место, чужие хозяева и невидимое."""
+    gb = 1024 * 1024
+    volume = {**on_disk(stand, "volume", 13 * gb, 90), "subject": "docker-volumes:stand:docker volume rm shop_old",
+              "name": "том docker shop_old", "inside": "внутри база, внутри каталоги data; файлов 2"}
+    ready = {
+        "when": time.time(), "totals": {"продукт": 40 * gb, "система": 12 * gb, "программы": 1000, "не знаю": 51 * gb},
+        "offers": [on_disk(stand, "old-site", 21 * gb, 214), volume],
+        "kept": [{"subject": "/srv/live", "name": "/srv/live", "kb": 30 * gb, "changed": time.time(),
+                  "why": "меняли 0 дн. назад"}],
+        "unproven": "", "unseen_kb": 8 * gb, "volumes_unseen": 0, "missed": 0, "root": False, "cache": "", "tmp_kb": 0, "copied_twice": False, "hints": []}
+    ready.update(changes)
+    (stand / "log/disk-owners.json").write_text(json.dumps({"report": ready}), encoding="utf-8")
+    return ready
+
+
 def case_a19(stand: Path) -> None:
-    """Диск выше порога, а чистка кэша сборки выключена: весть говорит, сколько она вернёт и каким
-    ключом включается. Включена, мало или docker молчит — строки нет, весть уходит."""
+    """Описи нет, советовать нечего, советов больше пяти, путь пропал, убрано меньше нуля."""
     if not need_module("A19"):
         return
+    (stand / "log/disk-owners.json").unlink()
+    silent = alarm(stand, 86)
+    PROBE.check("A19", "описи нет, до 95 % — владельцу ничего, работа смене (код 4)",
+                silent.rc == 4 and silent.first.startswith("задача:") and not silent.rest, silent)
+    text = alarm(stand, 95, freed_mb=-5).rest
+    PROBE.check("A19", "диск рос быстрее уборки: «места не прибавила», «-0,0 ГБ» нет",
+                "Уборка места не прибавила" in text and re.search(r"-\d", text) is None and "0,0 ГБ" not in text, text)
+    PROBE.check("A19", "описи ещё нет — сказано прямо, советов нет", "пока не знаю" in text and "1. " not in text, text)
+    put_report(stand, offers=[], unproven="docker не ответил")
+    PROBE.check("A19", "советовать нечего, до 95 % — владельцу ничего", alarm(stand, 86).rc == 4, "")
+    text = alarm(stand, 95).rest
+    PROBE.check("A19", "советовать нечего — так и сказано, с причиной",
+                "Удалять советовать нечего (docker не ответил)" in text and "1. " not in text, text)
+    put_report(stand, offers=[on_disk(stand, f"d{n}") for n in range(7)])
+    run = alarm(stand, 86)
+    PROBE.check("A19", "советов не больше пяти, весть в потолке",
+                "5. /srv/d4" in run.rest and "6. " not in run.rest and len(run.rest) <= 700, run)
+    put_report(stand, offers=[{**on_disk(stand, "x"), "subject": f"{stand}/srv/gone", "name": "/srv/gone"}])
+    text = alarm(stand, 95).rest
+    PROBE.check("A19", "пропавшее с диска не советуется", text and "/srv/gone" not in text, text)
 
-    def text(size: str, back: str, conf: str = "") -> Run:
-        row = json.dumps({"Type": "Build Cache", "Active": "0", "TotalCount": "281", "Size": size,
-                          "Reclaimable": back})
-        write_exec(stand / "bin/docker", f"#!/bin/bash\necho '{row}'\n")
-        set_conf(stand, REPEAT_H, conf)
-        return alarm(stand, 88)
 
-    run = text("71.03GB", "18.5GB")
-    PROBE.check("A19", "названы 71,0 ГБ, до 13,1 ГБ (18,5 без оставляемых 5 ГиБ), общий кэш и ключ",
-                verdict(run) == "весть" and all(w in run.rest for w in (
-                    "71,0 ГБ", "до 13,1 ГБ", "общий на всю машину", "DOCKER_CACHE_SWEEP_ENABLED=1")), run)
-    PROBE.check("A19", "весть не длиннее потолка", len(run.rest) <= 700, len(run.rest))
-    run = text("71.03GB", "18.5GB", "DOCKER_CACHE_KEEP_GB=10\n")
-    PROBE.check("A19", "предел берётся из ключа", "до 7,8 ГБ" in run.rest, run)
-    for label, args in (("чистка включена", ("71GB", "18GB", "DOCKER_CACHE_SWEEP_ENABLED=1\n")),
-                        ("освобождаемо меньше предела", ("71.03GB", "4GB")), ("вернёт меньше 1 ГБ", ("20GB", "5.5GB")), ("docker ответил непонятно", ("", ""))):
-        run = text(*args)
-        PROBE.check("A19", f"{label}: весть без строки о кэше",
-                    verdict(run) == "весть" and "DOCKER_CACHE_SWEEP_ENABLED" not in run.rest, run)
+def put_history(stand: Path, hours_ago: float, used_kb: int) -> None:
+    (stand / "log/disk-history.json").write_text(json.dumps([[time.time() - hours_ago * 3600, used_kb]]), encoding="utf-8")
+
+
+def case_a23(stand: Path) -> None:
+    """Прогноз и срочность: рост считается по замерам, на двое суток — весть раньше срока, от 95 % — что остановить."""
+    if not need_module("A23"):
+        return
+    used, gb = 80 * 1048576, 1048576
+    write_exec(stand / "bin/df", f"""#!/bin/bash
+case "$*" in
+  *pcent*) printf 'Use%%\\n %s%%\\n' "$(cat '{stand}/pct')" ;;
+  *avail*) printf 'Avail\\n{10 * gb}\\n' ;;
+  *) printf 'Used\\n{used}\\n' ;;
+esac
+""")
+    text = alarm(stand, 86).rest
+    PROBE.check("A23", "замеров нет — рост «неизвестен», свободное названо",
+                "Свободно 10,0 ГБ, рост пока неизвестен" in text, text)
+    put_history(stand, 48, used - 2 * gb)
+    text = alarm(stand, 86).rest
+    PROBE.check("A23", "2 ГБ за двое суток: на 1,0 ГБ в сутки, хватит на 10 дней",
+                re.search(r"растёт на 1,0 ГБ в сутки, хватит на (9 дней|10 дней)", text) is not None, text)
+    put_history(stand, 48, used + gb)
+    text = alarm(stand, 86).rest
+    PROBE.check("A23", "занятое падает — «почти не растёт»", "почти не растёт" in text, text)
+    write_mark(stand, 86, time.time() - 60)
+    quiet = alarm(stand, 86)
+    PROBE.check("A23", "роста нет, метка свежая — «молчу»", verdict(quiet) == "молчу", quiet)
+    put_history(stand, 4, used - 2 * gb)
+    soon = alarm(stand, 86)
+    PROBE.check("A23", "места на сутки: весть раньше срока повтора, хотя процент тот же",
+                verdict(soon) == "весть" and "срочность" in soon.first, soon)
+    sent(stand, 86)
+    again = alarm(stand, 86)
+    PROBE.check("A23", "та же срочность второй раз не шлётся", verdict(again) == "молчу", again)
+    write_exec(stand / "bin/docker", "#!/bin/bash\nprintf 'shop-db\\tpostgres:16\\nshop-worker\\tshop:1\\n'\n")
+    (stand / "log/disk-history.json").unlink()
+    write_mark(stand, 94, time.time() - 60)
+    full = alarm(stand, 95)
+    PROBE.check("A23", "95 % при метке 94 %: весть с предложением остановить; база в нём не названа",
+                verdict(full) == "весть" and "предлагаю на время остановить" in full.rest and "shop-worker" in full.rest
+                and "shop-db" not in full.rest and "Сам не останавливаю" in full.rest, full)
+    PROBE.check("A23", "ничего не удалено", not destructive_calls(stand), destructive_calls(stand))
+    report(stand, "--замер")
+    report(stand, "--замер")
+    rows = json.loads((stand / "log/disk-history.json").read_text())
+    PROBE.check("A23", "замер записан один: второй в те же полчаса не пишется", [r[1] for r in rows] == [used], rows)
+
+
+def case_a24(stand: Path) -> None:
+    """Кнопка — на каждый показанный совет и только на него; после «Нет» совет молчит."""
+    if not need_module("A24"):
+        return
+    module, log, asked = load_report(), stand / "log", []
+    module.owner_word.попросить_кнопку = lambda kind, goal, why, **kw: (asked.append((kind, goal, why, kw)), (0, "ок"))[1]
+    rows = [on_disk(stand, "a", 3 * 1048576), on_disk(stand, "b", 2 * 1048576)]
+    put_report(stand, offers=rows)
+    alarm(stand, 86)
+    module.ask_buttons(log)
+    PROBE.check("A24", "две просьбы вида «удаление» на показанные пути, в причине размер и содержимое",
+                [a[:3] for a in asked] == [("удаление", rows[0]["subject"], "3,0 ГБ, внутри файлов 1"),
+                                           ("удаление", rows[1]["subject"], "2,0 ГБ, внутри файлов 1")]
+                and all(a[3].get("журнал_просьбы") == log for a in asked), asked)
+    asked.clear()
+    module.ask_buttons(log)
+    PROBE.check("A24", "повторный зов без новой вести ничего не просит", asked == [], asked)
+    long = [{**on_disk(stand, f"l{n}"), "name": f"/srv/l{n}-" + "x" * 170} for n in range(5)]
+    text, shown = module.alert_text(90, 0, put_report(stand, offers=long), long, module.disk_owners.Forecast(None, None),
+                                    0, time.time())
+    PROBE.check("A24", "совет, не вошедший в текст, кнопки не получает",
+                0 < len(shown) < 5 and len(text) <= 700 and all(row["name"] in text for row in shown)
+                and long[4]["name"] not in text, (len(shown), text))
+    ago = dt.datetime.now().astimezone() - dt.timedelta(days=5)
+    pressed = {"v": 1, "ts": ago.isoformat(timespec="seconds"), "src": "проба", "event": "consent.no", "outcome": "ok",
+               "data": {"nonce": "n", "вид": "удаление", "цель": rows[0]["subject"], "message_id": 1, "from_id": 1}}
+    (log / module.owner_word.ЖУРНАЛ_КНОПОК).write_text(json.dumps(pressed, ensure_ascii=False) + "\n", encoding="utf-8")
+    carrier = module.owner_word.Носитель(папка=log, uid=None, паспорт={}, граница=stand, окно_мин=60,
+                                         срок_кнопки_мин=15, ручки={})
+    module.owner_word.носитель = lambda: carrier
+    left = module.fresh_offers(put_report(stand, offers=rows), time.time())
+    PROBE.check("A24", "на что владелец нажал «Нет», то месяц не советуется",
+                [r["subject"] for r in left] == [rows[1]["subject"]], left)
 
 
 def case_a20(stand: Path) -> None:
@@ -1010,7 +1110,7 @@ def case_a22(stand: Path) -> None:
 
 
 CASES = (
-    ("A18", "три едока и судьба каждого", case_a18),
+    ("A18", "объявленное и чужое в /var/tmp", case_a18),
     ("A1", "таблица §7.7 — одна весть на пересечение", case_a1),
     ("A2", "граница роста +3 п.п.", case_a2),
     ("A3", "граница повтора DISK_ALERT_REPEAT_H", case_a3),
@@ -1028,9 +1128,11 @@ CASES = (
     ("A15", "шаг 10в снимков ворот по выключателю", case_a15),
     ("A16", "опись без обхода / под пределом", case_a16),
     ("A17", "«убирается само» — только убираемое", case_a17),
-    ("A19", "кэш сборки: сколько вернёт выключенный ключ", case_a19),
+    ("A19", "нет описи, нечего советовать, пять строк, «-0,0»", case_a19),
     ("A20", "прогоны ворот, сессии claude, образ runner", case_a20),
     ("A21", "du не успел: нижняя граница, а не «прочее»", case_a21),
+    ("A23", "прогноз, срочность, что остановить", case_a23),
+    ("A24", "кнопка на каждый показанный совет", case_a24),
     ("A22", "давление не снято: слова, крупнейшее, карточка смене", case_a22),
 )
 

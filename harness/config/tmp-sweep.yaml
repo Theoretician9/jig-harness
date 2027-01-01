@@ -17,6 +17,7 @@
   - "демон-живьём-"
   - "доставка-стенд-"
   - "мутации-проба-"
+  - "disk-owners-proba-"
   - "мутации-кэш-"
   - "мутации-выборка-"
   # Проба каталога списка механизмов: каталог никто не убирает, срок отходов — единственная уборка.
@@ -203,6 +204,7 @@
   - "pipeline-parity-probe-"          # scripts/test_pipeline_queue_parity.py:51
   - "quarantine-renewal-probe-"       # scripts/test_quarantine_renewal.py:245
   - "server-turn-"                    # scripts/test_server_turn.py
+  - "weekly-gates-probe-"             # scripts/test_weekly_gates.py
   - "ssh-door-"                       # scripts/test_ssh_door.py, scripts/lib/ssh_door_setup.py
   - "queue-lock-probe-"               # scripts/test_queue_lock_single.py:326
   - "queue-traces-probe-"             # scripts/test_queue_install_traces.py:116
@@ -558,10 +560,47 @@
   - {"путь": "/var/lib/runner.img", "класс": "образ runner", "чьё": "сервер проверок", "решение": "ждёт слова"}
   # Стенды харнеса (retention.yaml, вид «стенд») идут отдельной строкой и отсюда вычитаются.
   - {"путь": "/var/tmp", "класс": "/var/tmp, не объявлено", "чьё": "помощники и люди", "решение": "ждёт слова"}
-  - {"путь": "/var/cache/apt/archives", "класс": "кеш apt", "чьё": "система", "решение": "убираю"}
+  - {"путь": "/var/cache/apt/archives", "класс": "кеш apt", "чьё": "система", "решение": "ждёт слова"}
   - {"путь": "/var/lib/docker", "класс": "образы docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_SWEEP_ENABLED"}
   - {"путь": "/var/lib/docker/volumes", "класс": "тома docker", "чьё": "docker", "решение": "ждёт слова"}
   - {"путь": "/var/lib/docker/buildkit", "класс": "слои сборки docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_CACHE_SWEEP_ENABLED"}
   - {"путь": "/var/log/journal", "класс": "системный журнал", "чьё": "система", "решение": "ждёт слова"}
   - {"путь": "$LOG_DIR", "класс": "журналы харнеса", "чьё": "харнес", "решение": "хозяин disk-cleanup"}
   - {"путь": "$BACKUP_DIR", "класс": "ночные копии", "чьё": "харнес", "решение": "хозяин backup.sh"}
+# Чьё место на диске (scripts/disk-owners.py): опись вне известных мест и советы владельцу. «*» — часть
+# одного имени, `$КЛЮЧ` — из install.conf/harness.conf. Продукт узнаётся ещё по PRODUCT_DIR, PROTECTED_PROJECTS
+# и PROTECTED_PATHS. Чего здесь нет, то «не знаю», и только о таком опись вправе посоветовать «удалить».
+"хозяева_диска":
+  "предел_с": 300          # на один заход; всей уборке диска отведено 15 минут
+  "предел_места_с": 60     # дольше одно место не меряется, а делится на вложенные
+  "нагрузка_на_ядро": 0.7
+  "раз_в_ч": 20
+  "ход_дней": 3
+  "порог_гб": 1
+  "не_меняли_дней": 30
+  # Рабочие каталоги сессий: доказать, что их содержимое восстановимо, нельзя, поэтому только кнопка.
+  "сессии": "/tmp/claude-*/*/*"
+  "не_меняли_дней_у": {"сессии": 7, "черновики помощников": 7, "безымянный том": 14}
+  # Сколько новейших копий каждого рода остаётся, когда опись советует удалить старые. Сама ничего не удаляет.
+  "копий_оставить": {"ночные": 7, "перед выкатом": 2, "перед обновлением": 3}
+  # Живое ничьё место крупнее этого раскладывается на записи: внутри бывают сотни каталогов закрытых смен.
+  "делить_от_гб": 10
+  # Каталоги, чьи записи — отдельные места описи.
+  "ветви": ["/", "/home", "/home/*", "/root", "/srv", "/opt", "/mnt", "/data", "/var", "/var/lib", "/var/www", "$BACKUP_DIR"]
+  "хозяева":
+    "база": ["/var/lib/postgres*", "/var/lib/pgsql", "/var/lib/mysql*", "/var/lib/mariadb", "/var/lib/mongo*", "/var/lib/redis*", "/var/lib/clickhouse*", "/var/lib/elasticsearch", "/var/lib/influxdb*"]
+    "docker": ["/var/lib/docker", "/var/lib/containerd", "/var/lib/containers"]
+    "копии": ["$BACKUP_DIR"]
+    "харнес": ["$PROJECT_DIR", "$LOG_DIR", "$HEARTBEAT_DIR", "$SECRETS_DIR", "$PANEL_STATE_DIR", "$STARTER_DIR", "$PUBLIC_BUILD_DIR", "/home/$AGENT_USER/gates-snapshots", "/var/lib/runner.img", "/etc/harness"]
+    "сессии": ["/tmp/claude-*/*/*"]
+    "временное": ["/tmp", "/var/tmp"]
+    "кэши": ["/home/*/.cache", "/root/.cache"]
+    "журналы сессий": ["/home/*/.claude", "/root/.claude"]
+    "программы": ["/home/*/.*", "/root/.*", "/home/*/snap", "/opt/containerd", "/opt/google"]
+    "система": ["/bin", "/boot", "/dev", "/etc", "/lib*", "/lost+found", "/proc", "/run", "/sbin", "/snap", "/swap*", "/sys", "/usr", "/var/backups", "/var/cache", "/var/lib/*", "/var/lock", "/var/log", "/var/mail", "/var/run", "/var/snap", "/var/spool"]
+  # Имя файла → как назвать базу владельцу.
+  "признаки_базы": {"PG_VERSION": "PostgreSQL", "ibdata1": "MySQL", "*.ibd": "MySQL", "WiredTiger": "MongoDB", "*.rdb": "Redis", "appendonlydir": "Redis", "*.sqlite": "SQLite", "*.sqlite3": "SQLite", "*.db": "в файле .db", "*.mdb": "в файле .mdb"}
+  # С таким файлом внутри место не советуется вовсе: копию секрета дверь снимает только с каталога secrets.
+  "признаки_секретов": [".env", ".env.local", ".env.prod*", "id_rsa", "id_ecdsa", "id_ed25519", "*.key", "*.p12", "*.pfx", "*.jks", "*.kdbx", ".pgpass", ".netrc", ".git-credentials", "credentials.json"]
+  # Путь, названный в этих файлах, занят, даже если его давно не меняли: сайт раздают и без правок.
+  "где_упоминают": ["/etc/systemd/system/*.service", "/etc/systemd/system/*/*.conf", "/lib/systemd/system/*.service", "/etc/cron.hourly/*", "/etc/cron.daily/*", "/etc/cron.weekly/*", "/etc/cron.monthly/*", "/etc/systemd/system/*.mount", "/home/*/.config/systemd/user/*.service", "/etc/nginx/*.conf", "/etc/nginx/*/*", "/etc/apache2/*/*", "/etc/caddy/*", "/etc/supervisor/*/*", "/etc/samba/smb.conf", "/etc/exports", "/etc/fstab", "/etc/crontab", "/etc/cron.d/*", "/var/spool/cron/crontabs/*"]

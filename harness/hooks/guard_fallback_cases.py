@@ -111,7 +111,8 @@ def commands(yard: pathlib.Path, product: pathlib.Path, tables: list, nest: str)
     """Команды всех проб; `tables` — таблицы с путями стенда, которые собирает сама test_guard_bash.py; `nest` — живое гнездо tmux."""
     corpus = yaml.safe_load((HERE / "guard_protected_corpus.yaml").read_text(encoding="utf-8"))
     rows = [*guard_live_project_cases.cases(product), *guard_protected_cases.own_cases(str(yard)), *guard_value_cases.SELECTION,
-            *guard_value_cases.deletion(f"{yard}/srv/shop-data"), *tables]
+            *guard_value_cases.deletion(f"{yard}/srv/shop-data"),
+            *guard_value_cases.protected_code(f"{yard}/srv/shop-data"), *tables]
     listed = {row[-1] for row in rows} | {row["cmd"].replace("@Y@", str(yard)) for part in corpus.values() for row in part}
     # Живого образа в чужих таблицах нет: его имя знает только стенд.
     images = {f"{verb} {name}" for verb in ("docker rmi", "docker image rm", "docker rmi -f x", "sudo docker rmi", 'docker "rmi"')

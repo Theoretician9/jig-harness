@@ -34,6 +34,7 @@ ADDED_FILES = {"scripts/check-registry.py": "print('реестр')\n"}
 ADDED_TRAIN = "новые_файлы_судят:\n  - scripts/check-registry.py\n"
 LIVE_TRAIN = HERE.parent / "harness" / "config" / "release-train.yaml"
 MUTATIONS_CHECK = "пробы без мутаций"
+CARRIER_CHECK = "личность: носитель сессии"
 STALE_TRAIN = "новые_файлы_судят:\n  - scripts/no-such-check.py\n"
 
 checked = failed = 0
@@ -60,12 +61,13 @@ def load_subject():
 
 def live_rule(sc) -> tuple[str, dict, str]:
     """Боевой список `новые_файлы_судят:` на стенде: (объявления его проверок из gates.sh, их файлы, сам список)."""
-    judges = sc.load_yaml(LIVE_TRAIN)["новые_файлы_судят"]
+    data = sc.load_yaml(LIVE_TRAIN)
+    judges = data["новые_файлы_судят"]
     gates = (HERE / "gates.sh").read_text(encoding="utf-8")
     declared = [c for c in sc.parse_checks(gates) if sc.check_file(c.words) in judges]
     return ("".join(f'проверка "{c.name}" {" ".join(c.words)}\n' for c in declared),
             {file: "" for file in judges},
-            "новые_файлы_судят:\n" + "".join(f"  - {file}\n" for file in judges))
+            sc.yaml.safe_dump({key: data[key] for key in ("новые_файлы_судят", "новые_файлы_шаблоны")}, allow_unicode=True))
 
 
 def stand(sc, root: Path, train_tail: str, gates: str = ADDED_GATES, files: dict = ADDED_FILES) -> Path:
@@ -78,6 +80,8 @@ def stand(sc, root: Path, train_tail: str, gates: str = ADDED_GATES, files: dict
     branches = {
         "added": lambda: (root / "scripts/test_new_thing.py").write_text("X = 1\n", encoding="utf-8"),
         "renamed": lambda: (root / "scripts/zeta.py").rename(root / "scripts/zeta_new.py"),
+        "paper": lambda: (root / "docs/новая-бумага.md").write_text("бумага\n", encoding="utf-8"),
+        "code": lambda: (root / "scripts/new_part.py").write_text("X = 1\n", encoding="utf-8"),
         "modified": lambda: (root / "scripts/zeta.py").write_text("print('z2')\n", encoding="utf-8"),
     }
     for name, change in branches.items():
@@ -135,6 +139,12 @@ def main() -> int:
         for keys in ((), ("--прямые",)):
             check(f"6 БОЛЬНОЙ: добавлена проба{' ' + keys[0] if keys else ''} — «{MUTATIONS_CHECK}» выбраны", True,
                   picked(live, "added", *keys, name=MUTATIONS_CHECK))
+        for branch, wanted in (("added", True), ("paper", False), ("code", False)):
+            check(f"8 {'БОЛЬНОЙ: ' if not wanted else ''}ветка {branch}: «{CARRIER_CHECK}» — только на новую пробу", wanted,
+                  picked(live, branch, "--прямые", name=CARRIER_CHECK))
+        check("10 список проверок — имена: ветку судит выбор из master, иной вид записи его роняет", [],
+              [item for item in sc.load_yaml(LIVE_TRAIN)["новые_файлы_судят"] if not isinstance(item, str)])
+        check("9 новую бумагу по-прежнему судит сверщик реестра", True, picked(live, "paper", "--прямые", name=CHECK))
         check("7 проба только изменена — «пробы без мутаций» не выбраны", False,
               picked(live, "modified", "--прямые", name=MUTATIONS_CHECK))
 

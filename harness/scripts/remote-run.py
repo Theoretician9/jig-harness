@@ -53,6 +53,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import fnmatch
 import hashlib
@@ -365,6 +366,7 @@ class Request(NamedTuple):
     place: Place = Place()
     place_mark: Path | None = None
     attached: tuple[Path, ...] = ()  # файлы вне дерева: в снимок ложатся в корень под своим именем
+    background: bool = False  # ворота, которые уступают всем: недельный полный прогон
 
 
 def number(values: dict, key: str, default: int) -> int:
@@ -537,12 +539,12 @@ def pending_dir(d: Door) -> Path:
     return d.state_dir / "runner" / "идут"
 
 
-PROBE, GATES = "проба", "ворота"  # содержимое идут/<id>: чьё задание
+PROBE, GATES, BACKGROUND = "проба", "ворота", "фон"  # содержимое идут/<id>: чьё задание
 
 
 def owner_of(req: Request) -> str:
     """Дерево называют только пробы и мутации; типовая поезда — тоже вид «пробы», но без дерева."""
-    return PROBE if req.tree else GATES
+    return PROBE if req.tree else BACKGROUND if req.background else GATES
 
 
 TRAIN_LOCK = "release-train-day.lock"  # DAY_LOCK в release-train.py
@@ -557,18 +559,14 @@ def train_running(d: Door) -> bool:
 
 def running_jobs(d: Door) -> tuple[int, int]:
     """Задания с живым клиентом: (проб, ворот). Пустой файл пишет клиент из дерева помощника старше
-    этой метки — тоже проба."""
-    probes = gates = 0
+    этой метки — тоже проба. Фон (недельный прогон, одна дорожка) не в счёт: он уступает и мест помощникам не убавляет."""
+    owners = []
     for path in pending_dir(d).iterdir():
-        try:
-            is_gates = path.read_text(encoding="utf-8") == GATES
-        except FileNotFoundError:
-            continue  # прогон закончился между списком и чтением
-        if orphan(path.name):
-            continue
-        gates += is_gates
-        probes += not is_gates
-    return probes, gates
+        if not orphan(path.name):
+            with contextlib.suppress(FileNotFoundError):  # прогон закончился между списком и чтением
+                owners.append(path.read_text(encoding="utf-8"))
+    gates = owners.count(GATES)
+    return len(owners) - gates - owners.count(BACKGROUND), gates
 
 
 TICKET_SILENT_SEC = 90  # вшестеро дольше шага опроса: замолчавший ушёл на здешнее место
@@ -882,7 +880,7 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     else:
         # До отправки, а не при постановке: пока версии ворот едут, пробы не занимают места рядом с ними.
         pending_dir(d).mkdir(parents=True, exist_ok=True)
-        (pending_dir(d) / run_id).write_text(GATES, encoding="utf-8")
+        (pending_dir(d) / run_id).write_text(owner_of(req), encoding="utf-8")
     try:
         job, answer = send_versions(d, req, run_id, package_sha, late_stages, extras)
     except BaseException:
@@ -1056,6 +1054,7 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
     parser.add_argument("--ступени")
     if kind == "ворота":
         parser.add_argument("--тень", action="store_true")
+        parser.add_argument("--фоном", action="store_true")
         parser.add_argument("--итог-в")
         parser.add_argument("--пакет", default="")
         for name in ("основа", "предмет", "база"):
@@ -1075,7 +1074,8 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
     stages = json.loads(args["ступени"]) if args["ступени"] else []
     out_dir = Path(args["итог_в"]) if args["итог_в"] else None
     if kind == "ворота":
-        return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir, args["пакет"]), shadow
+        return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir, args["пакет"],
+                       background=args["фоном"]), shadow
     if args["вне_очереди"] is not None and not args["вне_очереди"].strip():
         parser.error("--вне-очереди: назови причину, она идёт в журнал")
     came, pid = map(int, args["билет"].split("-"))

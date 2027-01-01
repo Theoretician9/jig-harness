@@ -31,11 +31,11 @@
 # умножается на число ждущих (замер 21.11: 40 ожиданий за 6 суток, 5,0 ч, до 7020 с).
 # Очередь одна (замок merge-queue.lock), поэтому место одно; занято — как все, в общий пул.
 #
-# Пока идёт выпуск (метка lib/release_mark.sh), у него своя доля — HEAVY_SLOT_RELEASE_SHARE
-# верхних мест: их берут только потомки выпуска (HARNESS_RELEASE_PID), сперва свою долю, потом
-# свободное общее; прочие заявки берут лишь общие места. Весь пул выпуск не закрывает: 13.12 ход
-# поезда держал его так почти 2 ч, и при свободных местах стояли все пробы. Доля = HEAVY_SLOTS —
-# прежняя исключительность. Взявшие место дослуживают. Место очереди метка не закрывает: пока
+# У выпуска (метка lib/release_mark.sh) свои места r1…, HEAVY_SLOT_RELEASE_SHARE сверх общих: их берут
+# только его потомки (HARNESS_RELEASE_PID), потом свободное общее. Поэтому выпуск не ждёт идущих проб, а
+# общие места его ворот не ждут пустыми. На столько же убавлены общие места, пока у выпуска идёт
+# здешняя работа мимо пула (release_local: 6г поезда, наборы двери выката); доля = HEAVY_SLOTS
+# закрывает их все. Взявшие место дослуживают. Место очереди метка не закрывает: пока
 # выпуск идёт, его берёт очередь (не больше одной её работы), и каждое такое
 # окно — событие heavy.slot-take (место=mq, выпуск=pid) с парным heavy.slot-free (секунд).
 #
@@ -140,13 +140,23 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 . "$HERE/lib/events.sh"
 # shellcheck disable=SC1091
 . "$HERE/lib/release_mark.sh"
-konf_zagruzit
-SLOTS="${HEAVY_SLOTS:-4}"
-case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy-slot: HEAVY_SLOTS=«$SLOTS» не число мест — беру 4" >&2; SLOTS=4 ;; esac
-SHARE="${HEAVY_SLOT_RELEASE_SHARE:-2}"
-case "$SHARE" in ''|*[!0-9]*) echo "heavy-slot: HEAVY_SLOT_RELEASE_SHARE=«$SHARE» не число мест — беру 2" >&2; SHARE=2 ;; esac
-[ "$SHARE" -le "$SLOTS" ] || SHARE=$SLOTS
-COMMON=$(( SLOTS - SHARE ))
+CALLER_SLOTS="${HEAVY_SLOTS:-}" CALLER_SHARE="${HEAVY_SLOT_RELEASE_SHARE:-}"
+CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
+read_places() {  # места из harness.conf, если он сменился; заданное вызывающим старше, прочитанное раньше стирается
+    local seen
+    seen=$(stat -Lc %y "$CONF" 2>/dev/null)
+    [ "$seen" != "${CONF_SEEN-не читан}" ] || return 0
+    CONF_SEEN=$seen
+    HEAVY_SLOTS=$CALLER_SLOTS HEAVY_SLOT_RELEASE_SHARE=$CALLER_SHARE
+    konf_zagruzit
+    SLOTS="${HEAVY_SLOTS:-4}"
+    case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy-slot: HEAVY_SLOTS=«$SLOTS» не число мест — беру 4" >&2; SLOTS=4 ;; esac
+    SHARE="${HEAVY_SLOT_RELEASE_SHARE:-2}"
+    case "$SHARE" in ''|*[!0-9]*) echo "heavy-slot: HEAVY_SLOT_RELEASE_SHARE=«$SHARE» не число мест — беру 2" >&2; SHARE=2 ;; esac
+    [ "$SHARE" -le "$SLOTS" ] || SHARE=$SLOTS
+    COMMON=$(( SLOTS - SHARE ))
+}
+read_places
 LIMIT="${HEAVY_SLOT_MAX_S:-$(( ${HEAVY_SLOT_MAX_MIN:-120} * 60 ))}"
 MEM_MB="${HEAVY_SLOT_MEM_MB:-2500}"
 case "$MEM_MB" in *[!0-9]*) echo "heavy-slot: HEAVY_SLOT_MEM_MB=«$MEM_MB» не число — беру 2500" >&2; MEM_MB=2500 ;; esac
@@ -159,7 +169,7 @@ mkdir -p "$QDIR"
 show_state() {
     local k pid since cmd t came live=0 oldest="" now; now=$(date +%s)
     echo "мест $SLOTS, предел прогона $LIMIT с"
-    for k in $(seq 1 "$SLOTS") mq; do
+    for k in $(seq 1 "$SLOTS") $(seq -f 'r%g' 1 "$SHARE") mq; do
         if flock -n "$DIR/$k.lock" true 2>/dev/null; then echo "место $k: свободно"; continue; fi
         read -r pid since cmd 2>/dev/null < "$DIR/$k.who" || { echo "место $k: занято, держатель не записан"; continue; }
         echo "место $k: $(( (now - since) / 60 )) мин, pid $pid: $cmd"
@@ -268,7 +278,9 @@ if ! urgent && [ -z "${HARNESS_RELEASE_PID:-}" ] && [ -n "${REMOTE_RUNNER:-}" ] 
     [ -n "$REMOTE$REMOTE_WHY" ] || REMOTE_WHY="судья переноса сломан"
 fi
 
-if urgent; then
+if by_release; then
+    put_ticket "$((2 * FIRST_S))" ""  # впереди всех: ждать ему можно одну идущую пробу, а не очередь
+elif urgent; then
     put_ticket "$FORESTALL_S" ""
 else
     QUEUE_OWNER=$(owner_id)
@@ -325,7 +337,7 @@ memory_allows() {  # $1 = место, которое берём. Код 1 — п
     local lock pid held=0 pids="" used now
     MEM_FREE=$(awk '/^MemAvailable:[ \t]+[0-9]/ {printf "%d", $2 / 1024}' "${HEAVY_SLOT_MEMINFO:-/proc/meminfo}" 2>/dev/null)
     [ -n "$MEM_FREE" ] || return 0
-    for lock in "$DIR"/[0-9]*.lock "$DIR/mq.lock"; do
+    for lock in "$DIR"/[0-9]*.lock "$DIR"/r[0-9]*.lock "$DIR/mq.lock"; do
         [ -e "$lock" ] && [ "$lock" != "$DIR/$1.lock" ] || continue
         flock -n "$lock" true 2>/dev/null && continue
         held=$((held + 1))
@@ -345,18 +357,20 @@ memory_allows() {  # $1 = место, которое берём. Код 1 — п
 # Ожидание памяти копится, пока место свободно; время при занятых местах в срок не идёт.
 MEM_WAITED=0; MEM_ASKED=""; MEM_FORCED=""
 
-take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или их держит доля выпуска) или мало памяти
+take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или их держит работа выпуска) или мало памяти
     local k pool open mfd
     AHEAD=""; MEM_SHORT=""
-    RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] || RELEASE=""
-    # Потомок выпуска идёт мимо очереди и берёт сперва свою долю. Прочим при выпуске — только общие
-    # места: доля выпуска (верхние места) ждёт его. Место очереди метка не закрывает вовсе.
+    RELEASE=$(release_mark_owner) || RELEASE=""
+    LOCAL_WORK=$(release_local release_mark_owner) || LOCAL_WORK=""
+    # Потомок выпуска идёт мимо очереди и берёт сперва своё место. Прочим при здешней работе выпуска —
+    # места без его доли. Место очереди метки не закрывают вовсе. Переживший свой выпуск — прочий:
+    # место выпуска нужно следующему.
     pool=""
-    if [ -z "$RELEASE" ] && [ -n "${HARNESS_RELEASE_PID:-}" ]; then
-        pool="$(seq "$((COMMON + 1))" "$SLOTS") $(seq 1 "$COMMON")"
+    if [ -n "$RELEASE" ] && [ "$RELEASE" = "${HARNESS_RELEASE_PID:-}" ]; then
+        pool="$(seq -f 'r%g' 1 "$SHARE") $(seq 1 "$SLOTS")"
     elif queue_first '*'; then
         open=$SLOTS
-        [ -z "$RELEASE" ] || open=$COMMON
+        [ -z "$LOCAL_WORK" ] || open=$COMMON
         pool=$(seq 1 "$open")
     fi
     [ -n "$QUEUE_PLACE$pool" ] || return 1
@@ -454,9 +468,9 @@ while :; do
     if [ -n "$MEM_SHORT" ]; then
         [ "$said" = memory ] || echo "heavy-slot: место есть, мало памяти: $MEM_SHORT — жду до $MEM_WAIT с" >&2
         said=memory
-    elif [ -n "$RELEASE" ] && [ "$said" != release ]; then
-        echo "heavy-slot: идёт выпуск (pid $RELEASE) — $SHARE из $SLOTS мест его доля, жду общее место ($COMMON) в своей очереди" >&2; said=release
-    elif [ -z "$RELEASE" ] && [ -z "$said" ]; then
+    elif [ -n "$LOCAL_WORK" ] && [ "$said" != release ]; then
+        echo "heavy-slot: идёт выпуск, его работа здесь (pid $LOCAL_WORK) — $SHARE из $SLOTS мест его доля, жду общее место ($COMMON) в своей очереди" >&2; said=release
+    elif [ -z "$LOCAL_WORK" ] && [ -z "$said" ]; then
         echo "heavy-slot: все $SLOTS мест заняты — жду своей очереди" >&2; said=1
     fi
     if [ -n "$MAX_WAIT" ] && [ $(( $(date +%s) - started )) -ge "$MAX_WAIT" ]; then
@@ -470,6 +484,7 @@ while :; do
     # Едущий спит на билете едущего: непереносимые впереди ему не помеха.
     [ -z "$REMOTE" ] || queue_first '*.r.*' || true
     wait_turn
+    read_places 2>/dev/null  # доля, прочитанная при запуске, держала бы место пустым часами
 done
 taken=$(date +%s)
 waited=$(( taken - started ))

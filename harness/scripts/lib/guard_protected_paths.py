@@ -133,7 +133,7 @@ def _sources(hidden: re.Match, scene: _Scene) -> list[list[str]]:
 
 def _code_danger(code: str, scene: _Scene) -> str | None:
     """Код в команде называет защищённый путь и умеет писать. Читать кодом свободно."""
-    return _PROTECTED if any(root in code for root in scene.roots) and _CODE_WRITES.search(code) else None
+    return _PROTECTED if any(_path_named(root, code) for root in scene.roots) and _CODE_WRITES.search(code) else None
 
 
 # ── Файлы compose ───────────────────────────────────────────────────────────

@@ -15,7 +15,7 @@ import fnmatch
 import functools
 import gc
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 FILE_NAME = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.[A-Za-z]\w*")
@@ -40,6 +40,14 @@ CODE_SUFFIXES = (".py", ".sh")
 STRING_LITERAL = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
 NOT_SIMPLE = re.compile(r"[\s{}$*<>%]")
 LINE_INDENT = re.compile(r"\n([ \t]*)(?=\S)")
+# Умолчание двери подмены; внутри допустима одна вложенная `${…}`: `${X:-${DEMONS}/имя.sh}`.
+DOOR_DEFAULT = re.compile(r"\$\{\w+:-((?:[^{}\n]|\{[^{}\n]*\})+)\}")
+# Хвост пути из простых сегментов и переменная перед ним: `$DEMONS/имя.sh`, `$HERE/../lib/имя.py`.
+DOOR_PATH = re.compile(r"(?:\$\{?(\w+)\}?/)?(?:[^\s$]*?\.\./)?((?:[\w-][\w.-]*/)*[\w-][\w.-]*\.\w+)$")
+# Дверь записи Python: `os.environ.get("X") or HERE / "lib" / "имя.py"` — сегменты пути в кавычках.
+PY_DOOR = re.compile(r"""environ\.get\(\s*["']\w+["']\s*(?:,|\)\s*or\b)[^#\n]*?"""
+                     r"""((?:["'][\w./-]+["']\s*/\s*)*["'][\w./-]+\.\w+["'])""")
+TRAILING_COMMENT = re.compile(r"(?m)(?:^|\s)#\s.*$")
 
 
 def literal_tails(text: str) -> set:
@@ -99,6 +107,73 @@ def shell_copies(text: str) -> set:
             for variable in SHELL_VARIABLE.findall(source):
                 found |= values[variable]
     return found
+
+
+def door_paths(text: str) -> set:
+    """(переменная каталога, хвост пути) каждого умолчания двери в тексте вне комментариев."""
+    defaults = DOOR_DEFAULT.findall(TRAILING_COMMENT.sub("", text))
+    defaults += ["/".join(re.findall(r"[\w.-]+", path))
+                 for path in PY_DOOR.findall(TRAILING_COMMENT.sub("", text))]
+    return {found.groups() for found in (DOOR_PATH.search(d.strip("\"' ")) for d in defaults) if found}
+
+
+def variable_folder(text: str, variable: str | None, own: str) -> str:
+    """Каталог переменной: буквальный хвост её присваивания, без него — каталог самой пробы (HERE)."""
+    given = re.search(rf"""(?m)^\s*{variable}=["']?[^"'\s]*?((?:/[\w-]+)+)["']?\s*$""", text) if variable else None
+    return given.group(1).strip("/") if given else str(Path(own).parent)
+
+
+def door_subjects(texts: dict, probes: set, files: list, tree: list) -> dict:
+    """Проба → файлы из files, названные умолчанием её двери подмены; тёзок различает путь."""
+    twins = defaultdict(set)
+    for path in tree:                       # тёзка, удалённый той же правкой, предмет не заслоняет
+        twins[Path(path).name].add(path)
+    changed = defaultdict(list)
+    for f in files:
+        changed[Path(f).name].append(f)
+    result = {}
+    for own in probes & set(texts):
+        text = texts[own]
+        for variable, tail in door_paths(text):
+            for f in changed.get(Path(tail).name, ()):
+                same = twins[Path(f).name] | {f}
+                fits = {t for t in same if f"/{t}".endswith(f"/{tail}")}
+                if len(fits) > 1:            # тёзки и по хвосту: различает каталог переменной
+                    folder = variable_folder(text, variable, own)
+                    fits = {t for t in fits if f"/{t}".endswith(f"/{folder}/{tail}")} or fits
+                if len(same) == 1 or f in fits:
+                    result.setdefault(own, set()).add(f)
+    return result
+
+
+def touched_records(diffs: list) -> list | None:
+    """Тексты записей списка верхнего уровня (`- поле: …` с начала строки), которые правят диффы: прежние и новые.
+    Сравниваются записи двух версий, а не строки диффа: вставка внутрь записи забирает её хвост, не правя
+    в ней ни строки. None — правлено что-то вне записей или записи те же: чьё оно, не сказать."""
+    touched = []
+    for diff in diffs:
+        lines = diff.partition("\n@@")[2].partition("\n")[2].split("\n")
+        before, after = (re.split(r"(?m)^(?=- )", "".join(f"{line[1:]}\n" for line in lines if line[:1] in (" ", side)))
+                         for side in "-+")
+        if before[0] != after[0]:
+            return None
+        old, new = Counter(before[1:]), Counter(after[1:])
+        touched += [*(old - new), *(new - old)]
+    return touched or None
+
+
+def drop_shared_doors(doors: dict, shared: dict, diffs_of) -> None:
+    """Общие данные — не предмет двери, пока не правлена запись, которую проба судит (`двери_общих_данных:`).
+    diffs_of(файл) — диффы файла с полным текстом; пусто — диапазона нет, и дверь остаётся."""
+    for own, files in shared.items():
+        for f, marks in files.items():
+            if f not in doors.get(own, ()):
+                continue
+            touched = touched_records(diffs_of(f)) if marks else []
+            if touched is not None and not any(mark in text for text in touched for mark in marks):
+                doors[own].discard(f)
+        if own in doors and not doors[own]:
+            del doors[own]
 
 
 def called_name(call: ast.Call) -> str:

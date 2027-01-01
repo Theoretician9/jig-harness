@@ -884,6 +884,7 @@ touch "$T/z/go"
 end_case
 case_check "з: код 0" "КОД=0" "$(grep '^КОД=' <<<"$OUT")"
 case_check "з: по концу метка снята" нет "$(yn test -e "$(MARK_OF z)")"
+case_check "з: по концу снята и метка здешней работы" 0 "$(find "$T/z/log/heavy-slots" -name 'release.mark.local*' | wc -l)"
 heavy_try z 90; rc=$?
 case_check "з: после — место дано" "0 да" "$rc $(yn test -e "$T/z/slot.ran")"
 
@@ -925,14 +926,21 @@ case_check "з3: контейнеров не осталось, образ наб
 case_check "з3: метка снята" нет "$(yn test -e "$(MARK_OF z3)")"
 
 echo "── з2. чужая живая метка выпуска (выпуск харнеса) → дверь её не трогает"
-repo z2 "$(checks_yaml "$(plain_step 'echo шаг')")"
+repo z2 "$(checks_yaml "$(plain_step "$HS_STEP")")"
 mkdir -p "$T/z2/log/heavy-slots"
 setsid sleep 120 </dev/null >/dev/null 2>&1 &
 FOREIGN=$!
 SIDS+=("$FOREIGN")
 fstart=$(bash -c 'source "$1"; release_pid_start "$2"' _ "$LIVE/lib/release_mark.sh" "$FOREIGN")
 printf '%s %s\n' "$FOREIGN" "$fstart" > "$(MARK_OF z2)"
-run_case z2
+start_case z2
+wait_file "$T/z2/step.started"
+heavy_try z2 20; rc=$?
+case_check "з2: идёт и выпуск, и местный набор двери — новой заявке места нет (20 с)" "124 нет" "$rc $(yn test -e "$T/z2/slot.ran")"
+touch "$T/z2/go"
+end_case
+heavy_try z2 90; rc=$?
+case_check "з2: набор кончился, выпуск идёт — место дано" "0 да" "$rc $(yn test -e "$T/z2/slot.ran")"
 case_check "з2: код 0" "КОД=0" "$(grep '^КОД=' <<<"$OUT")"
 case_check "з2: чужая метка цела" "$FOREIGN $fstart" "$(cat "$(MARK_OF z2)" 2>/dev/null)"
 kill "$FOREIGN" 2>/dev/null
