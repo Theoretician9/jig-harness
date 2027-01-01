@@ -15,7 +15,8 @@
   * П40е слиятель убит после слияния префикса — остаток вернулся, слитые не судятся снова;
   * П40ж ветки префикса выпали на повторе слияния — с остатком они в master не попадают;
   * П41 красная на pre-commit ищется одной этой ступенью, выбор идёт один раз по пачке без неё;
-  * П41б за ней находится и красная выбора — обе отказаны, первая не потеряна.
+  * П41б за ней находится и красная выбора — обе отказаны, первая не потеряна;
+  * П42 итог называет судимое дерево и зелёных поимённо, и сдвиг master картой их не подменяет.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ). MQ_TEST_ONLY — выражение по имени случая.
 Прогон: python3 scripts/test_merge_queue_green_first.py
@@ -275,7 +276,34 @@ def case_p41b_cheap_then_selection_red(tmp: Path) -> None:
              [line for line in pack_story(s, branches) if line.startswith("возврат")])
 
 
-CASES = (case_p41_cheap_red_one_selection, case_p41b_cheap_then_selection_red,
+def case_p42_judged_tree(tmp: Path) -> None:
+    """Итог называет дерево, которое судили ворота, и зелёных поимённо: по ним поезд зачитывает зелёное."""
+    # Поломка: у ветки в середине пачки судимым названо её дерево, а зеленила его чужая правка выше; флейк
+    # и не прогнанная карантином числятся зелёными.
+    print("П42) три ветки одним прогоном: судили вершину, флейк зелёным не назван")
+    s, branches = cheap_red_stand(tmp, "p42", "scripts/node_lib.py", "b.txt", "scripts/probe_other.py")
+    res = mq.submit_batch(s, "П42", branches, MQ_STUB_FLAKE="проба-вторая")
+    reports = [res[b][1] for b in branches]
+    mq.check("П42: все слиты, выбраны обе пробы", [(0, {"проба-узла", "проба-вторая"})] * 3,
+             [(res[b][0], set(res[b][1].get("выбор") or [])) for b in branches])
+    mq.check("П42: судимое дерево у всех — дерево вершины", [s.sha("master^{tree}")] * 3,
+             [r.get("судили_дерево") for r in reports])
+    mq.check("П42: зелёная названа, флейк — нет", [["проба-узла"]] * 3, [r.get("зелёные") for r in reports])
+
+
+def case_p42b_judged_tree_kept(tmp: Path) -> None:
+    # Поломка: после сдвига master картой ворота не повторяются, а судимым названо новое дерево — или вердикт потерян.
+    print("П42б) master сдвинут картой во время ворот: судимое дерево — прежнее")
+    s, (branch,) = cheap_red_stand(tmp, "p42b", "scripts/node_lib.py")
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:dev-map.yaml")
+    mq.check("П42б: стенд — слита без повтора ворот", (0, 1), (code, data.get("повторов_без_ворот")))
+    judged = data.get("судили_дерево") or "нет"
+    mq.check("П42б: от судимого дерева до слитого — одна карта", "dev-map.yaml",
+             mq.git(s.proj, "diff", "--name-only", judged, "master", check=False).strip())
+    mq.check("П42б: зелёная не потеряна", ["проба-узла"], data.get("зелёные"))
+
+
+CASES = (case_p42_judged_tree, case_p42b_judged_tree_kept, case_p41_cheap_red_one_selection, case_p41b_cheap_then_selection_red,
          case_p40_green_prefix_merged_first, case_p40b_red_first_as_before, case_p40c_runs_not_more,
          case_p40d_master_moved_between, case_p40e_prefix_refused, case_p40f_killed_after_prefix,
          case_p40g_prefix_branches_dropped)

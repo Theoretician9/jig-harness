@@ -209,7 +209,10 @@ def apply_run(run: GateRun, chain: list) -> None:
     if "ворота" in run.fields:
         last.report.fields["ворота"] = run.fields["ворота"]
     for entry in chain:
-        entry.report.fields.update(выбор=run.fields.get("выбор", []),
+        # Судилось дерево вершины прогона, а не дерево каждой ветки: чужая починка выше по цепочке
+        # зеленит и то, что ветка сломала. Поезд зачитывает зелёное по судимому дереву.
+        entry.report.fields.update(выбор=run.fields.get("выбор", []), зелёные=run.fields.get("зелёные", []),
+                                   судили_дерево=run.fields.get("дерево", ""),
                                    красны_на_master=run.fields.get("красны_на_master", []))
     if run.ok:
         # Текст зелёного прогона выбрасывается, а отказ «читатели:» должен остаться в журнале.

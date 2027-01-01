@@ -656,9 +656,23 @@ for path in sorted(glob.glob(os.path.join(troot, "*", "*.jsonl"))
 
 cursor["recent"] = (cursor["recent"] + finished_pairs)[-RECENT_MAX:]
 
-# Порядок: сначала события, потом курсор — падение между ними даёт дубль,
-# а не потерю; дубль виден в журнале, потеря — нет.
-if events:
+def дата_события(ts):
+    """Дата события в ЧАСАХ ВЛАДЕЛЬЦА (локальный пояс сервера).
+
+    Транскрипт пишет момент в UTC («…Z»), а сутки считаются по локальной дате.
+    Пока сервер стоял в UTC, сравнение строк совпадало случайно; после
+    перевода сервера в пояс владельца (12.08.2026, UTC+5) окно «сегодня»
+    съезжало на пять часов — ночные события уезжали во вчерашний итог.
+    Неразобранный ts — первые 10 символов, как раньше: терять событие хуже.
+    """
+    try:
+        dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return ts[:10]
+    return (dt.astimezone() if dt.tzinfo else dt).date().isoformat()
+
+
+def append_rows(events_path, events):
     # Прошлый проход оборвался посреди строки: без перевода новое событие приклеилось бы к обрывку и пропало.
     оборвано = False
     if os.path.exists(events_path) and os.path.getsize(events_path):
@@ -669,6 +683,19 @@ if events:
         fh.write("\n" if оборвано else "")
         for e in events:
             fh.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+
+# Порядок: сначала события, потом курсор — падение между ними даёт дубль,
+# а не потерю; дубль виден в журнале, потеря — нет.
+# Проход, закрывающий последний день месяца, идёт уже первого числа: свежее него — в журнал нового
+# месяца, иначе итог первого числа этих ответов не увидит. Прочее время, и битое, имени файла не даёт.
+next_month = (_сегодня().replace(day=1) + datetime.timedelta(days=32)).strftime("%Y-%m")
+by_month = {}
+for e in events:
+    is_next = дата_события(str(e.get("ts", "")))[:7] == next_month
+    by_month.setdefault(next_month if is_next else month, []).append(e)
+for own_month, rows in by_month.items():
+    append_rows(os.path.join(log_dir, f"tokens-{own_month}.jsonl"), rows)
 write_atomic(cursor_path, json.dumps(cursor, ensure_ascii=False) + "\n")
 
 # Символлинк tokens.jsonl → файл текущего месяца (П-4). Обычный файл со
@@ -686,21 +713,6 @@ if os.path.exists(events_path):
             os.symlink(target, events_link)
     except OSError as e:
         print(f"символлинк tokens.jsonl не обновлён ({e}) — события в {target}")
-
-def дата_события(ts):
-    """Дата события в ЧАСАХ ВЛАДЕЛЬЦА (локальный пояс сервера).
-
-    Транскрипт пишет момент в UTC («…Z»), а сутки считаются по локальной дате.
-    Пока сервер стоял в UTC, сравнение строк совпадало случайно; после
-    перевода сервера в пояс владельца (12.08.2026, UTC+5) окно «сегодня»
-    съезжало на пять часов — ночные события уезжали во вчерашний итог.
-    Неразобранный ts — первые 10 символов, как раньше: терять событие хуже.
-    """
-    try:
-        dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
-        return ts[:10]
-    return (dt.astimezone() if dt.tzinfo else dt).date().isoformat()
 
 
 # Суточный итог: пересчёт ТОЛЬКО по файлу текущего месяца (П-4), одной строкой.

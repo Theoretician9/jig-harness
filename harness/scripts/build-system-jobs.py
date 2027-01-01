@@ -148,6 +148,10 @@ def differing(actual_text: str, wanted_text: str) -> list:
 
 
 def main() -> int:
+    # Без доводов команда пишет: незнакомый ключ и --help не смеют сойти за полный проход.
+    if unknown := set(sys.argv[1:]) - {"--check"}:
+        print(f"ОТКАЗ: незнакомый ключ {' '.join(sorted(unknown))}, ничего не менялось; запуск — в шапке файла", file=sys.stderr)
+        return 2
     target = target_path()
     old = target.read_text(encoding="utf-8")
     new = render(old)

@@ -179,6 +179,9 @@ unrun=""
     if [ "$rc" != 0 ] && grep -qxF "$name" QUARANTINE.txt 2>/dev/null; then
         printf '  карантин · %s — красный, карточка стенд, до 2099-01-01\\n' "$name"
     elif [ "$rc" != 0 ]; then fresh=1; fi
+    # MQ_STUB_FLAKE=<имя>: красная в общем прогоне, соло зелёная — строки «ок» у неё нет, код ворот 0.
+    if [ "$name" = "${MQ_STUB_FLAKE:-}" ]; then printf '  флейк · %s — красная в общем прогоне (код 1), соло зелёная\\n' "$name"
+    elif [ "$rc" = 0 ]; then printf '  ок · %s — стенд\\n' "$name"; fi
 }
 проверка "проба-узла" python3 scripts/probe_node.py
 проверка "проба-вторая" python3 scripts/probe_other.py

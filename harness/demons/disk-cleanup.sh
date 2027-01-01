@@ -96,6 +96,22 @@ DF
     printf 'x\n' > "$T/mem-logs/old.log"
     printf 'x\n' > "$T/hb/disk-cleanup"
     touch -d '2020-01-01 00:00' "$T/mem-logs/old.log" "$T/hb/disk-cleanup"
+    # Копии ротации: старая, чей журнал уже стёрт; свежая; хроника; улика из invariants.yaml; не ротация.
+    mkdir -p "$T/proj/harness/config"
+    cp "$HERE/../config/retention.yaml" "$HERE/../config/invariants.yaml" "$T/proj/harness/config/"
+    # Слой копии назвал свою хронику; «events a.log.1» из двух слов не уносит файл с именем первого слова.
+    mkdir -p "$T/root/agent"
+    printf 'пути:\n  - {маска: "audit.log", хозяин: "проба", уборщик: "нет", потолок_мб: 1, срок_дней: 0}\n' \
+        > "$T/root/agent/retention.local.yaml"
+    for name in gone.log.3.gz fresh.log.1 guard_exceptions.log.2.gz backup.log.2.gz gone.log.bak audit.log.1 audit.log \
+                gone.log.2026-12-01.jsonl gone.log.1.lock events "events a.log.1"; do
+        printf 'x\n' > "$T/log/$name"
+        [ "$name" = fresh.log.1 ] || touch -d '2020-01-01 00:00' "$T/log/$name"
+    done
+    ln -s "$T/log/gone.log.bak" "$T/log/link.log.1"
+    touch -h -d '2020-01-01 00:00' "$T/log/link.log.1"
+    # Срок запусков и выводов помощников не назначен — не удаляются и старые.
+    touch -d '2020-01-01 00:00' "$T/log/old.launch" "$T/log/old.stdout"
     OLD_MTIME=$(stat -c %Y "$T/hb/disk-cleanup")
 
     # 50% при пороге 80%: убирать нечего, старое остаётся, метку ночной уборки не двигаем.
@@ -105,7 +121,19 @@ DF
     # 95%: давление есть, старый файл обязан уйти.
     selftest_run 95
     [ ! -e "$T/mem-logs/old.log" ] || selftest_fail "при 95% старый файл не удалён"
-    echo "САМОТЕСТ ПРОЙДЕН: 50% — не тронуто, 95% — убрано"
+    left=$(cd "$T/log" && ls -- *.log.* | LC_ALL=C sort | tr '\n' ' ')
+    [ "$left" = "audit.log.1 backup.log.2.gz fresh.log.1 gone.log.1.lock gone.log.2026-12-01.jsonl gone.log.bak guard_exceptions.log.2.gz link.log.1 " ] \
+        || selftest_fail "копии ротации: остались «$left»"
+    [ -e "$T/log/audit.log" ] || selftest_fail "хроника из слоя копии удалена"
+    [ -e "$T/log/events" ] || selftest_fail "имя с пробелом унесло чужой файл"
+    [ -e "$T/log/old.launch" ] && [ -e "$T/log/old.stdout" ] \
+        || selftest_fail "запуски и выводы помощников удалены, а срока им не назначено"
+    sed -i '/маска: "\*\.launch|\*\.stdout"/,/срок_дней:/s/срок_дней: 0/срок_дней: 14/' \
+        "$T/proj/harness/config/retention.yaml"
+    selftest_run 95
+    [ ! -e "$T/log/old.launch" ] && [ ! -e "$T/log/old.stdout" ] \
+        || selftest_fail "срок 14 назначен, а старые запуски и выводы помощников целы"
+    echo "САМОТЕСТ ПРОЙДЕН: 50% — не тронуто, 95% — убрано; копии ротации — по сроку, хроники и улики целы"
     exit 0
 fi
 
@@ -550,19 +578,21 @@ clean_old() {   # каталог, шаблон, дни, подпись (с но�
 # То же, что clean_old, но с чёрным списком имён (регэксп для grep -Ev).
 # Отдельная функция, а не флаг: у семи вызовов clean_old исключений нет вовсе,
 # и лишний позиционный параметр читался бы хуже, чем имя, называющее разницу.
-clean_old_except() { # каталог, шаблон, дни, подпись, регэксп-исключение
-    dir="$1"; pattern="$2"; days="$3"; label="$4"; skip="$5"
+clean_old_except() { # каталог, шаблон, дни, подпись, регэксп-исключение[, регэксп имени целиком]
+    dir="$1"; pattern="$2"; days="$3"; label="$4"; skip="$5"; only="${6:-.*}"
     [ -d "$dir" ] || { say "$label: каталога $dir нет — пропускаю"; return; }
-    list=$(find "$dir" -maxdepth 1 -name "$pattern" -type f -mtime "+$days" 2>/dev/null \
-           | grep -Ev "/($skip)$" || true)
+    # Имя идёт строкой: с переводом строки внутри оно назвало бы чужой файл.
+    list=$(find "$dir" -maxdepth 1 -name "$pattern" ! -name $'*\n*' -type f -mtime "+$days" 2>/dev/null \
+           | grep -E "/($only)$" | grep -Ev "/($skip)$" || true)
     n=$(printf '%s' "$list" | grep -c . || true)
     if [ "${n:-0}" = 0 ]; then say "$label: старше ${days} дн. нет"; return; fi
-    mb=$(printf '%s\n' "$list" | xargs -r stat -c '%s' 2>/dev/null | awk '{s+=$1} END {printf "%.0f", s/1048576}')
+    # Файл мог исчезнуть после поиска: отказ stat под pipefail оборвал бы всю уборку.
+    mb=$(printf '%s\n' "$list" | xargs -r -d '\n' stat -c '%s' 2>/dev/null | awk '{s+=$1} END {printf "%.0f", s/1048576}') || true
     say "$label: удаляю ${n} файлов старше ${days} дн. (${mb:-0} МБ)"
     if [ "$DRY_RUN" = 1 ]; then
         say "  [пробный запуск] удаление не выполняется"
     else
-        printf '%s\n' "$list" | xargs -r rm -f 2>/dev/null || true
+        printf '%s\n' "$list" | xargs -r -d '\n' rm -f 2>/dev/null || true
     fi
 }
 
@@ -599,10 +629,21 @@ import copy_layer
 d = copy_layer.load_registry('invariants', sys.argv[1])
 имена = {i.get('журнал') for i in d['инварианты'] if str(i.get('журнал','')).endswith('.log')}
 print('|'.join(sorted(re.escape(n) for n in имена if n)))" "$INV" "$HERE/../../scripts/lib" 2>/dev/null) || KEEP_LOGS="?"
-    # Без списка улик их не отличить от мусора: чистить нечем, но и уборку это не роняет.
-    if [ "$KEEP_LOGS" = "?" ]; then say "8. логи харнеса: список улик из $INV не прочитан — не чищу"
-    else clean_old_except "$LOG_DIR" '*.log' "$LOG_KEEP" "8. логи харнеса" \
-        "guard_exceptions.log|install-.*\.log|rotation-forced\.log${KEEP_LOGS:+|$KEEP_LOGS}"
+    # Хроники со сроком 0 называет и слой копии: срок «*.log» на них не действует.
+    CHRONICLES=$(python3 "$RETENTION_READER" --данные "$RETENTION" --хроники 2>/dev/null) || CHRONICLES=""
+    # Без списков улики и хроники не отличить от мусора: чистить нечем, но и уборку это не роняет.
+    if [ "$KEEP_LOGS" = "?" ] || [ -z "$CHRONICLES" ]; then
+        say "8. логи харнеса: список улик из $INV или хроник из $RETENTION не прочитан — не чищу"
+    else
+        KEPT_LOGS="guard_exceptions\.log|install-.*\.log|rotation-forced\.log|$CHRONICLES${KEEP_LOGS:+|$KEEP_LOGS}"
+        clean_old_except "$LOG_DIR" '*.log' "$LOG_KEEP" "8. логи харнеса" "$KEPT_LOGS"
+        # logrotate считает копии живого журнала, а копии стёртого не видит, и без root его не позвать.
+        # Только номерные копии ротации: прочее под «*.log.*» бывает замком или рабочим файлом.
+        ROTATED_KEEP=$(srok_iz_retention '*.log.*')
+        if [ "${ROTATED_KEEP:-0}" -gt 0 ]; then
+            clean_old_except "$LOG_DIR" '*.log.[0-9]*' "$ROTATED_KEEP" "8. копии ротации" \
+                "$KEPT_LOGS|($KEPT_LOGS)\.[0-9].*" '.*\.log\.[0-9]{1,3}(\.gz)?'
+        fi
     fi
 else
     say "8. срок хранения логов не прочитался из $RETENTION — шаг пропущен"
@@ -677,6 +718,13 @@ clean_conf_copies "$LOG_DIR/панель-копии"
 
 # ── 8д. Метки «уже сказано» хука конца хода ─────────────────────────────────
 # Своя у каждой сессии (scripts/hooks/stop_reminder.sh). Срок 0 в реестре — не удалять.
+RUNS_KEEP=$(srok_iz_retention '*.launch|*.stdout')
+if [ "${RUNS_KEEP:-0}" -gt 0 ] 2>/dev/null; then
+    clean_old "$LOG_DIR" '*.launch' "$RUNS_KEEP" "8е. запуски помощников"
+    clean_old "$LOG_DIR" '*.stdout' "$RUNS_KEEP" "8е. выводы помощников"
+else
+    say "8е. запуски и выводы помощников: срок в $RETENTION 0 или не прочитан — не снято ничего"
+fi
 SEEN_KEEP=$(srok_iz_retention 'stop-reminder*.seen')
 if [ -n "$SEEN_KEEP" ] && [ "$SEEN_KEEP" -gt 0 ] 2>/dev/null; then
     clean_old "$LOG_DIR" 'stop-reminder*.seen' "$SEEN_KEEP" "8д. метки конца хода"

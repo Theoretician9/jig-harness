@@ -15,6 +15,7 @@
 Код возврата: 0 — все пути прошли, 1 — есть упавший.
 """
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -103,6 +104,31 @@ try:
             путь_плохо(f"skills.old не отодвинут: рядом {sorted(п.name for п in двор.iterdir())}")
     except (OSError, SystemExit) as err:
         путь_плохо(f"неудаляемый skills.old валит сборку: {err!r}")
+
+    print("── БОЛЬНОЙ: незнакомый ключ и --help пересобирали живые скилы; --в пишет только в названное ──")
+    стенд = двор / "проект" / "harness"
+    shutil.copytree(КОРЕНЬ / "harness", стенд, ignore=shutil.ignore_patterns("__pycache__", "node_modules", "panel", "runner"))
+    живой = стенд / "skills" / имя / "SKILL.md"
+    for доводы, код, куда in ((["--help"], 0, None), (["--нет-такого"], 2, None),
+                             (["--в", str(двор / "рядом")], 0, двор / "рядом")):
+        живой.write_text("не трогать\n", encoding="utf-8")
+        готово = subprocess.run([sys.executable, str(стенд / "BUILD-SKILLS.py"), *доводы], capture_output=True,
+                                text=True, timeout=120, env={**os.environ, "HARNESS_CHAPTERS_DIR": str(главы)})
+        собраны = куда is None or сборка.sverit(сборка.render(главы), куда) == []
+        if (готово.returncode, живой.read_text(encoding="utf-8"), собраны) == (код, "не трогать\n", True):
+            путь_ок(f"{доводы[0]}: живые скилы целы, код {код}")
+        else:
+            путь_плохо(f"{доводы[0]}: код {готово.returncode}, собраны {собраны}, {готово.stderr[-200:]}")
+
+    print("── незнакомый ключ — отказ у каждой команды, что без доводов переписывает собранное ──")
+    for команда in ("build-registry-doc", "build-live-check-list", "build-claude-md", "build-code-debt",
+                    "build-system-jobs", "orders"):
+        готово = subprocess.run([sys.executable, str(КОРЕНЬ / "scripts" / f"{команда}.py"), "--help"],
+                                capture_output=True, text=True, timeout=120)
+        if готово.returncode == 2 and "незнакомый ключ --help" in готово.stderr:
+            путь_ок(f"{команда}: --help — отказ, код 2")
+        else:
+            путь_плохо(f"{команда}: --help — код {готово.returncode}, {(готово.stdout + готово.stderr)[-150:]}")
 
     print("── боевой путь: команда гейта на живом дереве ──")
     # Зовём ТАК ЖЕ, как ворота: отдельным процессом, по коду возврата.

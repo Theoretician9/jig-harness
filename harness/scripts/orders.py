@@ -362,6 +362,9 @@ def main() -> int:
             print("нужен id сообщения: orders.py --разобрано 1787173797.119850071")
             return 1
         return разобрано(корень, sys.argv[место])
+    if unknown := sys.argv[1:]:   # проверка переносит маркеры: «--help» переписал бы ORDERS.md
+        print(f"ОТКАЗ: незнакомый ключ {' '.join(unknown)}, ничего не менялось; запуск — в шапке файла", file=sys.stderr)
+        return 2
     return проверить(корень, лог)
 
 

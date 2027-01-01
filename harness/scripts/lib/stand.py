@@ -23,6 +23,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import config
+
 
 class GitError(subprocess.CalledProcessError, RuntimeError):
     """Отказ git: текст называет команду стенда и stderr git, а не полный список доводов -c/-C.
@@ -148,6 +150,17 @@ class Judge:
         else:
             self.failures += 1
             print(f"  ПЛОХО {name}" + (f": {detail}" if detail else ""))
+
+
+def quiet_passport(yard: Path) -> Path:
+    """Паспорт машины, но журналы — в yard/log: сбои судимого сторожа сводка не сочтёт сбоями живого.
+
+    Каталог yard — только для хозяина: в паспорте места секретов."""
+    source = Path(config.путь_install_conf())
+    text = source.read_text(encoding="utf-8") if source.is_file() else ""
+    passport = yard / "install.conf"
+    passport.write_text(f'{text}\nLOG_DIR="{yard / "log"}"\n', encoding="utf-8")
+    return passport
 
 
 def wait_until(condition, limit: float, step: float = 0.05, what: str = ""):

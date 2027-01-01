@@ -15,9 +15,19 @@
 #     <прошлый>, если её ts не старше <часы>; её data.журнал_ворот лежит в каталоге журнала и
 #     зовётся release-train-gates-*.log, иначе зачёта нет. Прошлый срез — её data.срез_проекта.
 #     Сдвиг «прошлый срез..срез» задел шаблон `выбор_входы:` (fnmatch, как rules_moved в
-#     merge-queue.py) — зачёта нет. Иначе зачтены имена из <имена> со строкой верхнего уровня
+#     merge-queue.py) — зачёта нет; данные mechanisms.yaml и release-train.yaml зачёт не снимают, но
+#     все их читатели гонятся; gates.sh, правленый одними объявлениями и комментариями, — тоже не
+#     снимает. Иначе зачтены имена из <имена> со строкой верхнего уровня
 #     «  ок · <имя> — » в журнале ворот, не задетые `select-checks.py --поезд --имена
 #     --диапазон <прошлый срез>..<срез>`.
+#     Источник зелёного — ещё и каждая пачка очереди, слитая между прошлым выпуском и срезом, по тем же
+#     правилам сдвига, но сдвиг считается от дерева, которое ворота судили (судили_дерево), а зелёное — от
+#     имён, которые они назвали (зелёные): итог без этих полей не зачитывается. Проверка, читающая диапазон
+#     из среды, зачитывается только при равном диапазоне.
+#     Гонится и то, чего выбор поезда не называет: читатели файла сверх потолка, проверка с названным в коде
+#     сдвинутым файлом, сверка, обходящая дерево. Доводы <пакет> <sha пакета>: пакет ушёл от судимого не вслед
+#     за проектом — зачёта нет.
+#     В stderr — строка «зачёт: …» на каждую запись: кто ручается и за какие имена.
 #     Вывод: одна строка «<sha прошлого среза> <зачтённые через |>» в порядке <имена>, код 0;
 #     зачесть нечего — пустой вывод, код 0.
 #   * publish.sh, train_selection, только ключ --поезд: `gates.sh --только` получает выбор минус
@@ -110,8 +120,14 @@ SH
     git -C "$p" add -A && git -C "$p" -c user.name=t -c user.email=t@t commit -qm S0
     step() { for c in "${@:2}"; do printf '# правка\n' >> "$p/scripts/$c"; done
              git -C "$p" -c user.name=t -c user.email=t@t commit -qam "$1"; }
-    step S1 a.sh b.sh c.sh; step S2 a.sh; step S3 c.sh; step S4 gates.sh
+    git -C "$d/пакет" init -q -b master
+    printf 'x\n' > "$d/пакет/README.md"; package_step "$d" P0
+    step S1 a.sh b.sh c.sh; step S2 a.sh; step S3 c.sh
+    printf 'set -u\n' >> "$p/scripts/gates.sh"; step S4
 }
+package_step() {  # $1=двор $2=сообщение → коммит всего, что лежит в пакете
+    git -C "$1/пакет" add -A && git -C "$1/пакет" -c user.name=t -c user.email=t@t commit -qm "$2"; }
+package_head() { git -C "$1/пакет" rev-parse HEAD; }
 sha() { git -C "$1/проект" rev-parse "master~$((4 - ${2#S}))"; }  # $1=двор $2=S0..S4
 
 # Журнал поезда с одной строкой прошлого хода и его журнал ворот (бета и гамма зелёные, альфа красна).
@@ -119,11 +135,11 @@ past_run() {  # $1=двор $2=прошлый sha $3=срез прошлого �
     local d="$1" gl="${5:-$1/лог/release-train-gates-20261201-000000-1.log}"
     printf '  ок · бета — стенд\n  ок · гамма — стенд\n  ПЛОХО · альфа (код 1)\n=== итог: зелёных 2, красных 1 ===\n' > "$gl"
     python3 -I - "$d/лог/release-train.jsonl" "$2" "$3" "${4:-$(date -Iseconds)}" "$gl" \
-        "${6:-scripts/publish.sh}" <<'PY'
+        "${6:-scripts/publish.sh}" "$(package_head "$d")" <<'PY'
 import json, sys
-journal, prev, cut, ts, gates_log, src = sys.argv[1:]
+journal, prev, cut, ts, gates_log, src, package = sys.argv[1:]
 row = {"v": 1, "ts": ts, "src": src, "event": "train.step", "outcome": "refused",
-       "data": {"состояние": "красный выбор", "код": 1, "срез_проекта": cut, "срез_пакета": "",
+       "data": {"состояние": "красный выбор", "код": 1, "срез_проекта": cut, "срез_пакета": package,
                 "прошлый_sha_проекта": prev, "выбрано": 3, "красных": 1, "ворота": "красный выбор",
                 "красные": "альфа", "журнал_ворот": gates_log}}
 open(journal, "w", encoding="utf-8").write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -147,7 +163,7 @@ train() {  # $1=двор $2=срез S… → OUT: вывод train_gates, ит�
            PROJECT_DIR="$d/проект"; HARNESS_STARTER="$d/пакет"; export HARNESS_STARTER
            PACKAGE_VIEW="$d/пакет"
            TRAIN_PREV_PROJECT=$(sha "$d" S0); TRAIN_SLICE_PROJECT=$(sha "$d" "$2")
-           TRAIN_SLICE_PACKAGE=срез-пакета
+           PACKAGE_DIR="$d/пакет"; TRAIN_SLICE_PACKAGE=$(package_head "$d")
            train_gates "$d/лог" 2>&1; rc=$?
            echo "rc=$rc состояние=${TRAIN_STATE:-} ворота=${TRAIN_GATES:-} выбрано=${TRAIN_SELECTED:-} красных=${TRAIN_RED:-}"
            cp "$d/лог/release-train.jsonl" "$d/журнал-до-записи" 2>/dev/null
@@ -202,6 +218,9 @@ case_check "3: «зачтено 2 зелёных среза ${S1:0:8}»" "ест
 case_check "3: поезд зелёный, TRAIN_SELECTED полный (3)" "есть" "$(has 'rc=0 состояние= ворота=зелёные выбрано=3 красных=0')"
 case_check "3: замок 1 называет весь выбор: «выбрано 3»" "есть" "$(has ', выбрано 3, красных 0')"
 case_check "3: запись хода: зачтено=2 выбрано=3" "есть" "$(has 'запись: зачтено=2 выбрано=3')"
+
+TRAIN_REUSE_LIMIT_SEC=0.01; train "$PD" S2; unset TRAIN_REUSE_LIMIT_SEC
+case_check "3: зачёт не уложился в срок — весь выбор" "gates --только альфа|бета|гамма --всё;" "$(calls "$PD")"
 
 echo "── 4. зелёная, задетая сдвигом, гонится ──"
 past_run "$PD" "$S0" "$S1"
@@ -290,14 +309,18 @@ echo "── 11. БОЛЬНОЙ 19.12: зелёное очереди на ТОМ
 # Живой случай: поезд 02:00 19.12 (v0.21.35) судил 5fef7970..2514eda6 на runner 2000 с, а очередь
 # в 01:19–01:56 уже судила ровно этот диапазон на том же дереве 6867982c — 85 имён, все 74 прогона
 # поезда среди них, красных нет. Итог очереди — <журнал>/../merge-queue/итоги/*.json, поле «отчёт».
-queue_result() {  # $1=двор $2=sha_до $3=sha_после [$4=итог] [$5=красны_на_master JSON] [$6=возраст, ч]
+CHOSEN="альфа|бета|гамма"   # выбор пачки очереди
+queue_result() {  # $1=двор $2=sha_до $3=sha_после [$4=итог] [$5=красны_на_master JSON] [$6=возраст, ч] [$7=судимый коммит]
     local f="$1/лог/merge-queue/итоги/пачка-1.json"
     mkdir -p "$(dirname "$f")"; : > "$1/лог/release-train.jsonl"
-    python3 -I - "$f" "$2" "$3" "$(git -C "$1/проект" rev-parse "$3^{tree}")" "${4:-слито}" "${5:-[]}" <<'PY'
+    python3 -I - "$f" "$2" "$3" "$(git -C "$1/проект" rev-parse "${7:-$3}^{tree}")" "${4:-слито}" "${5:-[]}" "$CHOSEN" "$(package_head "$1")" \
+        "$(git -C "$1/проект" rev-parse "$3^{tree}")" <<'PY'
 import json, sys
-f, before, after, tree, verdict, red_master = sys.argv[1:]
-report = {"итог": verdict, "sha_до": before, "sha_после": after, "дерево": tree, "красные": [],
-          "красны_на_master": json.loads(red_master), "выбор": ["альфа", "бета", "гамма"]}
+f, before, after, tree, verdict, red_master, chosen, package, own_tree = sys.argv[1:]
+chosen = chosen.split("|")
+report = {"итог": verdict, "sha_до": before, "sha_после": after, "дерево": own_tree, "судили_дерево": tree, "красные": [], "пакет_судили": package,
+          "зелёные": [name for name in chosen if name not in json.loads(red_master)],
+          "красны_на_master": json.loads(red_master), "выбор": chosen}
 open(f, "w", encoding="utf-8").write(json.dumps({"отчёт": report, "вывод": ""}, ensure_ascii=False))
 PY
     touch -d "-${6:-0} hours" "$f"
@@ -311,14 +334,133 @@ case_check "11: запись хода: зачтено=3 выбрано=3" "ес�
 queue_result "$PD" "$S0" "$S2" слито '["гамма"]'
 case_check "11: красная и на master не зачитывается" "$S2 альфа|бета|код 0" "$(reuse "$PD" S2)"
 queue_result "$PD" "$S1" "$S2"
-case_check "11: другой sha_до (другой диапазон) — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+case_check "11: пачка от другого sha_до, но на дереве среза — зачтён весь выбор" "$S2 альфа|бета|гамма|код 0" "$(reuse "$PD" S2)"
 queue_result "$PD" "$S0" "$S1"
-case_check "11: другой sha_после (другое дерево) — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+case_check "11: пачка раньше среза — зачтено не задетое сдвигом" "$S1 бета|гамма|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$(sha "$PD" S3)"
+case_check "11: пачка позже среза — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S1" слито '[]' 0 "$S0"
+case_check "11: очередь судила другое дерево — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S2" слито '["гамма"]'
+past_run "$PD" "$S0" "$S1" "$(date -Iseconds -d '-1 hour')"
+case_check "11: красная в новой пачке — старая зелёная поезда её не покрывает" "$S2 альфа|бета|код 0" "$(reuse "$PD" S2)"
 queue_result "$PD" "$S0" "$S2" вернули
 case_check "11: итог не «слито» — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
 queue_result "$PD" "$S0" "$S2" слито '[]' 25
 case_check "11: итог старше повтор_зелёных_ч — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S1" слито '[]' 0 "$S2"
+case_check "11: пачка судилась на вершине S2, срез — её середина S1: альфу зеленила чужая правка, она гонится" \
+    "$S1 бета|гамма|код 0" "$(reuse "$PD" S1)"
+queue_result "$PD" "$S0" "$S2"
+touch -d "+2 hours" "$PD/лог/merge-queue/итоги/пачка-1.json"
+case_check "11: итог из будущего (часы шли назад) — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S2"
+edit_result() {  # $1=python-выражение над отчётом r
+    python3 -I - "$PD/лог/merge-queue/итоги/пачка-1.json" "$1" <<'PY'
+import json, sys
+body = json.load(open(sys.argv[1], encoding="utf-8"))
+exec(sys.argv[2], {"r": body["отчёт"]})
+json.dump(body, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False)
+PY
+}
+edit_result 'r["зелёные"].remove("бета")'
+past_run "$PD" "$S0" "$S1" "$(date -Iseconds -d '-1 hour')"
+case_check "11: выбрана, но не названа зелёной (флейк, карантин не гнал) — гонится, и старым зелёным не покрыта" \
+    "$S2 альфа|гамма|код 0" "$(reuse "$PD" S2)"
+: > "$PD/лог/release-train.jsonl"
+edit_result 'del r["судили_дерево"]'
+case_check "11: итог прежнего вида, судимое дерево не названо — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
 rm -rf "$PD/лог/merge-queue"
+past_run "$PD" "$S0" "$S1"
+printf '  флейк · бета — красная в общем прогоне (код 1), соло зелёная\n  ок · бета — стенд\n' \
+    >> "$PD/лог/release-train-gates-20261201-000000-1.log"
+case_check "11: флейк прошлого хода не зачитывается" "$S1 гамма|код 0" "$(reuse "$PD" S2)"
+with_package() {  # $1=срез → вывод reuse с нынешним пакетом двора
+    python3 -I "$TJ" reuse "$PD/лог/release-train.jsonl" "$PD/проект" "$S0" "$1" 24 'альфа|бета|гамма' \
+        "$PD/пакет" "$(package_head "$PD")" 2>/dev/null
+}
+past_run "$PD" "$S0" "$S1"
+case_check "11: пакет тот же — зачёт" "$S1 бета|гамма" "$(with_package "$S2")"
+mkdir -p "$PD/пакет/harness/scripts"; echo 1 > "$PD/пакет/harness/scripts/a.sh"; package_step "$PD" P1
+case_check "11: пакет ушёл вслед за проектом (a.sh) — зачёт" "$S1 бета|гамма" "$(with_package "$S2")"
+echo 2 > "$PD/пакет/README.md"; package_step "$PD" P2
+case_check "11: в пакете заплата без пары в проекте — зачёта нет" "" "$(with_package "$S2")"
+
+echo "── 12. БОЛЬНОЙ 01.01: правка реестра механизмов не отменяет весь зачёт ──"
+# Живой случай: v0.34.8 гнал 418 проверок 64 мин, из них 408 зелёных часом раньше; сдвиг между двумя
+# срезами тронул mechanisms.yaml и добавил объявление в gates.sh, и зачтено было 0.
+# R0 — гамма читает реестр и называет gates.sh; RA — правка одной альфы; R1 — правка реестра, объявление и альфа; R2 — бета
+# названа в «здесь» runner.yaml; R3 — исполняемая строка gates.sh.
+PM="$T/реестр"
+yard "$PM" "${CONF_KEYS}  - harness/config/mechanisms.yaml
+читатели_потолок: 0
+всегда_всё:
+  - scripts/gates.sh
+"
+MP="$PM/проект"
+mark() { git -C "$MP" add -A && git -C "$MP" -c user.name=t -c user.email=t@t commit -qm "$1" && git -C "$MP" rev-parse HEAD; }
+credit() {  # $1=срез → вывод reuse от S0
+    python3 -I "$TJ" reuse "$PM/лог/release-train.jsonl" "$MP" "$MS0" "$1" 24 'альфа|бета|гамма' 2> "$T/зачёт.err"
+}
+MS0=$(sha "$PM" S0)
+git -C "$MP" reset -q --hard "$(sha "$PM" S3)"
+echo 'cat "harness/config/mechanisms.yaml"' >> "$MP/scripts/c.sh"
+echo ': "scripts/gates.sh"' >> "$MP/scripts/c.sh"
+R0=$(mark R0)
+echo '# правка' >> "$MP/scripts/a.sh"; RA=$(mark RA)
+echo '# запись' >> "$MP/harness/config/mechanisms.yaml"; echo '# правка' >> "$MP/scripts/a.sh"
+echo 'проверка "дельта" bash scripts/d.sh' >> "$MP/scripts/gates.sh"; echo 'exit 0' > "$MP/scripts/d.sh"
+R1=$(mark R1)
+printf 'здесь:\n  - бета\n' > "$MP/harness/config/runner.yaml"
+R2=$(mark R2)
+echo 'set -u' >> "$MP/scripts/gates.sh"
+R3=$(mark R3)
+past_run "$PM" "$MS0" "$R0"
+case_check "12: назвать gates.sh — не значит читать все проверки: сдвиг одной альфы гамму не задел" "$R0 бета|гамма" "$(credit "$RA")"
+case_check "12: реестр и объявление сдвинулись — бета зачтена, читатель реестра гонится" "$R0 бета" "$(credit "$R1")"
+case_check "12: строка «зачёт: …» называет запись и имя" "есть" \
+    "$(grep -q "^зачёт: ${R0:0:8} .*release-train-gates-.*: бета$" "$T/зачёт.err" && echo есть || echo нет)"
+case_check "12: исполняемая строка gates.sh — зачёта нет" "" "$(credit "$R3")"
+OUT=$(TRAIN_PREV_PROJECT=$MS0 TRAIN_SLICE_PROJECT=$R2 JUDGE_MARKED=""
+      git -C "$MP" checkout -q "$R2"
+      train_reuse_green "$MP/scripts" "$PM/лог/ворота.log" 'альфа|бета|гамма'; echo "гнать=$TRAIN_TO_RUN")
+case_check "12: судящая живую машину («здесь») не зачитывается" "есть" "$(has 'гнать=альфа|бета|гамма')"
+
+echo "── 13. чего выбор поезда не называет, то не зачитывается ──"
+# V0: альфа читает диапазон из среды, бета — общий файл данных и узел (именем, не вызовом), гамма обходит
+# дерево, дельта объявлена под условием, эпсилон — проба, что берёт в стенд все скрипты. Дальше от V0 — по одной правке.
+PV="$T/вслепую"
+yard "$PV" "${CONF_KEYS}читатели_потолок: 0
+"
+MP="$PV/проект" CHOSEN="альфа|бета|гамма|дельта|эпсилон"
+VS0=$(sha "$PV" S0)
+git -C "$MP" reset -q --hard "$(sha "$PV" S3)"
+mkdir -p "$MP/scripts/lib" "$MP/docs"
+echo ': "${HARNESS_GATE_RANGE:-}"' >> "$MP/scripts/a.sh"
+printf 'cat "harness/config/common.yaml"\nhead -1 "node.sh"\n' >> "$MP/scripts/b.sh"
+echo "find . -name '*.md'" >> "$MP/scripts/c.sh"
+echo 'x: 1' > "$MP/harness/config/common.yaml"; echo ':' > "$MP/scripts/lib/node.sh"; echo ':' > "$MP/scripts/d.sh"
+echo 'for f in "$SCRIPTS"/*.sh; do cp "$f" "$T"; done' > "$MP/scripts/test_e.sh"
+printf 'if [ -z "${NONE:-}" ]; then\n    проверка "дельта" bash scripts/d.sh\n    проверка "эпсилон" bash scripts/test_e.sh\nfi\n' >> "$MP/scripts/gates.sh"
+V0=$(mark V0)
+shifted() {  # $1=файл $2=строка → коммит одной правки поверх V0
+    git -C "$MP" reset -q --hard "$V0"; echo "$2" >> "$MP/$1"; mark "$1"; }
+blind() {  # $1=срез → зачтённое из пачки, судившей V0
+    git -C "$MP" checkout -q --detach "$1"
+    python3 -I "$TJ" reuse "$PV/лог/release-train.jsonl" "$MP" "$VS0" "$1" 24 "$CHOSEN" 2>/dev/null; }
+V_DOC=$(shifted docs/new.md текст) V_DATA=$(shifted harness/config/common.yaml 'y: 2')
+V_NODE=$(shifted scripts/lib/node.sh 'echo 1')
+git -C "$MP" reset -q --hard "$V0"; sed -i 's/bash scripts\/d.sh/bash scripts\/d.sh --иначе/' "$MP/scripts/gates.sh"
+V_GATES=$(mark объявление)
+queue_result "$PV" "$VS0" "$V0"
+case_check "13: то же дерево и диапазон — зачтены все" "$V0 $CHOSEN" "$(blind "$V0")"
+case_check "13: чужой документ — гонятся читающая диапазон и обходящие дерево" "$V0 бета|дельта" "$(blind "$V_DOC")"
+case_check "13: файл данных, у которого читателей сверх потолка, — читатель гонится" "$V0 дельта" "$(blind "$V_DATA")"
+case_check "13: файл кода назван, но не вызван — назвавшая гонится" "$V0 дельта" "$(blind "$V_NODE")"
+case_check "13: правка объявления под условием — зачёта нет" "" "$(blind "$V_GATES")"
+queue_result "$PV" "$VS0" "$V0"
+VS0=$(git -C "$MP" rev-parse "$V0~1")
+case_check "13: то же дерево, иной диапазон — читающая диапазон гонится" "$V0 бета|гамма|дельта|эпсилон" "$(blind "$V0")"
 
 [ "$CASES_PATHS" -gt 0 ] || { echo "FAIL: ни одного случая"; exit 1; }
 [ "$CASES_FAILED" -gt 0 ] && printf '%s\n' "$OUT" | tail -5 | sed 's/^/      последний ход: /'

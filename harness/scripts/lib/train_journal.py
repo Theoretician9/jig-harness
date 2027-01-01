@@ -8,9 +8,10 @@
 CLI для publish.sh:
   train_journal.py previous <журнал> <проект> [<сборка> <удалённый> <ветка>]
     печатает «тег|sha проекта|sha пакета|связь»; код 1 — прошлого выпуска нет
-  train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
+  train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |> [<пакет> <sha пакета>]
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
-    зачитывает и итог очереди (<журнал>/../merge-queue/итоги), слившей ровно <прошлый>..<срез>
+    зачитывает и итоги пачек очереди (<журнал>/../merge-queue/итоги), слитых до среза; кто ручается за какие
+    имена — строками «зачёт: …» в stderr; с пакетом запись годна, только если пакет ушёл от судимого вслед за проектом
   train_journal.py known-reds <журнал> <прошлый> <часы> <имена через |>
     печатает через | имена, красные и соло в последнем ходе того же прошлого выпуска (им соло не гонится)
 
@@ -56,8 +57,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -391,31 +394,59 @@ def selection_inputs(project: Path | str, ref: str) -> list[str]:
     return [str(p) for p in listed] if isinstance(listed, list) else []
 
 
-def rules_moved(project: Path | str, past: str, cut: str) -> bool:
-    """Сдвиг past..cut задел сами правила выбора (как rules_moved в merge-queue.py): зачёта нет.
+# Данные правил: выбор по сдвигу идёт по версии среза и новую запись видит. Зачёт их правка не снимает, но
+# все читатели файла гонятся.
+RULE_DATA = ("harness/config/mechanisms.yaml", TRAIN_YAML)
+GATES_SH = "scripts/gates.sh"
 
-    Пустой сдвиг — повтор на том же срезе — правил не задел. Сдвиг, который git не построил,
-    отсекает affected(): выбор по тому же диапазону не получен."""
+
+def gates_cache():
+    """Помощник ключа кэша ворот: разбор входов проверки, список судей и переменные хода — одни на кэш и зачёт."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import gates_cache as module  # noqa: PLC0415 — нужен только зачёту
+    return module
+
+
+def gates_only_declared(project: Path | str, past: str, cut: str) -> bool:
+    """Сдвиг gates.sh — одни объявления верхнего уровня и комментарии, по суду самого выбора. Правку
+    объявления в разделе флага или под условием выбор к проверке не привязывает: зачёта нет."""
+    chooser = gates_cache().select_module()
+    return chooser.gates_declarations(Path(project), [f"{past}..{cut}"], git(project, "show", f"{cut}:{GATES_SH}")) is not None
+
+
+def rules_moved(project: Path | str, past: str, cut: str) -> bool:
+    """Сдвиг past..cut задел то, чем судят (выбор_входы и судьи кэша ворот, без RULE_DATA и объявлений gates.sh).
+
+    33 слияния из 57 правят mechanisms.yaml: пока любая такая правка снимала зачёт, он не срабатывал почти
+    никогда. Пустой сдвиг — повтор на том же срезе — правил не задел. Сдвиг, который git не построил,
+    отсекает selection(): выбор по тому же диапазону не получен."""
     shift = git(project, "diff", "--name-only", past, cut).splitlines()
     groups = [selection_inputs(project, ref) for ref in (past, cut)]
     if not all(groups):
         return True
-    return any(fnmatch.fnmatchcase(path, pattern) for path in shift for group in groups for pattern in group)
+    moved = {path for path in shift for group in groups for pattern in group if fnmatch.fnmatchcase(path, pattern)}
+    moved |= set(shift) & set(gates_cache().JUDGE)
+    moved -= set(RULE_DATA)
+    if GATES_SH in moved and gates_only_declared(project, past, cut):
+        moved.remove(GATES_SH)
+    return bool(moved)
 
 
 # Строка stderr select-checks.py о файле, которого правило 4 не раскрыло (читателей сверх потолка).
 UNEXPANDED = re.compile(r"^читатели: .* судит полный прогон$", re.M)
 # Выбор проверок на большом сдвиге шёл ~20 с; дольше — машина занята, судить нечем, повтор идёт.
 SELECT_TIMEOUT_SEC = 300
+SHARD = re.compile(r" \d+/\d+$")
 
 
-def selection(root: Path, past: str, cut: str) -> tuple[set[str], bool] | None:
-    """(имена выбора поезда по сдвигу past..cut, есть ли в сдвиге нераскрытый файл); None — выбор
-    не получен."""
+def selection(root: Path, past: str, cut: str, scope: str = "--поезд",
+              limit: float = SELECT_TIMEOUT_SEC) -> tuple[set[str], bool] | None:
+    """(имена выбора по сдвигу past..cut, есть ли в сдвиге нераскрытый файл); None — выбор не получен.
+    scope «--всё» — задетое любой ценой: выбор поезда молчит о дверях, стендах и обходах, которые берёт очередь."""
     try:
         done = subprocess.run(["python3", "-I", str(root / "scripts/select-checks.py"), "--корень", str(root),
-                               "--поезд", "--имена", "--диапазон", f"{past}..{cut}"],
-                              cwd=str(root), capture_output=True, text=True, timeout=SELECT_TIMEOUT_SEC)
+                               scope, "--имена", "--диапазон", f"{past}..{cut}"],
+                              cwd=str(root), capture_output=True, text=True, timeout=limit)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode != 0:
@@ -423,10 +454,53 @@ def selection(root: Path, past: str, cut: str) -> tuple[set[str], bool] | None:
     return set(filter(None, done.stdout.strip().split("|"))), bool(UNEXPANDED.search(done.stderr))
 
 
-def affected(root: Path, past: str, cut: str) -> set[str] | None:
-    """Имена, которые выбор поезда берёт по сдвигу past..cut; None — выбор не получен."""
-    chosen = selection(root, past, cut)
-    return chosen[0] if chosen else None
+# Проба обходит каталоги и в своём стенде; дерево она обходит от постоянной (HERE, SCRIPTS, ROOT), а не от
+# временного каталога. Лишнее совпадение стоит прогона, не дыры.
+OWN_DIR = r"(?!T\b|TMP|STAND|TEST_)[A-ZА-Я][A-ZА-Я_]{2,}"
+WALKS_TREE = re.compile(
+    rf"\b{OWN_DIR}\b[^\n]{{0,60}}\.(?:glob|rglob|iterdir)\("
+    rf"|\b(?:copytree|walk|listdir|scandir)\((?:str\()?{OWN_DIR}\b"
+    rf"|\bfor \w+ in [^\n;]*\$\{{?{OWN_DIR}\b[^\n;]*\*"
+    rf"|\b(?:cp -\w*[raR]\w*|find|rsync)\s[^\n;|]*\$\{{?{OWN_DIR}\b"
+    rf"|\bgit\b[^\n]{{0,40}}\b{OWN_DIR}\b[^\n]{{0,20}}\b(?:ls-files|ls-tree|archive|clone|worktree|grep|log|rev-list)\b")
+
+
+class CheckInputs(NamedTuple):
+    """Входы проверки по разбору её кода (gates_cache.py), независимому от выбора."""
+    files: set[str]
+    ranged: bool     # код называет переменную диапазона: вердикт зависит от неё, а не только от дерева
+    census: bool     # обходит дерево или историю: входы не перечислить
+
+
+def check_inputs(root: Path) -> dict[str, CheckInputs | None]:
+    """Имя проверки (без шарда) → её входы; None — не разобраны."""
+    cache = gates_cache()
+    chooser = cache.select_module()
+    checks = chooser.parse_checks((root / GATES_SH).read_text(encoding="utf-8"))
+    # Правку узлов судит rules_moved(): все они в выбор_входы.
+    hubs = frozenset((yaml_fast.load((root / TRAIN_YAML).read_text(encoding="utf-8")) or {}).get("всегда_всё") or ())
+    reads = cache.input_reader(root, chooser, {chooser.check_file(c.words) for c in checks} - {None},
+                               hubs & set(selection_inputs(root, "HEAD")))
+    found: dict[str, CheckInputs | None] = {}
+    for check in checks:
+        own = chooser.check_file(check.words)
+        if check.name in found or own is None or not (root / own).is_file():
+            found[check.name] = None
+            continue
+        seen = reads(own)
+        code = check.text + "".join((root / rel).read_text(encoding="utf-8", errors="replace")
+                                    for rel in seen.closure if (root / rel).is_file())
+        probe = Path(own).name.startswith("test_") or "--selftest" in check.words
+        walks = WALKS_TREE.search((root / own).read_text(encoding="utf-8", errors="replace")) if probe else seen.unnamed
+        found[check.name] = CheckInputs(seen.files, any(v in code for v in cache.run_vars()), bool(walks))
+    return found
+
+
+def proven(known: CheckInputs | None, moved: set[str], same_span: bool) -> bool:
+    """Входы проверки разобраны, перечислимы и сдвигом не задеты."""
+    if known is None or known.ranged and not same_span:
+        return False
+    return not moved or not known.census and not known.files & moved
 
 
 def quarantine_terms(project: Path | str, ref: str) -> set[tuple[str, str]]:
@@ -468,60 +542,115 @@ def gate_verdicts(log: Path) -> tuple[set[str], set[str]]:
     return green, red
 
 
-def queue_green(results: Path, project: Path | str, past: str, cut: str, hours: float) -> set[str]:
-    """Зелёные выбора очереди, слившей ровно past..cut на дереве среза: поезд судил бы то же самое.
+# Прогнана, но не просто зелёная: старым зелёным такую не покрыть.
+NOT_PLAIN_GREEN = re.compile(r"^  (?:флейк|жёлтый|карантин|не дошла|красная в общем прогоне) · (.+?)(?: — | \(|$)", re.M)
 
-    19.12 поезд v0.21.35 гнал 2000 с то, что очередь за 4 мин до среза отсудила на том же дереве и
-    диапазоне. Красные, прощённые как «красны и на master», не зачитываются: у копии карантина нет."""
-    tree = git(project, "rev-parse", f"{cut}^{{tree}}")
+
+class Verdicts(NamedTuple):
+    """Запись о прогоне: чьи вердикты, на каком дереве проекта, диапазоне и пакете."""
+    at: datetime
+    span: tuple[str, str]
+    tree: str
+    package: str
+    source: str
+    green: set[str]
+    red: set[str]
+
+
+def fresh(at: datetime | None, hours: float) -> bool:
+    """Запись в пределах срока; из будущего (часы шли назад) — нет: она была бы новейшей всегда."""
+    return at is not None and timedelta(0) <= datetime.now(timezone.utc) - at <= timedelta(hours=hours)
+
+
+def queue_verdicts(results: Path, root: Path, past: str, cut: str, hours: float) -> list[Verdicts]:
+    """Пачки очереди, слитые после past и не позже cut: без них поезд гонит заново то, что очередь отсудила.
+
+    Зелёное — только названное воротами и на дереве, которое они судили: у ветки в середине пачки это дерево
+    вершины, где чужая починка зеленит и сломанное. Итог без этих полей не зачитывается."""
+    found = []
     for path in results.glob("*.json"):
         try:  # очередь сама убирает итоги: файл может пропасть между glob и чтением
-            if datetime.now().timestamp() - path.stat().st_mtime > hours * 3600:
-                continue
+            at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             report = json.loads(path.read_text(encoding="utf-8"))["отчёт"]
-            if (report["итог"], report["sha_до"], report["sha_после"], report["дерево"]) != ("слито", past, cut, tree):
-                continue
-            red = set(report.get("красные") or []) | set(report.get("красны_на_master") or [])
-            return {str(n) for n in report.get("выбор") or [] if n not in red}
+            sha, tree, green = report["sha_после"], report["судили_дерево"], set(report["зелёные"])
+            if (report["итог"] == "слито" and fresh(at, hours) and HEX40.match(tree)
+                    and is_ancestor(root, sha, cut) and not is_ancestor(root, sha, past)):
+                found.append(Verdicts(at, (report["sha_до"], sha), tree, report["пакет_судили"],
+                                      f"очередь {path.name}", green, set(report["выбор"]) - green))
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return set()
+    return found
+
+
+def train_verdicts(journal: Path, root: Path, past: str, hours: float) -> list[Verdicts]:
+    """Ходы поезда того же прошлого выпуска в пределах срока.
+
+    Ход без вердикта выбора (оборван, не дошёл) не судит: его «ПЛОХО (код 2)» — обрыв, не красное."""
+    found = []
+    for row in rows(journal):
+        data, at = row["data"], row_stamp(row.get("ts"))
+        gates = Path(str(data.get("журнал_ворот") or ""))
+        before = str(data.get("срез_проекта") or "")
+        if (row.get("src") == PUBLISHER and data.get("ворота") in SELECTION_JUDGED
+                and data.get("прошлый_sha_проекта") == past and fresh(at, hours) and HEX40.match(before)
+                and fnmatch.fnmatchcase(gates.name, "release-train-gates-*.log")
+                and gates.parent.resolve() == journal.parent.resolve()):
+            green, red = gate_verdicts(gates)
+            red |= set(NOT_PLAIN_GREEN.findall(gates.read_text(encoding="utf-8", errors="replace")))
+            found.append(Verdicts(at, (past, before), git(root, "rev-parse", "--verify", "-q", f"{before}^{{tree}}"),
+                                  str(data.get("срез_пакета") or ""), f"поезд {gates.name}", green - red, red))
+    return found
+
+
+def package_apart(package: str, judged: str, now: str, moved: set[str]) -> bool:
+    """Пакет ушёл от судимого иначе, чем проект: у файла пакета нет пары среди moved или сдвиг не построен.
+    Сдвиг с парой видит выбор по файлу проекта."""
+    if judged == now:
+        return False
+    shift = moved_files(package, judged, now, deleted=True)
+    place = gates_cache().select_module().package_map().место_в_проекте
+    return shift is None or any(place(path) not in moved for path in shift)
+
+
+# Один выбор по сдвигу идёт 1–2 мин; дольше зачёт дороже прогона того, что осталось.
+CREDIT_BUDGET_SEC = 240
 
 
 def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
-          names: list[str]) -> tuple[str, list[str]] | None:
-    """Зелёное прошлых ходов того же прошлого выпуска, не задетое сдвигом: судится прошлым итогом.
+          names: list[str], package: tuple[str, str] | None = None) -> tuple[str, list[str]] | None:
+    """Зелёное прошлых ходов и пачек очереди, не задетое сдвигом до среза: судится прошлым итогом.
 
-    Каждое имя ищется по ВСЕМ ходам в пределах срока, от новых к старым: повтор гонит лишь
-    красные, и журнал его хода уже не несёт прежних зелёных — цепочка повторов иначе стала бы
-    полным прогоном. Имя, замеченное (зелёным или красным) в более новом ходе, из старого не берётся.
-    Ход без вердикта выбора (оборван, не дошёл) не судит: его «ПЛОХО (код 2)» — обрыв, не красное."""
-    from_queue = queue_green(journal.parent / "merge-queue" / "итоги", root, past, cut, hours)
-    credited: dict[str, str] = {name: cut for name in names if name in from_queue}
-    open_names = [name for name in names if name not in credited]
-    for row in reversed(rows(journal)):
-        data = row["data"]
-        gates = Path(str(data.get("журнал_ворот") or ""))
-        before = str(data.get("срез_проекта") or "")
-        if (row.get("src") != PUBLISHER or data.get("ворота") not in SELECTION_JUDGED
-                or data.get("прошлый_sha_проекта") != past or not open_names
-                or not row_age_ok(row, hours) or not HEX40.match(before)
-                or not fnmatch.fnmatchcase(gates.name, "release-train-gates-*.log")
-                or gates.parent.resolve() != journal.parent.resolve()
-                or rules_moved(root, before, cut)):
+    Имя судит только новейшая запись, где оно есть: красное в ней старым зелёным не покрыть. Записи идут от
+    большего числа имён, пока не вышел CREDIT_BUDGET_SEC. Чего зачёт не понял, то гонится."""
+    newest: dict[str, Verdicts] = {}
+    records = [*queue_verdicts(journal.parent / "merge-queue" / "итоги", root, past, cut, hours),
+               *train_verdicts(journal, root, past, hours)]
+    for record in sorted(records, key=lambda r: r.at):
+        newest.update(dict.fromkeys((record.green | record.red) & set(names), record))
+    groups = [(record, [n for n in names if newest.get(n) is record and n in record.green]) for record in records]
+    tree = git(root, "rev-parse", f"{cut}^{{tree}}")
+    credited: set[str] = set()
+    first, inputs, began = "", None, time.monotonic()
+    for record, mine in sorted(groups, key=lambda group: -len(group[1])):
+        if not mine or time.monotonic() - began > CREDIT_BUDGET_SEC:
+            break
+        moved = moved_files(root, record.tree, tree, deleted=True)
+        if (moved is None or (package and package_apart(package[0], record.package, package[1], set(moved)))
+                or (moved and rules_moved(root, record.tree, cut))):
             continue
-        touched = affected(root, before, cut)
-        if touched is None:
-            continue
-        green, red = gate_verdicts(gates)
-        for name in list(open_names):
-            if name in green and name not in touched:
-                credited[name] = before
-            if name in green | red:
-                open_names.remove(name)
-    if not credited:
-        return None
-    return next(iter(credited.values())), [n for n in names if n in credited]
+        same_span = record.span == (past, cut)
+        if moved or not same_span:
+            inputs = check_inputs(root) if inputs is None else inputs
+            mine = [n for n in mine if proven(inputs.get(SHARD.sub("", n)), set(moved), same_span)]
+        if mine and moved:  # выбор — самое долгое: только ради тех, кого разбор входов не отсёк
+            # Нераскрытый файл не помеха: его читателей уже отсёк разбор — он шире, чем правило «читает файл».
+            chosen = selection(root, record.tree, cut, "--всё", max(1, CREDIT_BUDGET_SEC - (time.monotonic() - began)))
+            mine = [n for n in mine if n not in chosen[0]] if chosen else []
+        if mine:
+            first = first or record.span[1]
+            credited.update(mine)
+            print(f"зачёт: {record.span[1][:8]} {record.source}: {'|'.join(mine)}", file=sys.stderr)
+    return (first, [n for n in names if n in credited]) if credited else None
 
 
 def known_reds(journal: Path, past: str, hours: float, names: list[str]) -> list[str]:
@@ -949,9 +1078,9 @@ def main(argv: list[str]) -> int:
         pair = journal_pair(Path(argv[2]), argv[3])
         print(pair)
         return 0 if pair else 1
-    if len(argv) == 8 and argv[1] == "reuse":
+    if len(argv) in (8, 10) and argv[1] == "reuse":
         found = reuse(Path(argv[2]), Path(argv[3]), argv[4], argv[5], float(argv[6]),
-                      [n for n in argv[7].split("|") if n])
+                      [n for n in argv[7].split("|") if n], tuple(argv[8:]) or None)
         if found:
             print(found[0], "|".join(found[1]))
         return 0

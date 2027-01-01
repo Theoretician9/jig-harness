@@ -6,7 +6,10 @@
 к путям этого пакета). Править скилы руками нельзя — правка вносится в главу,
 затем перегенерация:
 
-    python3 harness/BUILD-SKILLS.py [путь-к-каталогу-глав]
+    python3 harness/BUILD-SKILLS.py [путь-к-каталогу-глав] [--в КАТАЛОГ]
+    python3 harness/BUILD-SKILLS.py --сверить | --где-главы     # ничего не пишут
+
+Незнакомый ключ — отказ: без него «--help» пересобрал бы живые скилы.
 
 Путь к главам: аргумент → $HARNESS_CHAPTERS_DIR → рядом с пакетом
 (../../UNIFIED или ../UNIFIED). Генератор падает (код 1) ДО любой записи,
@@ -14,6 +17,7 @@
 содержит условия срабатывания («когда…»): сначала все скилы собираются и
 проверяются в памяти, затем пишутся в skills.tmp и атомарно подменяют skills/.
 """
+import argparse
 import os
 import re
 import shutil
@@ -158,9 +162,9 @@ SKILLS = {
 
 
 
-def find_chapters_dir() -> Path:
+def find_chapters_dir(given: str | None = None) -> Path:
     here = Path(__file__).resolve().parent
-    candidates = [Path(sys.argv[1])] if len(sys.argv) > 1 else []
+    candidates = [Path(given)] if given else []
     env = os.environ.get("HARNESS_CHAPTERS_DIR")
     if env:
         candidates.append(Path(env))
@@ -404,19 +408,25 @@ def sverit(rendered: dict, out_root: Path) -> list:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Сборка скилов из глав UNIFIED", allow_abbrev=False)
+    parser.add_argument("chapters", nargs="?", metavar="главы", help="каталог глав; нет — ищется рядом")
+    parser.add_argument("--где-главы", dest="where", action="store_true", help="назвать каталог глав и выйти")
+    parser.add_argument("--сверить", dest="verify", action="store_true", help="сравнить скилы на диске с главами")
+    parser.add_argument("--в", dest="into", type=Path, help="собрать в этот каталог, живых скилов не трогать")
+    args = parser.parse_args()
     # «--где-главы» печатает найденный каталог и выходит. Нужен не для удобства:
     # после переноса глав в служебный подкаталог публичной сборки (12.09.2026)
     # проба обязана звать ТУ ЖЕ функцию поиска, что и боевой путь, иначе она
     # проверяет свою копию логики.
-    if "--где-главы" in sys.argv[1:]:
-        print(find_chapters_dir())
+    if args.where:
+        print(find_chapters_dir(args.chapters))
         return
-    chapters = find_chapters_dir()
-    out_root = Path(__file__).resolve().parent / "skills"
+    chapters = find_chapters_dir(args.chapters)
+    out_root = args.into or Path(__file__).resolve().parent / "skills"
     rendered = render(chapters)     # dry: всё в памяти
     verify(rendered)                # отказ — до любой записи
     # «--сверить» ничего не пишет: это гейт для ворот и pre-commit.
-    if "--сверить" in sys.argv[1:]:
+    if args.verify:
         расхождения = sverit(rendered, out_root)
         if расхождения:
             print(f"СКИЛЫ РАЗОШЛИСЬ С ГЛАВАМИ: {len(расхождения)}")
@@ -427,6 +437,8 @@ def main() -> None:
         print(f"скилы: все {len(rendered)} совпадают с главами")
         return
     write_atomic(rendered, out_root)
+    if args.into:
+        return
     создано, убрано = svyazat_s_obolochkoj(out_root)
     print(f"СБОРКА-СКИЛОВ: собрано {len(rendered)} скилов из {chapters} → {out_root}; "
           "проверка пройдена")

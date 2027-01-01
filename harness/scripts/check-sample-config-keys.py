@@ -11,6 +11,8 @@
   3. ключ из «снять_ключи:» в образце не стоит;
   4. ни живой конфиг, ни образец не ставят ключ дважды: загрузчик берёт
      последнее, и правка владельца в первой строке молча не работает.
+На копии код — то, что положила раскладка: ключ, который читает только свой файл копии (его нет в
+описи), в образец выпуска не просится: чинить такую находку копии нечем.
 
 Почему только ключи живого конфига, а не все имена из кода: синтаксический
 поиск даёт сотни имён вне образца (локальные переменные, двери проб).
@@ -29,6 +31,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import layout_manifest  # noqa: E402
 
 CODE_SUFFIXES = {".sh", ".py"}
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".tasks", ".harness"}
@@ -46,19 +49,21 @@ def repeated(text: str) -> dict[str, int]:
     return {key: n for key, n in sorted(counts.items()) if n > 1}
 
 
-def code_files(root: Path):
+def code_files(root: Path, laid: set | None = None):
+    """Файлы кода корня; `laid` — пути описи раскладки, None — чужого здесь нет, судится всё."""
     for top, dirs, files in os.walk(root):
         here = Path(top).relative_to(root)
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and here / d not in SKIP_PATHS]
-        yield from (Path(top) / f for f in files if Path(f).suffix in CODE_SUFFIXES)
+        yield from (Path(top) / f for f in files if Path(f).suffix in CODE_SUFFIXES
+                    and (laid is None or (here / f).as_posix() in laid))
 
 
-def code_names(root: Path) -> set[str]:
+def code_names(root: Path, laid: set | None = None) -> set[str]:
     """Имена из строк кода корня, кроме комментариев: комментарий ключ упоминает, но не читает.
 
     По строке, без склейки: память не растёт с объёмом кода."""
     names = set()
-    for path in code_files(root):
+    for path in code_files(root, laid):
         with open(path, encoding="utf-8", errors="ignore") as handle:
             for line in handle:
                 if not line.lstrip().startswith("#"):
@@ -85,8 +90,10 @@ def main() -> int:
 
     live_path = args.live or Path(config.путь_harness_conf())
     live_text = live_path.read_text(encoding="utf-8", errors="replace") if live_path.is_file() else ""
-    live = set(config.из_текста(live_text))
-    code = code_names(args.code_root) if live else set()
+    live = config.из_текста(live_text)
+    laid = None if live.get("HARNESS_DEV_GATES") == "1" else layout_manifest.laid_paths(args.code_root)
+    live = set(live)
+    code = code_names(args.code_root, laid) if live else set()
 
     found = [f"{key}: нет в образце — живой конфиг его объявил и код читает"
              for key in sorted(live - active - described) if key in code]

@@ -802,14 +802,20 @@ if [ "$OFF_N" -gt 0 ]; then
 выключены выключателем: $OFF_N"
 fi
 
-# ── прирост guard_exceptions.log: падения сторожа команд видны в сводке ─────
+# ── прирост guard_exceptions.log: сбои сторожа команд — карточка смене ─────
 # Без этой сверки след никто не читает — молчаливый сбой неотличим от
 # здорового сторожа. Прирост НЕ делает прогон красным: демоны-то живы.
 # Падение — любая строка, кроме названных причин: «не успел» решил запасной, более
 # строгий суд, остальные — след разрешённого. Незнакомая причина и битая строка — падение.
+# Владельцу — вызов, который прошёл без всякого суда: после падения самого суда необратимое отменяет
+# запасной, непрочитанный запрет копии молчит один. Пустой вход — ручной запуск, команды в нём не было.
+# О прочем он узнаёт, если карточка смене не сработала (sync_tasks).
 GUARD_SLOW='^\{"ts": [0-9.]+, "reason": "сторож не успел"'
 GUARD_TRACE='^\{"ts": [0-9.]+, "reason": "(дверь: |корень защиты проигнорирован)'
+GUARD_UNJUDGED='^\{"ts": [0-9.]+, "reason": "(исключение в сторож чтения секретов|битый JSON на stdin)"'
+GUARD_EMPTY='на входе байт: 0"\}$'
 GUARD_LOG="${LOG_DIR}/guard_exceptions.log"
+GUARD_FELL=0
 SIZE_FILE="$HEARTBEAT_DIR/.guard_exceptions.size"
 GUARD_NEWSIZE=""
 if [ -f "$GUARD_LOG" ]; then
@@ -821,7 +827,12 @@ if [ -f "$GUARD_LOG" ]; then
         slow=$(grep -acE "$GUARD_SLOW" <<< "$fresh" || true)
         n=$(grep -acvE "$GUARD_SLOW|$GUARD_TRACE" <<< "$fresh" || true)
         [ "$slow" = 0 ] || say "сторож команд: не успел за срок $slow раз с прошлой сводки, решал запасной суд"
-        [ "$n" = 0 ] || summary_warn "сторож команд падал $n раз с прошлой сводки — смотреть guard_exceptions.log"
+        if [ "$n" != 0 ]; then
+            GUARD_FELL="$n"
+            say "сторож команд падал $n раз с прошлой сводки — смотреть $GUARD_LOG"
+        fi
+        passed=$(grep -aE "$GUARD_UNJUDGED" <<< "$fresh" | grep -acvE "$GUARD_EMPTY" || true)
+        [ "$passed" = 0 ] || summary_warn "сторож команд сломался и пропустил команды без проверки: $passed. Смена разбирается"
     fi
     GUARD_NEWSIZE="$cur"
 fi
@@ -1058,12 +1069,31 @@ if [ "${HEARTBEAT_DRY_SEND:-0}" = 1 ]; then
     exit 0
 fi
 
+# Смены может не быть, а карточка — висеть или не лечь: тогда о падениях говорит сама сводка.
+sync_guard_task() {
+    local open=""
+    if [ "$GUARD_FELL" = 0 ]; then
+        alert_task --resolve heartbeat-watch:guard-fell
+        return 0
+    fi
+    open=$(python3 "$PROJECT_DIR/scripts/alert-task.py" --open </dev/null 2>/dev/null || true)
+    alert_task --key heartbeat-watch:guard-fell --title "Сторож команд падал" \
+        --text "сторож команд падал $GUARD_FELL раз с прошлой сводки — смотреть $GUARD_LOG"
+    case "$ALERT_RC" in
+        0|4) ;;  # 4 — ждёт в очереди писателя
+        *) summary_warn "сторож команд падал $GUARD_FELL раз, а карточка смене не завелась"; return 0 ;;
+    esac
+    [[ $'\n'"$open" != *$'\n'heartbeat-watch:guard-fell$'\t'* ]] \
+        || summary_warn "сторож команд падал $GUARD_FELL раз, а карточка смены о прошлых падениях ещё открыта"
+}
+
 # ── задачи модели: мёртвый демон — карточка, живой гасит свою ───────────────
 # Сводка у владельца одна, а ключей несколько, поэтому писатель зовётся прямо:
 # дверь берёт один --task на весть. При массовом падении (≥ ALERT_MASS_MIN)
 # карточка одна на всех — 27 карточек про одно событие заглушили бы очередь.
 sync_tasks() {
     local i name mass_min="${ALERT_MASS_MIN:-3}"
+    sync_guard_task
     if [ "$DEAD_N" -ge "$mass_min" ]; then
         alert_task --key heartbeat-watch:mass --title "${SUMMARY%%$'\n'*}" --text "$SUMMARY"
     else

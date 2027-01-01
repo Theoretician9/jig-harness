@@ -94,6 +94,14 @@ def red_names(output: str) -> list[str]:
     return names
 
 
+# Зелёная — только названная воротами: жёлтая, флейк и не прогнанная карантином строки «ок» не имеют.
+GREEN_LINE = re.compile(r"^  ок · (.+?) — ", re.M)
+
+
+def green_names(output: str) -> list[str]:
+    return list(dict.fromkeys(GREEN_LINE.findall(output)))
+
+
 def unrun_names(output: str) -> list[str]:
     """Имена из «выбрано, не прогнано»: судятся кодом выхода, а не красной проверкой."""
     return [name for match in UNRUN_LINE.finditer(output) for name in match.group(1).split(", ")]
@@ -417,6 +425,7 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
     try:
         returncode, output, report.fields["выбор_с"] = run_in_slot(where, names, env, project, heartbeat, yield_now, package)
         report.fields["тяжёлых_с"] = heavy_seconds(output)
+        report.fields["зелёные"] = green_names(output)
     except Stop:
         report.fields.update(причина="не дошли", красные=[], ступень="выбор")
         raise

@@ -155,22 +155,46 @@ def _завести_карточку(коммит: str, красные: dict) ->
     return найдено.group(2)
 
 
+# Столько последних правок файла карантина читается в поиске снятых записей: карантин живёт неделю.
+QUARANTINE_VERSIONS = 50
+
+
+def _removed_records() -> dict:
+    """{карточка: {гейты}} по истории файла карантина: снятую руками запись помнит только git.
+    Истории нет — пусто."""
+    path = _файл_карантина().resolve()
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=path.parent, env=_git_env(), capture_output=True, text=True,
+                              errors="replace", timeout=60).stdout
+    found: dict = {}
+    for commit in git("log", f"-{QUARANTINE_VERSIONS}", "--format=%H", "--", path.name).split():
+        with contextlib.suppress(yaml.YAMLError, AttributeError):
+            for row in (yaml.safe_load(git("show", f"{commit}:./{path.name}")) or {}).get("карантин") or []:
+                found.setdefault(str(row.get("карточка")), set()).add(row.get("гейт"))
+    return found
+
+
 def _снять_тревоги_карантина(зелёные: set, коммит: str) -> None:
     """Погасить тревоги прежних постановок, у которых ни одного гейта под карантином не осталось
     красным: заводит их обновление, и никто, кроме него, причину не пересматривает. Гейт, который
-    эта постановка не судила, зелёным не считается — его тревога ждёт; своя тревога не судится."""
+    эта постановка не судила, зелёным не считается — его тревога ждёт; своя тревога не судится.
+    Запись, снятую руками, помнит git; нет её и там — гейты неизвестны, и тревога стоит."""
     своя = f"update:quarantine:{коммит[:7]}"
     try:
         записи = (yaml.safe_load(_файл_карантина().read_text(encoding="utf-8")) or {}).get("карантин") or []
         открытые = subprocess.run([*_писатель_тревог(), "--open"], capture_output=True, text=True, timeout=60,
                                   stdin=subprocess.DEVNULL).stdout
+        гейты_карточек = _removed_records()
     except (yaml.YAMLError, OSError, subprocess.SubprocessError) as беда:
         print(f"[обновление] тревоги карантина не пересмотрены: {беда}")
         return
-    ждут = {str(з.get("карточка")) for з in записи if з.get("гейт") not in зелёные}
+    for запись in записи:
+        гейты_карточек.setdefault(str(запись.get("карточка")), set()).add(запись.get("гейт"))
+    гаснут = {карточка for карточка, гейты in гейты_карточек.items() if гейты <= зелёные}
     for строка in открытые.splitlines():
         ключ, _, хвост = строка.partition("\t")
-        if ключ.startswith("update:quarantine:") and ключ != своя and хвост.split("\t")[0] not in ждут:
+        if ключ.startswith("update:quarantine:") and ключ != своя and хвост.split("\t")[0] in гаснут:
             _позвать_писателя_тревог(["--resolve", ключ])
 
 

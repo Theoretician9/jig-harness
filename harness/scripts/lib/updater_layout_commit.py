@@ -90,11 +90,10 @@ def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env:
                if p in dirty and layout_manifest.project_blob(str(project), real, p) is None}
     head = _head_blobs(project, sorted(earlier), env)
     chosen |= {p for p, blob in earlier.items() if head.get(p) == blob}
-    # Карточки помощников собраны после раскладки, в описи их нет; вне коммита они оставались
-    # грязными после каждого обновления. Правленная копией сборке не равна и остаётся ей.
-    if any(p.startswith(layout_manifest.CARDS_FOLDER + "/") for p in dirty):
-        chosen |= {p for p, blob in layout_manifest.built_cards(project).items()
-                   if p in dirty and blob == layout_manifest.project_blob(str(project), real, p)}
+    # Собранное после раскладки в описи не стоит, и вне коммита оставалось грязным после каждого
+    # обновления, а ворота по снимку не находили файла. Правленное копией сборке не равно и остаётся ей.
+    chosen |= {p for p, blob in layout_manifest.built_files(project, set(dirty)).items()
+               if blob == (layout_manifest.project_blob(str(project), real, p) or "")}
     edited = sorted(p for p in {**parsed.body, **parsed.kept} if p in dirty and p not in chosen)
     return sorted(chosen), edited
 
@@ -145,7 +144,7 @@ def _setting_step_is_layout(project: Path, path: str, was: str, now: str, env: d
 def _settings_and_skills(project: Path, archive: Path, dirty: dict, env: dict) -> tuple:
     """Грязные настройки и скилы → (положенное укладкой, правленное копией).
 
-    Своё укладки — путь от HEAD до диска из одних её шагов: правка копии, бывшая до укладки, этот
+    Своё укладки — версия выпуска либо путь от HEAD до диска из одних её шагов: правка копии, бывшая до укладки, этот
     путь рвёт, а оставленное прошлой укладкой догоняется."""
     real = os.path.realpath(str(project))
     paths = sorted(path for path in dirty if _laid_beside_manifest(path))
@@ -156,7 +155,8 @@ def _settings_and_skills(project: Path, archive: Path, dirty: dict, env: dict) -
         for blob in reached:
             reached += [now for was, now in sorted(steps[path]) if was == blob and now not in reached and (
                 path.startswith("harness/skills/") or _setting_step_is_layout(project, path, was, now, env))]
-        if disk is not None and disk in reached:
+        # Равное выпуску — его и есть, чья бы укладка его ни положила: архивы старых укладок уборка снимает.
+        if disk is not None and (disk in reached or layout_journal.released_setting(пакет(), project, path, disk)):
             laid.append(path)
     return laid, [path for path in paths if path not in laid]
 
@@ -165,7 +165,8 @@ def _door_accepts(project: Path, archive: Path, path: str) -> bool:
     """Признаёт ли хук этот путь укладкой: один непризнанный гонит полными гейтами весь коммит, а они
     дольше LAYOUT_COMMIT_TIMEOUT_SEC."""
     blob = layout_manifest.git_blob(str(project / path))
-    return not layout_journal.layout_commit_refusal(str(archive), {}, [("M", blob, path)])
+    return (layout_journal.released_setting(пакет(), project, path, blob)
+            or not layout_journal.layout_commit_refusal(str(archive), {}, [("M", blob, path)]))
 
 
 def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, env: dict):
@@ -402,16 +403,19 @@ def _commit_rollback(new_commit: str, previous: str, archive: Path, laid=None) -
     project, manifest = _layout_project()
     subject = f"Откат укладки {new_commit[:7]} → {previous[:7]}"
 
-    def commit_part(message: str, cards: bool) -> LayoutCommit:
+    documents = layout_manifest.document_builders()
+
+    def commit_part(message: str, built: bool) -> LayoutCommit:
         return commit_layout(project, manifest, archive, message, rollback=True, only=lambda path: (
-            path.startswith(layout_manifest.CARDS_FOLDER + "/") == cards and (laid is None or path in laid)))
-    commit = commit_part(subject, cards=False)
+            (path in documents or path.startswith((layout_manifest.CARDS_FOLDER + "/", layout_manifest.SKILL_LINKS + "/")))
+            == built and (laid is None or path in laid)))
+    commit = commit_part(subject, built=False)
     if not commit.ok:
         print(f"[обновление] коммит отката не удался: {commit.failure}", file=sys.stderr)
-    # Карточки — своим коммитом: журнал отката их не несёт, и хук прежней версии на коммите с ними
+    # Собранное — своим коммитом: журнал отката его не несёт, и хук прежней версии на коммите с ним
     # гонит полные гейты; отказ не должен оставить без коммита сам откат.
-    cards = commit_part(f"{subject}: карточки помощников", cards=True)
-    if not cards.ok:
-        print(f"[обновление] карточки помощников после отката не закоммичены: {cards.failure}", file=sys.stderr)
+    built = commit_part(f"{subject}: карточки и документы", built=True)
+    if not built.ok:
+        print(f"[обновление] карточки и документы после отката не закоммичены: {built.failure}", file=sys.stderr)
     failed = "" if commit.ok else f" Коммит отката не удался: {_first_line(commit.failure)}."
     return _edited_words(commit.edited) + failed

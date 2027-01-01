@@ -192,6 +192,7 @@ BUILDERS = {"build-claude-md.py": "harness/CLAUDE.md",
             "build-live-check-list.py": "docs/живая-проверка-механизмов.md",
             "build-code-debt.py": "docs/code-debt.yaml"}
 CLAUDE, LIVE, DEBT = BUILDERS
+LIVE_STATE = "harness/config/live-check-state.yaml"
 REPEAT_CPU_SECONDS = 1.0
 
 
@@ -210,6 +211,10 @@ class BuilderStand:
             if (ROOT / name).is_file():
                 (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / name, self.root / name)
+        # Записи живой проверки — данные установки, у копии их может не быть: стенд кладёт свою.
+        (self.root / LIVE_STATE).write_text(
+            "проверено:\n  scripts/build-live-check-list.py:\n    исход: ок\n    живьём: позвал\n"
+            "    увидели: собрано механизмов\n", encoding="utf-8")
         empty = top / "пусто.conf"
         empty.write_text("", encoding="utf-8")
         self.env = {**{key: value for key, value in host_isolated_env().items()
@@ -269,7 +274,7 @@ def test_builders_repeat() -> None:
                 (CLAUDE, "harness/шаблоны-задач/CLAUDE-EN.md.in", "#", "##"),
                 (CLAUDE, BUILDERS[CLAUDE], "#", "##"),
                 (LIVE, "harness/config/mechanisms.yaml", "\n  имя: ", "\n  имя: иное "),
-                (LIVE, "harness/config/live-check-state.yaml", "\n    увидели: ", "\n    иное: "),
+                (LIVE, LIVE_STATE, "\n    увидели: ", "\n    иное: "),
                 (LIVE, BUILDERS[LIVE], "#", "##"),
                 (DEBT, stand.marked[0], (stand.root / stand.marked[0]).read_text(encoding="utf-8"), "x = 1\n"),
                 (DEBT, BUILDERS[DEBT], stand.mark + "\n", "")):

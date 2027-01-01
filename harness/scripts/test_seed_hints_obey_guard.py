@@ -20,10 +20,13 @@
 """
 from __future__ import annotations
 
+import atexit
+import functools
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import stand  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 
 # Проект: scripts/ и UNIFIED/ рядом; пакет: harness/scripts/ и UNIFIED/ уровнем выше;
@@ -94,12 +98,21 @@ def hints(templates: Path) -> list[tuple[str, int, str]]:
             for hint in hints_of_text(seed.read_text(encoding="utf-8"), seed.name)]
 
 
+@functools.cache
+def own_passport() -> Path:
+    """Паспорт машины со своим каталогом журналов: сбои судимого сторожа — не сбои живого."""
+    yard = Path(tempfile.mkdtemp(prefix="proba-seed-hints-"))
+    atexit.register(shutil.rmtree, yard, ignore_errors=True)
+    return stand.quiet_passport(yard)
+
+
 def guard_verdict(cmd: str) -> tuple[int, str]:
     """(код, первая строка причины) сторожа на команду, как её подаст хук агента."""
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
                           "session_id": "proba-seed-hints"})
     done = subprocess.run([sys.executable, str(GUARD)], input=payload, capture_output=True,
-                          text=True, timeout=60, env=dict(os.environ, HARNESS_GUARD_NOLOG="1"))
+                          text=True, timeout=60, env=dict(os.environ, HARNESS_GUARD_NOLOG="1",
+                                                          HARNESS_INSTALL_CONF=str(own_passport())))
     lines = [l for l in done.stderr.splitlines() if l.strip()]
     return done.returncode, (lines[1] if len(lines) > 1 else "")
 

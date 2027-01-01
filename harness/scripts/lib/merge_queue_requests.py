@@ -130,7 +130,7 @@ class Entry:
         self.tip = self.before = ""
         self.changes, self.carry, self.deleted = [], [], []
         self.report.fields.update(sha_до=base, sha_после=base, файлов=0, ворота_с=None, выбор=[],
-                                  выбор_с=None, тяжёлых_с=None, дерево="", пакет_судили="", конфликт=[], пересоберёт=[], мешают=[], пересобрано=[])
+                                  зелёные=[], судили_дерево="", выбор_с=None, тяжёлых_с=None, дерево="", пакет_судили="", конфликт=[], пересоберёт=[], мешают=[], пересобрано=[])
         for key in ("ворота", "конфликт_с"):
             self.report.fields.pop(key, None)
         self.out.seek(0)

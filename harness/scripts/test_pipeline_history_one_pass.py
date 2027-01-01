@@ -16,7 +16,8 @@
     коммита пачки делят его объём и долга не получают; задача без коммитов
     молчит; итог — «задач с долгом: 1 из 4 судимых», код 1;
   * долг старой карточки прощает только отметка docs/pipeline-debt.yaml: в пределах числа и
-    пока после водораздела нет коммита кода; расти отметка не может.
+    пока после водораздела нет коммита кода; расти отметка не может;
+  * у копии файла отметок нет: долг до водораздела назван, а красит только код после него.
 
 Окружение своё: временный git-репозиторий с копией scripts/, свой harness.conf,
 LOG_DIR; git — обёртка через PATH-дверь, пишет каждый вызов в журнал стенда.
@@ -161,6 +162,16 @@ def debt_marks(env):
         finally:
             del os.environ["GIT_COMMITTER_DATE"]
 
+    # Файла отметок у копии нет: карту и историю она ведёт свою, а бумаг за прошлое с неё не спрашивали.
+    code, out, _ = run(env)
+    cases.check("файла отметок нет: долг до водораздела назван, но не красный", (0, True),
+                (code, "старых до водораздела: 2" in out))
+    late({"app/late.py": "z = 1\n"}, "поздний код без отметок\n\nDev-Map: hr.silent\n")
+    code, out, _ = run(env)
+    cases.check("файла отметок нет: код после водораздела судят целиком", (1, ["hr.silent"]),
+                (code, [i for i in ("hr.big", "hr.silent") if f"  {i}: крупная" in out]))
+    git("reset", "-q", "--hard", "HEAD~1")
+    config.write_text(text, encoding="utf-8")
     cases.check("отметка прощает свою карточку, новую без отметки судят", (1, ["hr.silent"]),
                 judged("hr.big: 1\n")[:2])
     code, _, out = judged("hr.big: 1\nhr.silent: 1\n")
@@ -180,6 +191,9 @@ def debt_marks(env):
     code, out, _ = run({**env, "HARNESS_GATE_RANGE": f"{'0' * 39}1..HEAD"})
     cases.check("очередь: база не читается — красный, а не «файла не было»", (1, True),
                 (code, "база отметок" in out))
+    marks.unlink()
+    code, out, _ = run(env)
+    cases.check("файл отметок удалён — красный, а не прощение всем", (1, True), (code, "отметки удалены" in out))
     code, _, out = judged("hr.big: 2\nhr.silent: 1\n")
     cases.check("отметка выросла против HEAD — красный", (1, True), (code, "hr.big: 1 → 2" in out))
     code, _, out = judged("hr.big: 1\nhr.silent: 1\nhr.batch-a: 1\n")

@@ -21,6 +21,7 @@
         python3 scripts/check-retention.py --создатели [--данные <файл>]
         python3 scripts/check-retention.py --маски "<уборщик>" [--данные <файл>]
         python3 scripts/check-retention.py --срок "<маска>" [--данные <файл>]   # срок_дней или пусто
+        python3 scripts/check-retention.py --хроники [--данные <файл>]   # регулярка журналов со сроком 0
 """
 import os
 import re
@@ -331,6 +332,10 @@ def main() -> int:
             print(f"в retention.yaml нет масок уборщика «{кто}»", file=sys.stderr)
             return 1
         print("\n".join(строки))
+        return 0
+    if "--хроники" in sys.argv:
+        print("|".join(mask_source(part) for policy in политики_путей(данные) if policy["срок_дней"] == 0
+                       for part in policy["маска"].split("|") if ".log" in part and "/" not in part))
         return 0
     маска = довод("--срок")
     if маска is not None:

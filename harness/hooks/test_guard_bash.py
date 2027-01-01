@@ -148,6 +148,8 @@ os.environ["HARNESS_PRODUCT_CONF_STEND"] = "1"
 # краснил случай «pytest --version» (откат обновления sample-35 22.12). Подставной ps стоит первым в
 # PATH и печатает файл PROBE_PS_LIST; по умолчанию процессов нет. Настоящий — в _PATH_МАШИНЫ.
 _PATH_МАШИНЫ = os.environ.get("PATH", "/usr/bin:/bin")
+# Случаи без своего паспорта: настройки машины, но сбои сторожа — в журнал пробы, а не в утреннюю сводку.
+os.environ["HARNESS_INSTALL_CONF"] = str(shared_stand.quiet_passport(pathlib.Path(_ДВОР_УЧЁТА)))
 _ДВОР_PS = pathlib.Path(_ДВОР_УЧЁТА, "bin")
 _ДВОР_PS.mkdir()
 (_ДВОР_PS / "ps").write_text('#!/bin/sh\nexec cat "$PROBE_PS_LIST"\n', encoding="utf-8")
@@ -5062,19 +5064,16 @@ def _check_input_and_packs() -> tuple[int, int]:
         print("  ПЛОХО  не-Bash вызов должен проходить"); bad += 1
     else:
         print("  ок  не-Bash вызов проходит")
-    # В-4: и этому подтесту — временный LOG_DIR, иначе след fail-open уходил
-    # в боевой /var/log/harness/guard_exceptions.log прямо из теста.
+    # Случай без своего паспорта: вход проходит, а сбой сторожа ложится в журнал двора пробы, не в боевой.
     total += 1
-    with tempfile.TemporaryDirectory() as tmp:
-        conf = pathlib.Path(tmp, "install.conf")
-        conf.write_text(f'LOG_DIR="{tmp}/log"\n', encoding="utf-8")
-        env = dict(os.environ)
-        env["HARNESS_INSTALL_CONF"] = str(conf)
-        p = subprocess.run(GUARD, input="не json", capture_output=True, text=True, env=env)
-    if p.returncode != 0:
-        print("  ПЛОХО  битый вход должен проходить"); bad += 1
+    own_logs = pathlib.Path(_ДВОР_УЧЁТА, "log")
+    told = own_logs / "guard_exceptions.log"
+    quiet = pathlib.Path(ГВАРД.read_conf()["LOG_DIR"]) == own_logs
+    p = subprocess.run(GUARD, input="не json", capture_output=True, text=True) if quiet else None
+    if p and p.returncode == 0 and told.is_file() and "битый JSON" in told.read_text(encoding="utf-8"):
+        print("  ок  битый вход проходит, сбой — в журнале пробы")
     else:
-        print("  ок  битый вход проходит")
+        print("  ПЛОХО  битый вход не прошёл, или сбой сторожа в пробе ложится в боевой журнал"); bad += 1
 
     # fail-open обязан оставлять след: битый JSON → команда пропущена И строка
     # в $LOG_DIR/guard_exceptions.log (LOG_DIR подсунут временным конфигом)
@@ -5552,7 +5551,7 @@ if __name__ == "__main__":
         "секреты": (проверить_чтение_секретов, check_door_traces), "гнездо": (проверить_гнездо_tmux,),
         "окружение": (проверить_окружение_контейнера, проверить_фон_за_выводом),
         "защита": (check_protected_paths,), "выборка": (проверить_гашение_по_выборке,),
-        "входящие": (check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes), "запасной": (lambda *only: guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases, *only),), "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "потомки": (check_forks,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
+        "входящие": (check_consent_log_writes, lambda: guard_consent_cases.check(run, ГВАРД), check_gates_summary_log_writes), "запасной": (lambda *only: guard_fallback_cases.check(ГВАРД, CASES, _volume_wipe_cases, _force_push_cases, *only),), "тома": (check_docker_volumes_and_force_push,), "13": (check_push_subject_hook,), "потомки": (check_forks,), "вход": (_check_input_and_packs,), "живой": (lambda: guard_live_project_cases.check(run, ГВАРД),), "строгий": (lambda: guard_protected_cases.check(run, ГВАРД),),
     }
     if sys.argv[1:2] == ["--случай"] and sys.argv[2:3] and sys.argv[2] in groups:
         # Доводы после имени группы берёт сама группа (сброс — имя одного стенда).

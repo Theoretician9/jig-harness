@@ -200,22 +200,101 @@ def laid_paths(root) -> set | None:
 
 
 CARDS_FOLDER = ".claude/agents"
+SKILLS_FOLDER = "harness/skills"
+SKILL_LINKS = ".claude/skills"
+BUILDER_TIMEOUT_SEC = 300   # как у пересборки после укладки (updater_after_layout.py)
 
 
-def built_cards(root) -> dict:
-    """Путь → blob карточек помощников, какими их собирает этот проект. Раскладчик карточки не кладёт,
-    их собирает self-prompt.py после раскладки, и строк в описи у них нет. Не собрались — пусто."""
-    builder = os.path.join(root, "scripts", "self-prompt.py")
-    with tempfile.TemporaryDirectory(prefix="harness-cards-") as folder:
-        try:
-            done = subprocess.run([sys.executable, builder, "--карточки", "--в", folder],
-                                  capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
+def _builder_code(root, *command) -> int | None:
+    """Код сборщика проекта; None — не запустился, не уложился или ключа не знает: прежняя версия
+    (откат, удержанная правка копии) на незнакомый ключ собирает поверх живых файлов."""
+    builder = os.path.join(root, command[0])
+    key = [word for word in command[1:] if word.startswith("--")][-1]
+    try:
+        with open(builder, encoding="utf-8") as handle:
+            if f'"{key}"' not in handle.read():
+                return None
+        return subprocess.run([sys.executable, builder, *command[1:]], cwd=root,
+                              capture_output=True, timeout=BUILDER_TIMEOUT_SEC, stdin=subprocess.DEVNULL).returncode
+    except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
+        return None
+
+
+def _built_apart(root, target: str, *command) -> dict:
+    """Путь → blob того, что сборщик проекта собирает в каталог `target`: собирается заново, рядом."""
+    with tempfile.TemporaryDirectory(prefix="harness-cards-") as base:
+        folder = os.path.join(base, "built")
+        # 3 — эталона личности нет, карточки собраны из дерева
+        if _builder_code(root, *command, folder) not in (0, 3):
             return {}
-        if done.returncode not in (0, 3):   # 3 — эталона личности нет, карточки собраны из дерева
-            return {}
-        return {f"{CARDS_FOLDER}/{name}": project_blob(folder, os.path.realpath(folder), name)
-                for name in sorted(os.listdir(folder))}
+        names = (os.path.relpath(os.path.join(top, name), folder)
+                 for top, _, files in os.walk(folder) for name in files)
+        return {f"{target}/{name}": project_blob(folder, os.path.realpath(folder), name) for name in sorted(names)}
+
+
+def document_builders() -> dict:
+    """Собранный целиком документ → его сборщик: поле `собирает` реестра ВЫПУСКА. Реестру проекта веры
+    нет: строка, вписанная копией, выдала бы за собранное любой её файл."""
+    import config
+    import record_merge
+    try:
+        return record_merge.built_docs((config.katalog_paketa() / record_merge.MECHANISMS).read_bytes(), whole=True)
+    except OSError:
+        return {}
+
+
+def head_text(root, path: str) -> str:
+    """Содержимое пути в HEAD (у ссылки — её цель); пусто — пути там нет."""
+    return subprocess.run(["git", "cat-file", "blob", f"HEAD:{path}"], cwd=root, capture_output=True,
+                          text=True, errors="replace", timeout=120).stdout
+
+
+def head_blob(root, path: str) -> str:
+    """Blob пути в HEAD; пусто — пути или самого HEAD нет."""
+    return subprocess.run(["git", "rev-parse", "-q", "--verify", f"HEAD:{path}"], cwd=root,
+                          capture_output=True, text=True, timeout=120).stdout.strip()
+
+
+def _link_verdict(root, path: str):
+    """NOT_A_FILE — ссылка на скил харнеса; "" — сборщик снял её вслед за скилом; None — своя у копии."""
+    name, full = os.path.basename(path), os.path.join(root, path)
+    target = f"../../{SKILLS_FOLDER}/{name}"
+    if os.path.islink(full):
+        return NOT_A_FILE if os.readlink(full) == target else None
+    gone = not os.path.lexists(full) and not os.path.exists(os.path.join(root, SKILLS_FOLDER, name))
+    return "" if gone and head_text(root, path) == target else None
+
+
+def _marks_added(root, path: str) -> bool:
+    """Отметка долга, которой нет в HEAD: сборщик их только опускает, но вписанную руками сохраняет."""
+    import code_debt
+    if path != code_debt.MARKS:
+        return False
+    with open(os.path.join(root, path), encoding="utf-8", errors="replace") as handle:
+        now = code_debt.parse_marks(handle.read())
+    committed = head_text(root, path)
+    return bool(committed) and not now.keys() <= code_debt.parse_marks(committed).keys()
+
+
+def built_files(root, paths) -> dict:
+    """Путь → blob ("" — снят) того из `paths`, что в проект не кладёт дверь, а собирают после неё:
+    карточки помощников, скилы и ссылки на них, документы реестра. В описи их нет, поэтому судит сам
+    сборщик: совпало с его сборкой — положил харнес, нет — правка копии. Не собралось — пусто."""
+    root, found = str(root), {}
+    real = os.path.realpath(root)
+    if any(path.startswith(CARDS_FOLDER + "/") for path in paths):
+        found.update(_built_apart(root, CARDS_FOLDER, "scripts/self-prompt.py", "--карточки", "--в"))
+    if any(path.startswith(SKILLS_FOLDER + "/") for path in paths):
+        found.update(_built_apart(root, SKILLS_FOLDER, "harness/BUILD-SKILLS.py", "--в"))
+    found.update({path: _link_verdict(root, path) for path in paths if os.path.dirname(path) == SKILL_LINKS})
+    builders = document_builders() if any(path.endswith((".md", ".yaml", ".html")) for path in paths) else {}
+    for path in sorted(builders.keys() & set(paths)):
+        # Blob — до сверки: правка, сделанная после неё, за проверенную не сойдёт.
+        blob = project_blob(root, real, path)
+        if blob not in (None, NOT_A_FILE) and not _marks_added(root, path) \
+                and _builder_code(root, builders[path], "--проверить") == 0:
+            found[path] = blob
+    return {path: blob for path, blob in found.items() if path in paths and blob is not None}
 
 
 def _by_bytes(item: tuple) -> bytes:

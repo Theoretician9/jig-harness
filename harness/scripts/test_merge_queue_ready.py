@@ -375,9 +375,11 @@ def case_ready_while_rebased(tmp: Path) -> None:
         duty(s)
         mq.check("г13: в заявках одна rb-ветка, отметка ждёт", ([rebased], 1),
                  ([mq.read_json(mq.mq_dir(s, "заявки") / name)["ветка"] for name in mq.mq_names(s, "заявки")], len(marks(s))))
-    duty(s)
-    duty(s)
-    mq.check("г13: rb слита — слита и новая вершина", ("новая вершина\n", []), (s.read("b.txt"), marks(s)))
+    # При заявке и отметке разом дежурный будит фонового слиятеля: замок бывает у того, и ход пробы пуст.
+    # Ворота медленнее хода, чтобы это случалось всегда, а не под нагрузкой.
+    want = ("новая вершина\n", [])
+    mq.wait_for(lambda: duty(s, MQ_STUB_SLEEP="3") or (s.read("b.txt"), marks(s)) == want, 120)
+    mq.check("г13: rb слита — слита и новая вершина", want, (s.read("b.txt"), marks(s)))
 
 
 def case_ready_takes_manual(tmp: Path) -> None:

@@ -394,22 +394,22 @@ def layout_commit_refusal(archive: str, body: dict, staged: list) -> str:
     removed = {action.path for action in journal.actions if action.kind == "снят" and action.done}
     body = {**_laid_settings(archive), **body}
     outside = sorted(path for status, blob, path in staged
-                     if not (path in removed if status == "D" else body.get(path) == blob))
+                     if not (path in removed or body.get(path) == "" if status == "D" else body.get(path) == blob))
     if not staged or outside:
         return f"пути коммита не из укладки: {', '.join(outside[:5]) or 'коммит пуст'}"
     return ""
 
 
-def rollback_return_refusal(archive: str, staged: list, cards: dict) -> str:
+def rollback_return_refusal(archive: str, staged: list, built: dict) -> str:
     """Пусто — каждый путь коммита ровно таков, каким его вернул откат `archive`; иначе — почему нет.
 
-    staged — (статус, blob индекса, путь); cards — собранные карточки помощников, в журнале их нет.
+    staged — (статус, blob индекса, путь); built — собранное после укладки, в журнале его нет.
     Строже rollback_commit_refusal: та снимает с коммита гейты чистоты по одним именам путей,
     эта — все гейты, кроме секретов, поэтому сверяет содержимое."""
     journal, refusal = _rollback_journal(archive)
     if journal is None:
         return refusal
-    laid = {**cards, **{action.path: "" if action.kind == "снят" else action.now
+    laid = {**built, **{action.path: "" if action.kind == "снят" else action.now
                         for action in journal.actions if action.done}}
     outside = sorted(path for status, blob, path in staged
                      if laid.get(path) != ("" if status == "D" else blob))
@@ -432,14 +432,28 @@ def _staged() -> list:
             for meta, path in zip(fields[::2], fields[1::2])]
 
 
-def _staged_cards(staged: list) -> dict:
-    """Собранные карточки помощников, если коммит их касается: сборка — лишний процесс прочим коммитам."""
+def released_setting(package, project, path: str, blob) -> bool:
+    """Живая настройка ровно такова, какой её несёт выпуск, и не старее той, что в HEAD. Правленную
+    копией укладка выпуском не заменяет, а выпуск назад не меняет: такой возврат — решение копии."""
+    import layout_manifest
+    import live_settings
+    if path not in LAID_SETTINGS:
+        return False
+    releases = [release for release, _ in live_settings.versions(package / path)]
+    committed = layout_manifest.head_blob(project, path)
+    return blob in releases and (not committed or committed in releases[releases.index(blob):])
+
+
+def _staged_built(staged: list) -> dict:
+    """Собранное после укладки (карточки, скилы, документы), если коммит его касается, и живые
+    настройки, равные выпуску: журнал той укладки, что их положила, уборка уже могла снять."""
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import config
     import layout_manifest
-    if not any(path.startswith(layout_manifest.CARDS_FOLDER + "/") for _, _, path in staged):
-        return {}
-    return layout_manifest.built_cards(_git("rev-parse", "--show-toplevel").strip())
+    package, project = config.katalog_paketa(), _git("rev-parse", "--show-toplevel").strip()
+    released = {path: blob for _, blob, path in staged if released_setting(package, project, path, blob)}
+    return {**layout_manifest.built_files(project, {path for _, _, path in staged}), **released}
 
 
 def _layout_commit_word(archive: str) -> str:
@@ -456,7 +470,7 @@ def _layout_commit_word(archive: str) -> str:
     if isinstance(parsed, layout_manifest.ManifestBroken):
         return f"опись {manifest} не прочитана: {parsed.reason}"
     staged, body = _staged(), {path: blob for path, (blob, _) in parsed.body.items()}
-    body.update(_staged_cards(staged))
+    body.update(_staged_built(staged))
     return layout_commit_refusal(archive, body, staged)
 
 
@@ -467,7 +481,7 @@ if __name__ == "__main__":
         sys.exit("использование: layout_journal.py --коммит-отката|--возврат-отката|--коммит-укладки <архив>")
     if sys.argv[1] == "--возврат-отката":
         staged = _staged()
-        refusal = rollback_return_refusal(sys.argv[2], staged, _staged_cards(staged))
+        refusal = rollback_return_refusal(sys.argv[2], staged, _staged_built(staged))
         print(refusal or f"возврат отката укладки {sys.argv[2]}")
         sys.exit(1 if refusal else 0)
     if sys.argv[1] == "--коммит-укладки":

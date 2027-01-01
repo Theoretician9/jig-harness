@@ -206,6 +206,7 @@ def runner_selection(report: Report, plan: Plan, steps: dict, folder: Path, here
     seconds = [max(sel.get("секунд", 0) - sel.get("ждал_места_с", 0), 0)] if sel else []
     seconds += [scratch.fields["выбор_с"]] if scratch.fields["выбор_с"] is not None else []
     report.fields["выбор_с"] = round(max(seconds), 1) if seconds else None
+    report.fields["зелёные"] = green_names(read_log(folder, "выбор")) + scratch.fields["зелёные"]
     reds, text = [], ""
     if sel.get("код"):
         text = read_log(folder, "выбор")

@@ -29,9 +29,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import copy_layer  # noqa: E402
 import demon_parts  # noqa: E402
 from roots import project_root  # noqa: E402
 
@@ -47,8 +46,14 @@ from roots import project_root  # noqa: E402
 
 
 def данные(путь=ДАННЫЕ) -> list:
-    дано = yaml.safe_load(Path(путь).read_text(encoding="utf-8"))
-    return (дано or {}).get("признаки") or []
+    """Факты реестра; «пересказчики» (их пишет и слой копии) разложены по своим фактам."""
+    дано = copy_layer.load_registry("signals", путь)
+    признаки = дано.get("признаки") or []
+    for свой in дано.get("пересказчики") or []:
+        for признак in признаки:
+            if свой.get("причина") and признак["факт"] in (свой.get("факты") or []):
+                признак.setdefault("знают_сами", []).append(свой)
+    return признаки
 
 
 def файлы(корень: Path) -> list:
@@ -139,7 +144,8 @@ def главная(argv: list) -> int:
         for б in беды:
             print("   ", б)
         print("Починка: позвать источник — или вписать файл в «знают_сами» "
-              "с причиной, если он лишь пересказывает чужое решение.")
+              "с причиной, если он лишь пересказывает чужое решение; файл копии — в «пересказчики» "
+              "файла signals.local.yaml каталога COPY_LAYER_DIR.")
         return 1
     print(f"[признаки] чисто: у каждого факта один судья "
           f"(признаков {len(данные(путь_данных))})")

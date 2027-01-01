@@ -143,6 +143,20 @@ def stand_cases() -> None:
     check("здоровый: ключ живого конфига только в комментарии кода — не находка",
           rc == 0 and "OLD_KNOB" not in out, f"rc {rc}: {out.strip()[:300]}")
 
+    own = {"scripts/product-alerts.sh": '#!/usr/bin/env bash\necho "$PRODUCT_KNOB"\n'}
+    rows = "".join(f"{'a' * 40}\tscripts\t{rel}\n" for rel in sorted([*HEALTHY_CODE, "scripts/laid.sh"]))
+    manifest = f"# layout-manifest 2\n# пакет -\n{rows}# оставлено\n"
+    rc, out = case(live=HEALTHY_LIVE + 'PRODUCT_KNOB="1"\n', extra={**own, ".layout-manifest": manifest})
+    check("БОЛЬНОЙ: ключ читает только свой файл копии, вне описи раскладки, — не находка", rc == 0,
+          f"rc {rc}: {out.strip()[:300]}")
+    rc, out = case(live=HEALTHY_LIVE + 'PRODUCT_KNOB="1"\n',
+                   extra={"scripts/laid.sh": own["scripts/product-alerts.sh"], ".layout-manifest": manifest})
+    check("ключ читает файл описи — находка и на копии", rc == 1 and finding(out, "PRODUCT_KNOB", "нет в образце"),
+          f"rc {rc}: {out.strip()[:300]}")
+    rc, out = case(live=HEALTHY_LIVE + 'PRODUCT_KNOB="1"\nHARNESS_DEV_GATES="1"\n', extra={**own, ".layout-manifest": manifest})
+    check("у хозяина харнеса опись не в счёт: новый файл судится до раскладки",
+          rc == 1 and finding(out, "PRODUCT_KNOB", "нет в образце"), f"rc {rc}: {out.strip()[:300]}")
+
     # Дверь: ключ описан в образце закомментированной строкой — умолчание держит код.
     rc, out = case(sample=HEALTHY_SAMPLE + '# REMOTE_NAME=""   # имя удалённого; пусто — нет публикации\n',
                    live=HEALTHY_LIVE + 'REMOTE_NAME="jig"\n',

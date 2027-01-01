@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -545,6 +546,51 @@ def case_i_split_totals(tmp: Path) -> None:
     check("И: два итога — красных 1 (двери согласия), не последний итог 0", "1|двери согласия", out)
 
 
+def case_r_here_beside_runner(tmp: Path) -> None:
+    # Поломка: «здесь» ждёт конца второго сервера: шесть проверок простояли за ним 64 мин и
+    # добавили к воротам ещё 13, из них 8 мин — ключ кэша, который ни разу не совпал.
+    print("Р) «здесь» идёт рядом с runner, итог общий")
+    base = tmp / "Р"
+    tool = base / "инструмент"
+    write(tool / "scripts/judge-slice.sh", JUDGE.read_text(encoding="utf-8"))
+    write(tool / "harness/config/runner.yaml", "здесь: [местная]\n")
+    write(tool / "scripts/gates.sh", f'echo "gates $* автовходы=${{GATES_AUTO_INPUTS:-}}" >> "{base}/звали"\n'
+          f'[ ! -e "{base}/долго" ] || sleep 60\n'
+          'echo "  ПЛОХО · местная (код 1) — красная и соло"\necho "=== итог: зелёных 0, красных 1 ==="\nexit 1\n')
+    write(tool / "scripts/remote-run.py", f"""import pathlib, sys, time
+base, out = pathlib.Path({str(base)!r}), pathlib.Path(sys.argv[sys.argv.index("--итог-в") + 1])
+until = time.time() + 20
+while not (base / "звали").exists() and time.time() < until:
+    time.sleep(0.1)
+(base / "рядом").write_text("да" if (base / "звали").exists() else "нет")
+(out / "вывод-выбор.log").write_text("=== итог: зелёных 1, красных 0 ===\\n")
+print('{{"ступени": [{{"имя": "выбор", "код": 0}}]}}')
+sys.exit(int((base / "код").read_text()))
+""")
+
+    def judged(code: int) -> tuple[str, str, float]:
+        for name in ("звали", "рядом"):
+            (base / name).unlink(missing_ok=True)
+        write(base / "код", str(code))
+        write(base / "журнал", "")
+        began = time.monotonic()
+        script = ('source "$1"; train_selection_on_runner "$2" "$3" "местная|дальняя" 60 > /dev/null; '
+                  'echo "код=$? красных=$TRAIN_RED имена=$TRAIN_RED_NAMES"')
+        out = subprocess.run(["bash", "-c", script, "_", str(tool / "scripts/judge-slice.sh"), str(tool / "scripts"),
+                              str(base / "журнал")], capture_output=True, text=True, timeout=120,
+                             env={**os.environ, "TRAIN_SLICE_PROJECT": "b", "TRAIN_PREV_PROJECT": "a"}).stdout.strip()
+        return out, (base / "рядом").read_text(encoding="utf-8"), time.monotonic() - began
+
+    out, beside, _ = judged(0)
+    check("Р: «здесь» начата, пока runner судит", "да", beside)
+    check("Р: красная «здесь» держит срез", "код=1 красных=1 имена=местная", out)
+    check("Р: зовётся только своё имя и без ключа по автовходам", "gates --только местная --всё автовходы=0",
+          (base / "звали").read_text(encoding="utf-8").strip())
+    write(base / "долго", "")
+    out, _, seconds = judged(11)
+    check("Р: runner не дошёл — код 2, «здесь» снята, её не ждут", (True, True), (out.startswith("код=2 "), seconds < 40))
+
+
 CASES_PLAIN = (case_a_judge_exists, case_a_publish_delegates, case_e_sample_key)
 def case_j_ceiling_signal(tmp: Path) -> None:
     # 20.12: постоянный прогон master дважды «не дошёл» — выбор под nice 19 шёл дольше потолка 120 мин
@@ -740,14 +786,15 @@ def case_p_quarantine_not_run(tmp: Path) -> None:
     check("П6: «замок 1» называет её и не числит выбранной", True,
           bool(re.search(r"замок 1 .*выбрано 0, красных 0, карантин, не прогнана: правленая, до ", out)))
 
-    # Очередь пишет пропущенную в «выбор» без красной; запись истекла до поезда — это не зелёная.
+    # Запись с признаком на срезе есть, но негодна: имя гонится, что бы ни говорил итог очереди.
     write(proj / "harness/config/release-train.yaml",
           (proj / "harness/config/release-train.yaml").read_text(encoding="utf-8") + "повтор_зелёных_ч: 24\n")
     cut = commit("карантин:\n" + held_entry("правленая", days=-1))
     tree = subprocess.run(["git", "-C", str(proj), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
                           check=True).stdout.strip()
     write(base / "лог/merge-queue/итоги/1.json", json.dumps({"отчёт": {
-        "итог": "слито", "sha_до": prev, "sha_после": cut, "дерево": tree, "выбор": ["правленая"]}}))
+        "итог": "слито", "sha_до": prev, "sha_после": cut, "судили_дерево": tree, "пакет_судили": "",
+        "выбор": ["правленая"], "зелёные": ["правленая"]}}))
     code, out, ran = judged("--диапазон", f"{prev}..{cut}")
     check("П7: просроченная с признаком из итога очереди зелёной не зачтена — прогнана",
           [["правленая", "--всё"]], ran)
@@ -755,7 +802,8 @@ def case_p_quarantine_not_run(tmp: Path) -> None:
     tree = subprocess.run(["git", "-C", str(proj), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
                           check=True).stdout.strip()
     write(base / "лог/merge-queue/итоги/1.json", json.dumps({"отчёт": {
-        "итог": "слито", "sha_до": prev, "sha_после": cut, "дерево": tree, "выбор": ["правленая"]}}))
+        "итог": "слито", "sha_до": prev, "sha_после": cut, "судили_дерево": tree, "пакет_судили": "",
+        "выбор": ["правленая"], "зелёные": ["правленая"]}}))
     code, out, ran = judged("--диапазон", f"{prev}..{cut}")
     check("П7: стенд живой — без записи тот же итог очереди зачтён", [], ran)
 
@@ -763,7 +811,8 @@ def case_p_quarantine_not_run(tmp: Path) -> None:
 CASES_TMP = (case_j_ceiling_signal, case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_l_queue_new_door, case_m_queue_no_package_files, case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
              case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals,
-             case_k_known_red_no_solo, case_n_named_on_runner, case_p_quarantine_not_run)
+             case_k_known_red_no_solo, case_n_named_on_runner, case_p_quarantine_not_run,
+             case_r_here_beside_runner)
 
 
 def main() -> int:

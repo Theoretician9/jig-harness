@@ -6,6 +6,7 @@
   имена    — помощник назван записью о запуске, служба — журналом служб, карточка — своим названием, и из архива карты;
   срок     — старое уходит, минуты живут сутки;
   сутки    — отчёт за вчера, который уходит владельцу утром, полон и сходится со сводом;
+  месяц    — проход, закрывающий последний день месяца, не уносит первые ответы нового месяца в прежний журнал;
   обрыв    — проход, оборванный посреди строки, и два прохода разом: ничего не пропало и не записано дважды;
   расписание — стоящую почасовую строку крона обновление переводит на пять минут;
   сборщик  — настоящий tokens-collector: ответ, который ещё пишется, ждёт следующего прохода и не теряет вывод.
@@ -284,6 +285,31 @@ def closing_day(world: World) -> None:
     judge((daily["дата"], daily["ответов всего"], outs) == (today.date().isoformat(), 400, [100, 200, 400]), f"сегодня — только сегодняшнее, ничего не посчитано дважды: {daily['ответов всего']}")
     shot = json.loads((world.logs / token_totals.NAME).read_text())
     judge(sums({k: v for k, v in shot["hours"].items() if int(k) < today.timestamp()})[1] == 300, "свод экрана за вчера — то же число")
+
+
+@case("месяц")
+def month_edge(world: World) -> None:
+    """Сутки названы явно: стык месяцев есть в любой день прогона, а не только первого числа."""
+    run, line = collector_of(world)
+    first = dt.datetime(2026, 12, 1).astimezone()
+    line(first.timestamp() - 300, 1, 200)
+    line(first.timestamp() + 1, 2, 400)
+    run(TOKENS_TODAY=(first - dt.timedelta(days=1)).date().isoformat())
+    _, outs = run(TOKENS_TODAY=first.date().isoformat())
+    daily = json.loads((world.logs / "tokens-daily.json").read_text())
+    judge((daily["дата"], daily["ответов всего"], outs) == ("2026-12-01", 400, [200, 400]), f"первое число: сегодняшнее на месте, дважды не посчитано: {daily['ответов всего']}, {outs}")
+    # Год сменился, а у двух ответов время битое: они остаются в журнале прохода, и сборщик на них не встаёт.
+    session = world.sessions / "-project" / "S9.jsonl"
+    new_year = dt.datetime(2027, 1, 1).astimezone()
+    for number, (at, broken) in enumerate(((new_year.timestamp() + 1, None), (new_year.timestamp() + 2, "2031-05-01T00:00:00Z"),
+                                           (new_year.timestamp() + 3, "2027/01/01")), 3):
+        line(at, number, 1000 + number)
+        if broken:
+            session.write_text(session.read_text().replace(stamp(at), broken))
+    done, _ = run(TOKENS_TODAY=(new_year - dt.timedelta(days=1)).date().isoformat(), rows=False)
+    rows = {path.name: [json.loads(row)["out"] for row in path.read_text().splitlines()] for path in world.logs.glob("tokens-20*.jsonl")}
+    judge((done.returncode, rows.get("tokens-2026-12.jsonl", [])[-2:], rows.get("tokens-2027-01.jsonl"), len(rows)) == (0, [1004, 1005], [1003], 3),
+          f"новый год: январское — в январе, битое время — в журнале прохода: rc {done.returncode}, {rows} {done.stderr[-200:]}")
 
 
 def main() -> int:

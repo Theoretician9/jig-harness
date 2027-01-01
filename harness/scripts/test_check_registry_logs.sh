@@ -31,6 +31,10 @@
 #   4. установка 40 суток назад — тот же отсутствующий журнал уже претензия;
 #   5. штампа нет вовсе — демоны на этой машине не ставились (стенд поезда:
 #      crontab подставной), журналы не судятся, и это названо строкой;
+#   9. задание, которое режим харнеса не пускает, журнала не пишет: прежний стирает уборка
+#      по сроку — не претензия; тот же журнал в режиме, где задание идёт, — претензия;
+#   10. месячный демон между запусками: журнал старше срока хранения уборка стёрла, а
+#      планового запуска за этот срок не было — не претензия; был — претензия.
 #   6. каталог штампов в check-registry.py тот же, что STAMP_DIR установщика.
 #
 # Каталог штампов установщика подменяется HARNESS_INSTALL_STEPS_DIR, каталог
@@ -50,6 +54,10 @@ SRC="${CHECK_REGISTRY_SRC:-$ROOT/scripts/check-registry.py}"
 
 T=$(mktemp -d /tmp/proba-zhurnaly-reestra-XXXXXX)
 trap 'rm -rf "$T"' EXIT
+
+# Режим машины решал бы, какие журналы ждать: у стенда он свой, пустой.
+printf 'HARNESS_MODE=""\n' > "$T/conf-plain"
+export HARNESS_CONF="$T/conf-plain"
 
 FAIL=0
 ok()  { echo "  ✓ $1"; }
@@ -104,6 +112,8 @@ touch -d "40 days ago" "$T/steps-old/шаг_9.done"
 LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/empty.out" 2>&1
 sed -n 's/^.*журнал из реестра не найден на машине: \(.*\)$/\1/p' "$T/empty.out" > "$T/names"
+# Месячный демон вдали от своего числа претензией не назван, а журнал стенду нужен.
+grep -qxF project-revision.log "$T/names" || echo project-revision.log >> "$T/names"
 while IFS= read -r name; do : > "$T/logs-all/$name"; done < "$T/names"
 LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/live.out" 2>&1
@@ -215,6 +225,8 @@ else
         ok "3. свежая установка: «$RARE» ждёт первого запуска, «$FAST» — претензия"
     fi
 
+    # Запуск раз в неделю чаще срока хранения журнала; месячный — случай 10.
+    RARE="проба-восстановления.log"
     run_fresh "$T/steps-old" "$T/old.out"
     if claimed "$RARE" "$T/old.out"; then
         ok "4. установка 40 суток назад: «$RARE» — претензия"
@@ -278,6 +290,38 @@ elif claimed "product-health.log" "$T/gate-off.out"; then
     bad "8. PRODUCT_HEALTH_URL пуст, задание не ставится, а журнал product-health.log назван претензией"
 else
     ok "8. пустой PRODUCT_HEALTH_URL: журнала задания нет — не претензия; заданный — претензия"
+fi
+
+# ── 9. задание погашено режимом ─────────────────────────────────────────────
+printf 'HARNESS_MODE="хакатон"\n' > "$T/conf-mode"
+HARNESS_CONF="$T/conf-mode" LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
+    python3 "$T/live/scripts/check-registry.py" > "$T/mode.out" 2>&1
+if ! claimed "nightly-mutations.log" "$T/empty.out"; then
+    bad "9. условие не создано: без режима журнал nightly-mutations.log не назван"
+elif claimed "nightly-mutations.log" "$T/mode.out"; then
+    bad "9. режим не пускает nightly-mutations, а его журнал назван претензией"
+elif ! claimed "$FAST" "$T/mode.out"; then
+    bad "9. режим погасил и журнал идущего задания $FAST"
+else
+    ok "9. журнал погашенного режимом задания не претензия, идущего — претензия"
+fi
+
+# ── 10. месячный журнал между запусками ─────────────────────────────────────
+MONTHLY=$(python3 - "$T/live" <<'PY'
+import datetime, importlib.util, sys
+spec = importlib.util.spec_from_file_location("registry", sys.argv[1] + "/scripts/check-registry.py")
+registry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(registry)
+jobs = [{"имя": "monthly", "журнал": "monthly.log", "расписание": "0 9 1 * *"}]
+for day in (28, 5):
+    now = datetime.datetime(2026, 11, day, 12).timestamp()
+    print(day, sorted(registry.ждут_первого_запуска(jobs, {"monthly.log"}, now - 90 * 86400, now)), end=";")
+PY
+)
+if [ "$MONTHLY" = "28 ['monthly.log'];5 [];" ]; then
+    ok "10. месячный журнал: вдали от запуска не претензия, после запуска — претензия"
+else
+    bad "10. месячный журнал: вышло «$MONTHLY»"
 fi
 
 if [ "$FAIL" -ne 0 ]; then

@@ -102,6 +102,7 @@ model_task:
     - {kind: card, key: "extensions-watch:failed", why: "сбой расширения (RC != 0) — фраза «смотрю» обещает работу, которой ни у кого нет; волна 3", vid: [служебное]}
   harness/demons/heartbeat-watch.sh:
     - {kind: card, key: "heartbeat-watch:dead:*", why: "мёртвый демон поимённо — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "heartbeat-watch:guard-fell", why: "сторож команд падал — чинит смена; владельцу — о командах, прошедших без проверки, и когда карточка не легла или висит, а он падает снова"}
     - {kind: card, key: "heartbeat-watch:mass", why: "много мёртвых разом — одна причина, одна карточка; волна 1", vid: [авария]}
     - {kind: owner-only, why: "зелёная суточная сводка меток — пульс для сведения", vid: [отчёт]}
   harness/demons/limit-watch.sh:

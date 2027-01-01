@@ -277,7 +277,7 @@ def writers_only(shift: list, chain: list, shift_data: list) -> bool:
 
 
 def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple:
-    """Ворота круга → (итог, вершина судимого дерева). last — (имена, вершина, выборы веток)
+    """Ворота круга → (итог, вершина судимого дерева). last — (имена, вершина, вердикты веток)
     прошлого зелёного, но не влитого круга; None — первый круг или прошлый не зелёный целиком.
 
     Писатели карты и оркестратор двигают master каждые минуты, а круг ворот — 25–30 мин под
@@ -292,8 +292,8 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
         return gate_round(ctx, base, chain), tip
     judged_tip = last[1]
     # Выбор ветки судил прошлый круг; begin_attempt его обнулил, а итог должен его нести.
-    for entry, chosen in zip(chain, last[2]):
-        entry.report.fields["выбор"] = chosen
+    for entry, verdict in zip(chain, last[2]):
+        entry.report.fields.update(verdict)
     shift = shift_paths(ctx.project, judged_tip, tip)
     # Дерево не изменилось и вершина та же — ff ждал лок карты, master стоит: судить нечего.
     # Пустой сдвиг при новой вершине — master двинулся мимо дерева, это полный круг.
@@ -446,7 +446,8 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                         judged, held, judged_tip = result.green, result.rest + held, result.green[-1].tip
                         held_guilty = result.guilty + held_guilty
                     last = ([e.name for e in result.green], judged_tip,
-                            [e.report.fields["выбор"] for e in result.green])
+                            [{k: e.report.fields[k] for k in ("выбор", "зелёные", "судили_дерево")}
+                             for e in result.green])
                     continue
                 if map_busy:
                     raise MapLockBusy()

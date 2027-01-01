@@ -68,6 +68,10 @@ def build(limits):
 
 
 def main():
+    # Без доводов команда пишет: незнакомый ключ и --help не смеют сойти за полный проход.
+    if unknown := set(sys.argv[1:]) - {"--проверить"}:
+        print(f"ОТКАЗ: незнакомый ключ {' '.join(sorted(unknown))}, ничего не менялось; запуск — в шапке файла", file=sys.stderr)
+        return 2
     os.chdir(git(None, "rev-parse", "--show-toplevel"))
     text = dump_marks(build(Limits()))
     path = Path(MARKS)

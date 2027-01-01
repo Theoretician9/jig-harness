@@ -418,47 +418,89 @@ def case_door_codes(tmp: Path) -> None:
         check(f"S5·код {code}: недоставка — прогон проваленный (rc≠0)", rc != 0, said)
 
 
+def run_summary(stand: Path, unit_state: str, guard_log: str, prepare=lambda tree, log_dir: None) -> tuple[int, str, str]:
+    """Утренняя сводка при живых метках: (код, вывод, сказанное двери). prepare правит стенд до прогона."""
+    stand.mkdir()
+    tree = build_tree(stand, door_code=0)
+    log_dir, hb, tools = stand / "log", stand / "hb", stand / "bin"
+    for folder in (log_dir, hb, tools):
+        folder.mkdir()
+    passport(stand / "install.conf", tree, log_dir, hb)
+    with open(stand / "install.conf", "a", encoding="utf-8") as fh:
+        fh.write('TG_CHANNEL_VARIANT="B"\n')
+    (stand / "harness.conf").write_text('HEARTBEAT_PERIODS="alpha:10"\n', encoding="utf-8")
+    for mark in (".install-stamp", "alpha"):
+        (hb / mark).touch()
+    systemctl = tools / "systemctl"
+    systemctl.write_text(f"#!/bin/sh\necho {unit_state}\n", encoding="utf-8")
+    systemctl.chmod(0o755)
+    if guard_log:
+        (log_dir / "guard_exceptions.log").write_text(guard_log, encoding="utf-8")
+    prepare(tree, log_dir)
+    env = base_env(stand) | {"HARNESS_INSTALL_CONF": str(stand / "install.conf"),
+                             "HARNESS_CONF": str(stand / "harness.conf")}
+    env["PATH"] = f"{tools}:{env['PATH']}"
+    rc, out = run(["bash", str(tree / "harness" / "demons" / "heartbeat-watch.sh")], env)
+    door = stand / "door-calls.log"
+    return rc, out, door.read_text(encoding="utf-8") if door.is_file() else ""
+
+
 def case_summary_kind(tmp: Path) -> None:
     """S7: вид сводки судит вся сводка: «⚠» при живых демонах — авария, а не отчёт под капот."""
     print("— S7: беда в сводке при живых метках уходит аварией, спокойная — отчётом —")
     slow, door, fall = (json.dumps({"ts": 1.5, "reason": reason, "detail": '"reason": "сторож не успел"'}, ensure_ascii=False)
                         for reason in ("сторож не успел", "дверь: удаление данных", "исключение внутри сторожа"))
+    empty, garbled = (json.dumps({"ts": 1.5, "reason": "битый JSON на stdin", "detail": f"беда; на входе байт: {size}"},
+                                 ensure_ascii=False) for size in (0, 70))
+    unread = json.dumps({"ts": 1.5, "reason": "исключение в сторож чтения секретов", "detail": "беда"}, ensure_ascii=False)
     for name, unit_state, guard_log, want, phrase in (
             ("спокойная", "active", "", "отчёт", "НЕ active"),
             ("диспетчер не active", "failed", "", "авария", "НЕ active"),
-            ("сторож команд падал", "active", "сбой 1\nсбой 2\n", "авария", "сторож команд падал 2"),
+            ("сторож команд падал", "active", "сбой 1\nсбой 2\n", "отчёт", "сторож команд"),
+            ("сторож пропустил без суда", "active", f"{garbled}\n{unread}\n{fall}\n{empty}\n", "авария", "без проверки: 2"),
             ("сторож не успел", "active", f"{slow}\n{slow}\n{door}\n", "отчёт", "сторож команд"),
-            ("сторож падал и не успел", "active", f"{slow}\n{fall}\n{door}\n", "авария", "сторож команд падал 1 раз")):
+            ("сторож падал и не успел", "active", f"{slow}\n{fall}\n{door}\n", "отчёт", "сторож команд")):
         stand = tmp / ("s7-" + name.replace(" ", "-"))
-        stand.mkdir()
-        tree = build_tree(stand, door_code=0)
-        log_dir, hb, tools = stand / "log", stand / "hb", stand / "bin"
-        for folder in (log_dir, hb, tools):
-            folder.mkdir()
-        passport(stand / "install.conf", tree, log_dir, hb)
-        with open(stand / "install.conf", "a", encoding="utf-8") as fh:
-            fh.write('TG_CHANNEL_VARIANT="B"\n')
-        (stand / "harness.conf").write_text('HEARTBEAT_PERIODS="alpha:10"\n', encoding="utf-8")
-        for mark in (".install-stamp", "alpha"):
-            (hb / mark).touch()
-        systemctl = tools / "systemctl"
-        systemctl.write_text(f"#!/bin/sh\necho {unit_state}\n", encoding="utf-8")
-        systemctl.chmod(0o755)
-        if guard_log:
-            (log_dir / "guard_exceptions.log").write_text(guard_log, encoding="utf-8")
-        env = base_env(stand) | {"HARNESS_INSTALL_CONF": str(stand / "install.conf"),
-                                 "HARNESS_CONF": str(stand / "harness.conf")}
-        env["PATH"] = f"{tools}:{env['PATH']}"
-        rc, out = run(["bash", str(tree / "harness" / "demons" / "heartbeat-watch.sh")], env)
-        door = stand / "door-calls.log"
-        said = door.read_text(encoding="utf-8") if door.is_file() else ""
+        rc, out, said = run_summary(stand, unit_state, guard_log)
         detail = f"rc={rc}; дверь: {said[:500]}; вывод: {out[-300:]}"
         check(f"S7·{name}: условие создано — «{phrase}» {'нет' if want == 'отчёт' else 'есть'} в вести",
               "Утренняя сводка" in said and (phrase in said) == (want == "авария"), detail)
         if "не успел" in name:
             check(f"S7·{name}: смене — числом в журнале, владельцу — ни слова",
                   f"сторож команд: не успел за срок {guard_log.count(slow)} раз" in out and "не успел" not in said, detail)
+        falls = {"сторож команд падал": 2, "сторож пропустил без суда": 4, "сторож падал и не успел": 1}.get(name, 0)
+        calls = stand / "writer-calls.jsonl"
+        cards = [row for row in (calls.read_text(encoding="utf-8").splitlines() if calls.is_file() else [])
+                 if "heartbeat-watch:guard-fell" in row and "--resolve" not in row]
+        check(f"S7·{name}: карточка смене — {'одна, с числом падений' if falls else 'нет'}",
+              [f"падал {falls} раз" in row for row in cards] == ([True] if falls else []), f"{cards}; {detail}")
+        check(f"S7·{name}: имени журнала владельцу нет", "guard_exceptions" not in said, detail)
         check(f"S7·{name}: --вид {want}", said.count("--вид ") == 1 and f"--вид {want}" in said, detail)
+
+
+def case_guard_card_unheard(tmp: Path) -> None:
+    """S8: карточка о падениях сторожа не легла или висит с прошлой сводки — говорит владельцу сама сводка."""
+    print("— S8: о падениях сторожа команд узнаёт владелец, если карточка смене не сработала —")
+    key, fall = "heartbeat-watch:guard-fell", "сбой 1\nсбой 2\n"
+
+    def refuse(tree: Path, _log_dir: Path) -> None:
+        (tree / "scripts" / "alert-task.py").write_text(
+            "import sys\nsys.exit(5 if sys.argv[1] == '--key' else 0)\n", encoding="utf-8")
+
+    def journal(event: str):
+        return lambda _tree, log_dir: (log_dir / JOURNAL).write_text(
+            json.dumps({"ключ": key, "событие": event}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    for name, guard_log, prepare, want in (
+            ("карточка не легла", fall, refuse, "карточка смене не завелась"),
+            ("карточка висит, сторож падает", fall, journal("заведена"), "карточка смены о прошлых падениях ещё открыта"),
+            ("карточка погашена, падение новое", fall, journal("зелёное"), ""),
+            ("карточка висит, падений нет", "", journal("заведена"), "")):
+        rc, out, said = run_summary(tmp / ("s8-" + name.replace(" ", "-")), "active", guard_log, prepare)
+        detail = f"rc={rc}; дверь: {said[:500]}; вывод: {out[-300:]}"
+        check(f"S8·{name}: владельцу — {'аварией, с числом' if want else 'ни слова'}",
+              (f"сторож команд падал 2 раз, а {want}" in said and "--вид авария" in said) if want
+              else "Утренняя сводка" in said and "сторож команд" not in said and "--вид отчёт" in said, detail)
 
 
 def main() -> int:
@@ -471,7 +513,7 @@ def main() -> int:
         tmp_path = Path(tmp).resolve()
         for case in (case_selftest_stays_in_stand, case_resolve_names_outside_table,
                      case_threshold_multiplier, case_failing_last_run, case_shipped_legal_codes,
-                     case_door_codes, case_summary_kind):
+                     case_door_codes, case_summary_kind, case_guard_card_unheard):
             try:
                 case(tmp_path)
             except Exception as exc:  # noqa: BLE001 — упавший стенд — неудача пробы, а не зелёный

@@ -14,6 +14,7 @@
 Прогон (только фоном):
     python3 scripts/test_copy_layer.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -189,7 +190,7 @@ def probe_spec_section(stand: Path):
     rc, out = py("import copy_layer\nprint('claims', copy_layer.check_specs())\nprint('names', copy_layer.registry_names())",
                  env_for(stand))
     check(rc == 0 and "claims []" in out, f"раздел «реестры» copy-layer.yaml сходится с реестрами пакета: {out.strip()[-300:]}")
-    for name in ("journals", "retention", "stack", "owner-senders", "mechanisms", "consent-kinds", "secret-doors"):
+    for name in ("journals", "retention", "stack", "owner-senders", "mechanisms", "consent-kinds", "secret-doors", "signals"):
         check(f"'{name}'" in out, f"раздел «реестры» объявляет {name}")
     bad = write(stand / "bad-spec.yaml", """\
         места: []
@@ -282,6 +283,28 @@ def probe_owner_senders_readers(stand: Path):
                  "print('card', 'c2w2a:card' in exact, 'pkg', 'disk-cleanup:full' in exact)", env)
     check(rc == 0 and "card True pkg False" in out,
           f"report-digest: ключ-карточка слоя виден, запись файла заменяет пакетную: {out.strip()[-300:]}")
+
+
+def probe_signals_reader(stand: Path):
+    # Поломка, что оставит зелёной: слой читается, но запись без причины тоже пропускает файл, или запись
+    # об одном факте закрывает все — ловят второй и третий замеры.
+    root = stand / "root"
+    # Слова берутся из реестра: вписанные сюда, они сделали бы судьёй саму пробу.
+    signals = yaml.safe_load((CONFIG / "signals.yaml").read_text(encoding="utf-8"))["признаки"][:2]
+    both = [signal["факт"] for signal in signals]
+    write(root / "scripts" / "own_judge.py", "".join(f"print({signal['маркеры'][0]!r})\n" for signal in signals))
+
+    def red(name: str, entry: str) -> list:
+        layer = write(stand / name / "signals.local.yaml", f"пересказчики:\n  - {{файл: scripts/own_judge.py, {entry}}}\n")
+        _, out = run([sys.executable, str(HERE / "check-signals.py"), "--корень", str(root)],
+                     env_for(stand, HARNESS_COPY_LAYER_DIR=str(layer.parent)))
+        return [fact for fact in both if f"own_judge.py: судит о факте «{fact}»" in out]
+    got = red("both", f"факты: {json.dumps(both, ensure_ascii=False)}, причина: проба")
+    check(got == [], f"check-signals: файл копии, вписанный в слой с причиной, не красный: {got}")
+    got = red("one", f"факты: {json.dumps(both[:1], ensure_ascii=False)}, причина: проба")
+    check(got == both[1:], f"check-signals: запись об одном факте другой не закрывает: {got}")
+    got = red("mute", f"факты: {json.dumps(both, ensure_ascii=False)}")
+    check(got == both, f"check-signals: запись слоя без причины не действует: {got}")
 
 
 # Дом — /dev/null: настройки и список игнора машины не читаются.
@@ -703,19 +726,26 @@ def probe_door_lets_carried(stand: Path):
 
 
 def main() -> int:
+    only = sys.argv[2] if sys.argv[1:2] == ["--случай"] and len(sys.argv) == 3 else ""
+    ran = 0
     with tempfile.TemporaryDirectory(prefix="copy-layer-probe-") as tmp:
         stand = Path(tmp)
         for probe in (probe_gate_sees_layer, probe_events_sees_layer, probe_merge_by_id, probe_real_package_registry,
                       probe_bad_layer_is_loud, probe_selftest_without_door, probe_spec_section, probe_carriers,
-                      probe_retention_reader, probe_stack_readers, probe_owner_senders_readers, probe_protected_ids,
+                      probe_retention_reader, probe_stack_readers, probe_owner_senders_readers, probe_signals_reader, probe_protected_ids,
                       probe_cleanup_term, probe_unreadable_layer, probe_costly_layer,
                       probe_carry_keeps_limit, probe_carry,
                       probe_carry_mechanisms, probe_update_moves_records,
                       probe_secret_doors, probe_consent_kinds, probe_door_lets_carried):
+            if only not in probe.__name__:
+                continue
+            ran += 1
             try:
                 probe(stand / probe.__name__)
             except Exception as error:  # проба не должна прятать падение одной проверки за трейсбеком
                 check(False, f"{probe.__name__}: {type(error).__name__}: {error}")
+    if not ran:
+        check(False, f"случая «{only}» нет")
     print(f"КРАСНЫЙ: провалов {len(FAILS)}" if FAILS else "зелёный")
     return 1 if FAILS else 0
 

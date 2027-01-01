@@ -51,6 +51,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -332,6 +333,48 @@ class CodeIndex:
         return False
 
 
+class Reads(NamedTuple):
+    """Что читает проверка, по разбору её кода: closure — её код (она сама, вызываемые, их части), files — все
+    названные файлы, unnamed — closure читает и не названное (обход каталога, git, путь из переменной)."""
+    closure: list
+    files: set
+    unnamed: bool
+
+
+def input_reader(root: Path, sc, own_files: set, hubs: frozenset = frozenset()):
+    """Функция «файл проверки → Reads» по дереву root: один разбор у ключа кэша и у зачёта поезда.
+
+    hubs — общие узлы, чей код не раскрывается: gates.sh называет все проверки, и назвавший его читал бы всё.
+    Даёт их тот, кто правку самих узлов судит отдельно."""
+    train = load_yaml(str(root / TRAIN)) if (root / TRAIN).is_file() else {}
+    depth = max(AUTO_DEPTH, train.get("выбор_глубина_вызовов", sc.DEFAULT_CALL_DEPTH))
+    probes = train.get("входы_проб") or {}
+    graph = sc.call_graph(root, own_files, depth, set(hubs))
+    index = CodeIndex(root, sc)
+    by_base: dict[str, list] = {}
+    for rel in tree_files(str(root)):
+        by_base.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
+
+    def reads(own: str) -> Reads:
+        closure = [own, *sorted(set(graph.get(own, ())) - hubs)]
+        # Часть точки входа — её код: что часть называет литералом, то читает и проверка.
+        closure += [p for f in closure for p in (str(q.relative_to(root)) for q in sc.demon_parts.parts_of(root, f))
+                    if p not in closure]
+        files = set(closure) | {s for s in sc.selftest_names(own) if (root / s).is_file()}
+        files |= expand_inputs(probes.get(own), str(root))
+        unnamed = False
+        for rel in closure:
+            tails, reads_unnamed = index.scan(rel)
+            unnamed = unnamed or reads_unnamed
+            for tail in tails:
+                files |= {f for f in by_base.get(tail.rsplit("/", 1)[-1], ()) if f == tail or f.endswith("/" + tail)}
+        # Проба называет точку входа демона, а исполняет и его части: их правка меняет ключ.
+        files |= {str(p.relative_to(root)) for f in list(files) for p in sc.demon_parts.parts_of(root, f)}
+        return Reads(closure, files, unnamed)
+
+    return reads
+
+
 def auto_lines(root: Path, sc, checks: list):
     """(имя, файл, вердикт) на каждую разобранную проверку gates.sh."""
     hasher = Hasher()
@@ -342,17 +385,9 @@ def auto_lines(root: Path, sc, checks: list):
         for check in checks:
             yield check.name, sc.check_file(check.words), f"NOAUTO {err}"
         return
-    train = load_yaml(str(root / TRAIN)) if (root / TRAIN).is_file() else {}
-    depth = max(AUTO_DEPTH, train.get("выбор_глубина_вызовов", sc.DEFAULT_CALL_DEPTH))
-    probes = train.get("входы_проб") or {}
     judge = judge_digest(str(root), hasher)
     slice_env, reason = slice_digest(str(root), hasher)
-    own_files = {sc.check_file(c.words) for c in checks} - {None}
-    graph = sc.call_graph(root, own_files, depth)
-    index = CodeIndex(root, sc)
-    by_base: dict[str, list] = {}
-    for rel in tree_files(str(root)):
-        by_base.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
+    reads = input_reader(root, sc, {sc.check_file(c.words) for c in checks} - {None})
     tree: list = []
     for check in checks:
         own = sc.check_file(check.words)
@@ -367,20 +402,7 @@ def auto_lines(root: Path, sc, checks: list):
         elif slice_env is None:
             verdict = f"NOAUTO {reason}"
         else:
-            closure = [own, *sorted(graph.get(own, ()))]
-            # Часть точки входа — её код: что часть называет литералом, то читает и проверка.
-            closure += [p for f in closure for p in (str(q.relative_to(root)) for q in sc.demon_parts.parts_of(root, f))
-                        if p not in closure]
-            files = set(closure) | {s for s in sc.selftest_names(own) if (root / s).is_file()}
-            files |= expand_inputs(probes.get(own), str(root))
-            wide = False
-            for rel in closure:
-                tails, reads_unnamed = index.scan(rel)
-                wide = wide or reads_unnamed
-                for tail in tails:
-                    files |= {f for f in by_base.get(tail.rsplit("/", 1)[-1], ()) if f == tail or f.endswith("/" + tail)}
-            # Проба называет точку входа демона, а исполняет и его части: их правка меняет ключ.
-            files |= {str(p.relative_to(root)) for f in list(files) for p in sc.demon_parts.parts_of(root, f)}
+            closure, files, wide = reads(own)
             if wide and not tree:
                 tree.append(tree_identity(str(root), hasher))
             if wide and tree[0] is None:

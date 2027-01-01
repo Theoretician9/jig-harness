@@ -121,13 +121,17 @@ print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v 
 }
 
 train_reuse_green() { # $1=каталог скриптов среза $2=журнал ворот $3=выбор через |
-    local root hours found credited reusable
+    local root hours found credited reusable pkg=()
     root=$(dirname "$1"); TRAIN_REUSED=0 TRAIN_TO_RUN=$3
     hours=$(train_reuse_hours "$root")
-    # Очередь пишет пропущенную карантином в свой выбор без красной: из её итога такое имя не зелёное.
+    # Имя под карантином среза судит его запись, а негодна она — прогон, не прошлое зелёное.
     reusable=$(judge_names_minus "$3" "$JUDGE_MARKED")
-    [ -n "$hours" ] && [ -n "$reusable" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
-        "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$reusable" 2>>"$2")
+    # «Здесь» судит живую машину: вчерашнее зелёное за её сегодняшнее состояние не ручается.
+    reusable=$(runner_split_names "$root/harness/config/runner.yaml" "$reusable" | sed -n 2p)
+    [ -z "$TRAIN_SLICE_PACKAGE" ] || pkg=("${PACKAGE_DIR:-}" "$TRAIN_SLICE_PACKAGE")
+    # Разбор входов на занятой машине шёл полчаса: не уложился — зачёта нет, гонится весь выбор.
+    [ -n "$hours" ] && [ -n "$reusable" ] && found=$(timeout --kill-after=10 "${TRAIN_REUSE_LIMIT_SEC:-300}" python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
+        "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$reusable" ${pkg[@]+"${pkg[@]}"} 2>>"$2")
     [ -n "${found:-}" ] || return 0
     credited=${found#* }
     TRAIN_REUSED=$(printf '%s' "$credited" | tr '|' '\n' | grep -c .)
@@ -201,7 +205,7 @@ print("|".join(n for n in names if n not in here))' "$1" "$2"
 # а убитый клиент (143 — красная 6г гасит ворота хода) — это отказ хода, не недоступный runner
 # (21.12: такой выбор шёл здесь 2 ч при load 11–16, поезд ждал его ради уже решённого отказа).
 train_selection_on_runner() { # $1=каталог скриптов $2=журнал $3=имена через | $4=потолок, с → 0/1/2
-    local split here there out answer code stage_rc=0 here_rc=0 nachalo stages pkg=()
+    local split here there out answer code stage_rc=0 here_rc=0 here_pid="" nachalo stages pkg=()
     split=$(runner_split_names "$(dirname "$1")/harness/config/runner.yaml" "$3") || return 2
     here=$(printf '%s\n' "$split" | sed -n 1p) there=$(printf '%s\n' "$split" | sed -n 2p)
     [ -n "$there" ] || { judge_run_named "$1" "$2" "$3" --всё "$4"; return; }
@@ -211,9 +215,17 @@ train_selection_on_runner() { # $1=каталог скриптов $2=журна
     stages=$(python3 -I -c 'import json, sys
 print(json.dumps([{"имя": "выбор", "имена": sys.argv[1].split("|"), "потолок_с": int(float(sys.argv[2]))}], ensure_ascii=False))' "$there" "$4")
     [ -z "$TRAIN_SLICE_PACKAGE" ] || pkg=(--пакет "$TRAIN_SLICE_PACKAGE")
+    # «Здесь» — рядом с runner, а не после него. Автовходы выключены: ключ кэша по ним разбирает всё дерево
+    # минутами, дольше самих проверок, а состояния машины, которое они судят, в нём нет.
+    if [ -n "$here" ]; then
+        GATES_AUTO_INPUTS=0 timeout --kill-after=30 "$4" bash "$1/gates.sh" --только "$here" --всё \
+            > "$out/здесь.log" 2>&1 < /dev/null & here_pid=$!
+    fi
     answer=$(python3 -I "$SCRIPTS_REAL/remote-run.py" ворота --основа "$TRAIN_SLICE_PROJECT" \
              --предмет "$TRAIN_SLICE_PROJECT" --база "$TRAIN_PREV_PROJECT" --ступени "$stages" \
              --итог-в "$out" ${pkg[@]+"${pkg[@]}"} 2>>"$2"); code=$?
+    # Без итога runner «здесь» ничего не решает: timeout передаёт сигнал всей своей группе.
+    [ "$code" = 0 ] || [ -z "$here_pid" ] || { kill "$here_pid"; wait "$here_pid"; } 2>/dev/null
     case "$code" in
         0) stage_rc=$(printf '%s' "$answer" | python3 -I -c 'import json, sys
 steps = [s for s in json.load(sys.stdin).get("ступени", []) if s.get("имя") == "выбор"]
@@ -224,8 +236,9 @@ print(steps[0].get("код", 1) if steps else 1)')
             judge_run_named "$1" "$2" "$3" --всё "$4"; return ;;
         *) say "клиент runner вышел с кодом $code — выбор среза здесь не перегоняется"; return 2 ;;
     esac
-    if [ -n "$here" ]; then
-        timeout --kill-after=30 "$4" bash "$1/gates.sh" --только "$here" --всё >> "$2" 2>&1 < /dev/null; here_rc=$?
+    if [ -n "$here_pid" ]; then
+        wait "$here_pid"; here_rc=$?
+        cat "$out/здесь.log" >> "$2"
         case "$here_rc" in 124|137) return 2 ;; esac
     fi
     judge_parse_output "$2" "$nachalo" "$(( stage_rc != 0 ? stage_rc : here_rc ))"

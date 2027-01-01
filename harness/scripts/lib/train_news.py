@@ -53,7 +53,8 @@ def say_refusal(ctx, text: str) -> bool:
 
 def untold_overruns(ctx) -> list[str]:
     """Вести о превышении срока, ещё не сказанные владельцу. Живут в журнале, а не в памяти хода:
-    весть убитого хода говорит следующий заход."""
+    весть убитого хода говорит следующий заход. Выпуск вышел — владельцу делать нечего: разбивка по
+    стадиям остаётся в журнале и в карточке смены. Тег в записи хода есть только у вышедшего."""
     texts: list[str] = []
     for row in train_journal.rows(ctx.journal):
         if row.get("src") != SRC:
@@ -62,11 +63,13 @@ def untold_overruns(ctx) -> list[str]:
             texts = []
         elif row["data"].get(OVERRUN_NEWS):
             texts.append(row["data"][OVERRUN_NEWS])
+        elif row.get("event") == "train.day" and row["data"].get("тег"):
+            texts = []
     return texts
 
 
 def say_overruns(ctx) -> None:
-    """Превышения, о которых отказ хода не сказал: выпуск вышел, везти нечего, весть отказа — повтор
+    """Превышения, о которых отказ хода не сказал: везти нечего, весть отказа — повтор
     или прошлый ход убит."""
     overruns = untold_overruns(ctx)
     for text in overruns:

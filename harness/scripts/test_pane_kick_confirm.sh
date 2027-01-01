@@ -49,6 +49,8 @@ T=$(mktemp -d)
 export TMUX_TMPDIR="$T/tmux"
 mkdir -p "$TMUX_TMPDIR" "$T/bin" "$T/broken-capture"
 unset TMUX
+# Команду панели tmux отдаёт оболочке из SHELL; sh крона держит её ребёнком, и дверь видит «не агент».
+export SHELL="$BASH"
 cleanup() { tmux kill-server >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 

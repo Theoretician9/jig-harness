@@ -730,13 +730,16 @@ def case_kinds_here_split(tmp: Path) -> None:
     # Поломка: имя «здесь» уехало на runner или не гонится вовсе (разбиение теряет локальную часть);
     # строки gate.check runner смешаны со здешними (§5.2).
     print("(к3) RUNNER_KINDS=ворота: имя из runner.yaml→здесь гонится локально")
-    s = RunnerStand(tmp / "к3", kinds="ворота")
+    s = RunnerStand(tmp / "к3", kinds="ворота",
+                    answers=[{"ступени": {"выбор": {"код": 0, "вывод": f"  ок · {THERE_NAME} — стенд\n"}}}])
     branch, tip = branch_with(s, "k3", {"scripts/node_lib.py": GREEN_CHANGE.format("к3"),
                                         "scripts/probe_other.py": "print('вторая, правка')\n"})
     package_head = s.sha("HEAD", s.pkg)
     code, data, _ = s.queue(branch, "--json")
     check("(к3) стенд: выбор назвал обе пробы", True,
           {THERE_NAME, HERE_NAME} <= set(data.get("выбор") or []))
+    # Поломка: зелёные второго сервера или здешней части в итог не попали — поезд гонит их заново.
+    check("(к3) зелёные обеих частей названы в итоге", [THERE_NAME, HERE_NAME], data.get("зелёные"))
     jobs = s.received()
     steps = jobs[0].get("ступени", []) if jobs else []
     check("(к3) задание: ступени pre-commit и выбор, имена выбора без «здесь»",

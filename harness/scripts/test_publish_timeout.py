@@ -369,8 +369,9 @@ def case_slow_talker_not_killed(root: Path) -> None:
           [m.startswith("Поезд не ушёл") and "при сроке" in m and "6г 7 с" in m for m in s.said()])
 
 
-def case_slow_release_keeps_news(root: Path) -> None:
-    # Поломка: превышение срока при вышедшем выпуске молчит или теряет разбивку по стадиям.
+def case_slow_release_overrun_under_hood(root: Path) -> None:
+    # Поломка: о сроке вышедшего выпуска пишут владельцу, хотя делать ему нечего; разбивка по стадиям
+    # не дошла до журнала поезда.
     s, _, _, marks = hang_stand(root, "медленный-выпуск")
     step = {"v": 1, "ts": "2026-12-16T00:00:00+05:00", "src": "scripts/publish.sh", "event": "train.step",
             "outcome": "ok", "data": {"состояние": "выпущен", "тег": "v0.2.0", "срез_проекта": s.s2,
@@ -380,9 +381,10 @@ def case_slow_release_keeps_news(root: Path) -> None:
         SLOW_TALKER.format(marks=marks, journal=s.logs / "release-train.jsonl", ticks=4 * LIMIT), encoding="utf-8")
     go_timed(s)
     said = s.said()
-    check("медленный-выпуск: весть о выпуске и весть о сроке с разбивкой", (2, 1, 1),
-          (len(said), sum(m.startswith("Выпуск v0.2.0") for m in said),
-           sum("при сроке" in m and "6г 7 с" in m for m in said)))
+    check("медленный-выпуск: владельцу — только весть о выпуске", [True],
+          [m.startswith("Выпуск v0.2.0") for m in said])
+    check("медленный-выпуск: разбивка по стадиям — в журнале поезда", [7],
+          [r["data"].get("стадии", {}).get("6г") for r in s.rows("train.overrun")])
 
 
 def case_template_train_key(root: Path) -> None:
@@ -623,7 +625,7 @@ def case_typical_ceiling_key(root: Path) -> None:
 
 CASES = (case_hang_group_killed, case_timeout_tag_on_remote, case_timeout_branch_without_tag,
          case_timeout_push_not_landed, case_timeout_old_tag_not_release, case_timeout_remote_hangs,
-         case_escaped_pipe_holder, case_slow_talker_not_killed, case_slow_release_keeps_news,
+         case_escaped_pipe_holder, case_slow_talker_not_killed, case_slow_release_overrun_under_hood,
          case_template_train_key,
          case_tag_on_public_head, case_tag_ancestor_ok, case_tag_not_ancestor_refused,
          case_tag_version_mismatch_refused, case_tag_remote_existing_not_moved,

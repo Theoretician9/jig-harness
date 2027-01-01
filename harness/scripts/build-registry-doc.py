@@ -231,6 +231,10 @@ def собрать(записи: list, задания: list) -> str:
 
 
 def main() -> int:
+    # Без доводов команда пишет: незнакомый ключ и --help не смеют сойти за полный проход.
+    if unknown := set(sys.argv[1:]) - {"--печать", "--проверить"}:
+        print(f"ОТКАЗ: незнакомый ключ {' '.join(sorted(unknown))}, ничего не менялось; запуск — в шапке файла", file=sys.stderr)
+        return 2
     записи = yaml.load(РЕЕСТР.read_text(encoding="utf-8"), Loader=LOADER)["механизмы"]
     задания = yaml.safe_load(ЗАДАНИЯ.read_text(encoding="utf-8"))["задания"]
     текст = собрать(записи, задания)

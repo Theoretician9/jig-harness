@@ -606,7 +606,7 @@ def cards_and_lock_cases() -> None:
     lay_rollback(project, back, archive)
     update._commit_rollback("b" * 40, "a" * 40, back, laid=laid)
     check("п3) два коммита: откат без карточек, карточки следом",
-          ["Откат укладки bbbbbbb → aaaaaaa: карточки помощников", "Откат укладки bbbbbbb → aaaaaaa", "Укладка с карточками"],
+          ["Откат укладки bbbbbbb → aaaaaaa: карточки и документы", "Откат укладки bbbbbbb → aaaaaaa", "Укладка с карточками"],
           git(project, "log", "-3", "--format=%s").stdout.splitlines())
     check("п3) карточка чиста", [], dirty(project, [card]))
 
