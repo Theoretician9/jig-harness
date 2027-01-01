@@ -115,10 +115,11 @@ class Stand:
         self.repo = base / "проект"
         write(self.repo, FILES)
         (self.repo / "scripts/lib").mkdir(parents=True, exist_ok=True)
-        shutil.copy(CACHE_PY, self.repo / "scripts/gates_cache.py")
-        shutil.copy(CHECK_LIB, self.repo / "scripts/lib/gates_check.sh")
         for rel in COPIED:
             shutil.copy(ROOT / rel, self.repo / rel)
+        # Предметы под мутацией — последними: gates_cache.py едет и импортом из COPIED.
+        shutil.copy(CACHE_PY, self.repo / "scripts/gates_cache.py")
+        shutil.copy(CHECK_LIB, self.repo / "scripts/lib/gates_check.sh")
         git(self.repo, "init", "-q")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "база")

@@ -26,7 +26,10 @@ import os
 import re
 import sys
 
-КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = str(project_root(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 КАТАЛОГИ = ('scripts', 'harness')  # scripts обходится рекурсивно, hooks внутри
 ЗАГРУЗЧИК = os.path.join('scripts', 'lib', 'config.sh')
 
@@ -45,7 +48,6 @@ import sys
 
 
 
-sys.path.insert(0, os.path.join(КОРЕНЬ, "scripts", "lib"))
 from config import katalog_paketa  # noqa: E402 — один искатель пакета: срез поезда, STARTER_DIR, конвенция
 
 

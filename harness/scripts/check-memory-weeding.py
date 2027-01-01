@@ -37,8 +37,9 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as forms  # noqa: E402
+from roots import project_root  # noqa: E402
 
-ROOT = Path(os.environ.get("MEMORY_WEEDING_ROOT") or Path(__file__).resolve().parent.parent)
+ROOT = Path(os.environ.get("MEMORY_WEEDING_ROOT") or project_root(Path(__file__).resolve().parent.parent))
 LAYERS = Path(os.environ.get("MEMORY_LAYERS") or ROOT / "harness" / "config" / "memory-layers.yaml")
 STAGED = "--staged" in sys.argv[1:]
 BASE = "HEAD" if STAGED else "HEAD~"

@@ -19,6 +19,8 @@
   г12 новая вершина — тот же коммит с правкой (--amend): не принята за слитую;
   г13 прежняя вершина ждёт rb-веткой — новая подаётся после её итога;
   г14 ручной подаче, чью заявку сняла отметка, сказано об отметке, а не о стоящей очереди;
+  г15 отказ отметки — толчок смене тем же ходом, один на вершину; занятой панели досылается;
+  г16 отказанные отметки, о которых смене не сказано, — один толчок за ход, а не по толчку на отметку;
   в1 код 4: помеха стоит — ветка лежит, ворота зря не идут; помеха ушла — возврат и слияние сами;
   в2 код 4 больше предела возвратов — обычный отказ; красные ворота и конфликт не возвращаются;
   в3 слиятель дважды умер на заявке — она судится одна; умер и на одной — итог 6;
@@ -51,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_queue as mq  # noqa: E402
+import test_merge_queue_red_master as red_master  # noqa: E402
 
 READY = "готовы"
 STALL_KEY = "--key=merge-queue:drought"
@@ -173,6 +176,71 @@ def case_ready_red(tmp: Path) -> None:
     seen = trees.read_text(encoding="utf-8") if trees.exists() else ""
     mq.check("г4: ветка без дерева слита, дерево заведено службой", ("a.txt-g4b\n", True),
              (s.read("a.txt"), "/q-g4b" in seen))
+
+
+def shift_pane(s: mq.Stand) -> tuple:
+    """Панель смены стенда: (прочитать толчки, файл «панель занята»)."""
+    log, busy = s.logs / "pane-calls.log", s.logs / "pane-busy"
+    mq.Stand.write(s.proj, "scripts/lib/config.sh", "konf_zagruzit() { TMUX_SESSION=стенд; }\n")
+    mq.Stand.write(s.proj, "scripts/lib/pane.sh", red_master.PANE_STUB.format(log=log, busy=busy))
+    return (lambda: [x for x in log.read_text(encoding="utf-8").split("\0") if x] if log.exists() else []), busy
+
+
+def case_ready_refusals_one_kick(tmp: Path) -> None:
+    # Поломка: толчок на каждую отметку. Старые отказы после обновления идут шквалом, а занятая панель держит
+    # дежурного до минуты на отметку, и годные ветки не подаются.
+    print("г16) старые отказанные отметки — один толчок за ход")
+    s = stand(tmp, "g16", MERGE_QUEUE_PRESUBMIT="1")
+    told, busy = shift_pane(s)
+    busy.touch()
+    branches = [helper(s, name, "c.txt")[0] for name in ("g16a", "g16b", "g16c")]
+    for branch in branches:
+        s.queue(branch, "--готова")
+    for name in mq.mq_names(s, READY):
+        path = mq.mq_dir(s, READY) / name
+        mark = {key: value for key, value in mq.read_json(path).items() if key != "сказано"}
+        write_json(path, {**mark, "причина": f"старый отказ {mark['ветка']} " + "слово " * 400})
+    duty(s)
+    mq.check("г16: панель занята — одна попытка за ход", 1, len(told()))
+    busy.unlink()
+    duty(s)
+    last = (told() or [""])[-1]
+    mq.check("г16: один толчок на все, каждый отказ назван", (2, [True] * 3),
+             (len(told()), [f"старый отказ {branch}" in last for branch in branches]))
+    mq.check("г16: толчок короткий", True, len(last) < 1500)
+    duty(s)
+    mq.check("г16: отданы — тишина", 2, len(told()))
+
+
+def case_ready_refusal_told(tmp: Path) -> None:
+    # Поломка: отказ лежит в отметке и в карточке под потолком, смена узнаёт о нём через полдня; весть
+    # уходит каждым ходом дежурного; занятая панель её теряет.
+    print("г15) отказ отметки — весть смене сразу, одна на вершину")
+    s = stand(tmp, "g15", MERGE_QUEUE_PRESUBMIT="1")
+    told, busy = shift_pane(s)
+    busy.touch()
+    branch, where, _ = helper(s, "g15", "c.txt")
+    s.queue(branch, "--готова")
+    s.change(s.proj, "c.txt", "master\n", "спорная правка")
+    duty(s)
+    first = told()
+    mq.check("г15: отказ — весть тем же ходом, названы ветка и файл спора", (1, True, True),
+             (len(first), branch in "".join(first), "c.txt" in "".join(first)))
+    busy.unlink()
+    duty(s)
+    mq.check("г15: панель была занята — следующий ход дослал", 2, len(told()))
+    duty(s)
+    mq.check("г15: отдана — ходы дальше молчат", 2, len(told()))
+    s.queue(branch, "--готова")
+    duty(s)
+    mq.check("г15: та же вершина отмечена снова — повтора нет", 2, len(told()))
+    s.change(where, "b.txt", "позже\n", "новая вершина")
+    duty(s)
+    duty(s)
+    mq.check("г15: новая вершина — одна новая весть", 3, len(told()))
+    s.change(where, "b.txt", "ещё позже\n", "третья вершина")
+    duty(s)
+    mq.check("г15: ещё одна вершина с той же причиной — ещё весть", 4, len(told()))
 
 
 def case_ready_idle(tmp: Path) -> None:
@@ -781,7 +849,8 @@ def case_urgent_duty_busy(tmp: Path) -> None:
     mq.check("у7: вторая слита следом", "b.txt-u7b\n", s.read("b.txt"))
 
 
-CASES = (case_ready_submitted, case_ready_after, case_ready_moved, case_ready_red, case_ready_idle,
+CASES = (case_ready_submitted, case_ready_after, case_ready_moved, case_ready_red, case_ready_refusal_told,
+         case_ready_refusals_one_kick, case_ready_idle,
          case_ready_refused, case_ready_queued_waits, case_ready_new_tip_in_pack, case_ready_after_returned,
          case_ready_amended_in_pack, case_ready_while_rebased, case_ready_takes_manual, case_ready_poisoned, case_ready_deadlock,
          case_blocked_returns, case_blocked_limits, case_orphan_returns,

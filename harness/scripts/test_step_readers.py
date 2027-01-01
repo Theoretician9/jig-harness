@@ -22,6 +22,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import demon_parts  # noqa: E402
+
 CALLS = ("шаги_уровня", "шаги_приёмки_задачи")
 
 paths = 0
@@ -51,6 +54,11 @@ def code_lines(text):
     return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
 
 
+def product_parts(root, reader):
+    """Части разрезанного читателя. Самотест не в счёт: в нём назван любой шаг, хоть код его и не читает."""
+    return [part for part in demon_parts.parts_of(root, reader) if not part.stem.endswith("_selftest")]
+
+
 def troubles(root):
     """Беды судьи: каждая начинается с имени шага. Пустой список шагов — беда."""
     steps = steps_of(root)
@@ -70,7 +78,8 @@ def troubles(root):
         if not path.is_file():
             found.append(f"{step}: читатель {rel} — файла нет")
             continue
-        code = "\n".join(code_lines(path.read_text(encoding="utf-8", errors="replace")))
+        code = "\n".join(line for file in (path, *product_parts(root, str(rel)))
+                         for line in code_lines(file.read_text(encoding="utf-8", errors="replace")))
         if not any(re.search(rf"\b{call}\s*\(", code) for call in CALLS):
             found.append(f"{step}: читатель {rel} не зовёт {' / '.join(CALLS)}")
         if not re.search(rf"[\"']{re.escape(step)}[\"']", code):

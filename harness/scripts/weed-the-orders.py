@@ -30,11 +30,13 @@ import re
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ПАМЯТЬ = Path(os.environ.get("HARNESS_PAMYAT") or КОРЕНЬ / "память")
 # Прибор и потолок — те же, что у гигиены контекста: свой счёт в знаках
 # молчал, пока гигиена краснела по токенам (22.11).
-sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 from token_estimate import tokens  # noqa: E402
 _гигиена = importlib.util.spec_from_file_location(
     "context_hygiene", КОРЕНЬ / "scripts" / "check-context-hygiene.py")

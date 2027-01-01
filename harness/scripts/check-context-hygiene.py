@@ -98,6 +98,7 @@ CONF: dict = {}
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from config import путь_harness_conf, путь_install_conf  # noqa: E402
 from token_estimate import tokens as токенов  # noqa: E402 — имя оставлено читателям модуля
+from roots import project_root  # noqa: E402
 
 read_conf(путь_install_conf(), CONF)
 read_conf(путь_harness_conf(), CONF)
@@ -834,7 +835,7 @@ def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent),
+    ap.add_argument("--repo", default=str(project_root(Path(__file__).resolve().parent.parent)),
                     help="судимое дерево; без ключа — то, где лежит сам скрипт")
     ap.add_argument("--доли", action="store_true",
                     help="заполнение постоянных файлов машинно (JSON)")

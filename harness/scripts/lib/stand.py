@@ -109,6 +109,21 @@ def utf8_locale() -> str:
     return found[0]
 
 
+def with_imports(root, files) -> list:
+    """files и всё, что они импортируют из дерева root: пути от root. Стенд, который кладёт файлы
+    поимённо своим списком, падал на первом новом импорте положенного файла."""
+    from stand_copies import imported_names  # нужен одним стендам с копиями
+    root, found = Path(root), list(files)
+    for name in found:                      # список растёт по ходу обхода
+        source = root / name
+        for module in imported_names(source.read_text(encoding="utf-8"), ".py") if source.suffix == ".py" else ():
+            folders = (Path(name).parent, Path("scripts/lib"), Path("scripts"))
+            near = next((str(folder / module) for folder in folders if (root / folder / module).is_file()), None)
+            if near and near not in found:
+                found.append(near)
+    return found
+
+
 def host_isolated_env(base: dict | None = None) -> dict:
     """Окружение без машины — python-двойник git- и локальной части stand_init: глобальный и
     системный конфиг git сняты (цвет, patternType, quotepath машины меняют вывод git grep),
@@ -224,6 +239,16 @@ def selftest() -> int:
                     "\x1b[" in machine and isolated == "HEAD:a:x"
                     and isolated_env["LC_ALL"].lower().replace("-", "").endswith(".utf8"),
                     f"{machine!r} | {isolated!r} | {isolated_env['LC_ALL']}")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, text in {"scripts/gate.py": "import os\nfrom deep import x\n", "scripts/data.yaml": "import far\n",
+                           "scripts/lib/deep.py": "def x():\n    import far, gate\n", "scripts/lib/far.py": "",
+                           "scripts/lib/other.py": ""}.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        laid = with_imports(root, ("scripts/gate.py", "scripts/data.yaml"))
+        judge.check("with_imports: импорт импорта едет в стенд, посторонний файл — нет", sorted(laid) == [
+            "scripts/data.yaml", "scripts/gate.py", "scripts/lib/deep.py", "scripts/lib/far.py"], str(laid))
     broken = Judge()
     with contextlib.redirect_stdout(io.StringIO()) as sink:
         broken.check("x", False, "d")

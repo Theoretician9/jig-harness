@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import events  # noqa: E402
+import live_config  # noqa: E402
 
 SRC = "scripts/lib/batch_queue.py"
 JOURNAL = "checks-slice"
@@ -85,7 +86,7 @@ def settings(root: Path | None = None) -> dict:
     import yaml
     path = (root or config.корень_дерева(__file__)) / "harness" / "config" / "pipeline.yaml"
     try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        loaded = live_config.load("pipeline", path)
     except (OSError, yaml.YAMLError):
         loaded = {}
     return {**DEFAULTS, **(loaded.get("пачка") or {})}

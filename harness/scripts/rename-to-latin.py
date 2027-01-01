@@ -33,8 +33,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 from config import product_dir          # noqa: E402  (после правки sys.path)
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 # Каталог кода продукта — ДАННЫЕ (PRODUCT_DIR в harness.conf). Имя чужого
 # продукта в общем инструменте ломает его у того, у кого продукт зовётся иначе:
 # пропуск «его/.tasks/» промахнулся бы, а переименование залезло бы в архив.

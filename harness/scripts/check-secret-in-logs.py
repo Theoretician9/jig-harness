@@ -77,7 +77,7 @@ import patterns as формы  # noqa: E402
 
 
 # Чужие зависимости и git секретов продукта не держат, а обход их дорог.
-НЕ_ОБХОДИТЬ = frozenset({".venv", "node_modules", ".git"})
+НЕ_ОБХОДИТЬ = frozenset({".venv", "node_modules", ".git", ".harness"})
 ОБРАЗЦЫ_COMPOSE = re.compile("|".join(map(fnmatch.translate, ("docker-compose*.y*ml", "compose*.y*ml"))))
 
 # ── Не-секреты под секретным именем ───────────────────────────────────────

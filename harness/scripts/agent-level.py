@@ -35,8 +35,9 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                              # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "agents.yaml"
 ЖУРНАЛ = Path(конф_модуль.log_dir()) / "вызовы-агентов.jsonl"
 

@@ -95,6 +95,13 @@ def путь_harness_conf() -> str:
     return os.environ.get("HARNESS_CONF") or f"{корень()}/harness.conf"
 
 
+def release_dir_on(door: str | None = None) -> bool:
+    """Включена ли папка версии. Ключ — только из файла: RELEASE_DIR=1 в окружении переехал бы, а записи
+    копии остались бы не перенесёнными. door — файл двери: ей окружение не назовёт и другого файла."""
+    path = f"{корень_двери(door)}/harness.conf" if door else путь_harness_conf()
+    return из_файла(path).get("RELEASE_DIR") == "1"
+
+
 def корень_дерева(откуда: str | None = None):
     """Каталог, внутри которого лежит `harness/config` — корень установки.
 

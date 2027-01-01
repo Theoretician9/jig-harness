@@ -27,6 +27,7 @@
 Запуск:
   python3 scripts/build-public.py [--пакет DIR] [--куда DIR] [--коммит SHA]
                                        [--паспорт FILE] [--конфиг FILE] [--данные FILE]
+                                       [--опись-папки]   (папка версии у копий, RELEASE_DIR=1)
   python3 scripts/build-public.py --selftest
 """
 import hashlib
@@ -46,6 +47,7 @@ import yaml
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 from config import из_файла, путь_harness_conf, путь_install_conf  # noqa: E402
 import harness_modes  # noqa: E402
+import release_inventory  # noqa: E402
 
 ПАСПОРТ = путь_install_conf()
 КОНФИГ = путь_harness_conf()
@@ -409,7 +411,8 @@ def ключи_режимов_без_места(файл_режимов: Path) -
     return нет
 
 
-def собрать(пакет: Path, куда: str, данные: dict, паспорт: dict, коммит: str | None = None) -> dict:
+def собрать(пакет: Path, куда: str, данные: dict, паспорт: dict, коммит: str | None = None,
+            опись_папки: bool = False) -> dict:
     """Собрать дерево. Путь назначения — СТРОКОЙ: Path("") молча становится «.»."""
     цель = опознать_цель(куда)
 
@@ -502,6 +505,12 @@ def собрать(пакет: Path, куда: str, данные: dict, пасп
                         "в её выводе строкой «в пакет не дописан», и такой ключ вписывают в пакет отдельно")
 
         записать_манифест_слоя1(дерево)
+        # Последней из файлов harness/: опись называет содержание, которое получит копия.
+        if опись_папки:
+            try:
+                release_inventory.write(дерево)
+            except release_inventory.Broken as беда:
+                raise Отказ(f"опись папки версии не написана: {беда}") from беда
 
         файлов = sum(1 for п in дерево.rglob("*") if п.is_file())
         # Метка несёт ХЭШ ПАКЕТА, а не только своё присутствие (время — в mtime
@@ -569,7 +578,7 @@ def main() -> int:
             return 1
 
     try:
-        итог = собрать(пакет, куда, данные, паспорт, довод("--коммит"))
+        итог = собрать(пакет, куда, данные, паспорт, довод("--коммит"), "--опись-папки" in sys.argv)
     except Отказ as отказ:
         print(f"[сборка] ОТКАЗ: {отказ}", file=sys.stderr)
         return отказ.код
@@ -947,7 +956,8 @@ def самотест() -> int:
         режимы_стенда = ('режимы:\n  полный: {}\n  экономный:\n    harness.conf: {LIMIT: "2"}\n'
                          '    models.yaml: {"модели.смена": opus, "модели.разбор": sonnet}\n')
         полные = "модели:\n  смена: opus\n  разбор: opus\n"
-        с_режимами = dict(данные, режимы="harness/config/modes.yaml")
+        файл_режимов = harness_modes.modes_path(пакет)
+        с_режимами = dict(данные, режимы=str(файл_режимов.relative_to(пакет)))
         for режимы, модели, ждём, что in (
                 (режимы_стенда, полные, "", "все ключи режимов на месте"),
                 (режимы_стенда, "модели:\n  смена: opus\n", "models.yaml: модели.разбор",
@@ -955,7 +965,7 @@ def самотест() -> int:
                 (режимы_стенда.replace("LIMIT", "CEILING"), полные, "harness.conf: CEILING",
                  "режим называет ключ harness.conf, которого нет"),
                 ("режимы: {}\n", полные, "ни одного ключа режимов", "режимы без ключей")):
-            (настройки / "modes.yaml").write_text(режимы, encoding="utf-8")
+            файл_режимов.write_text(режимы, encoding="utf-8")
             (настройки / "models.yaml").write_text(модели, encoding="utf-8")
             subprocess.run(["git", "-C", str(пакет), "add", "-A"], check=True)
             _закоммитить(пакет, что)

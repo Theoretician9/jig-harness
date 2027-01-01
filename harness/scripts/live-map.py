@@ -38,6 +38,7 @@ import owner_word  # noqa: E402
 import accounts  # noqa: E402
 import agent_processes  # noqa: E402
 import launch_plan_lib  # noqa: E402
+import agents_index  # noqa: E402
 import living_helpers  # noqa: E402
 from branch_flow_tab import FlowTab, write_atomic  # noqa: E402
 import account_status  # noqa: E402
@@ -1335,7 +1336,8 @@ def daemon():
             mode = fast if watching else idle
             collector.snap(mode)
             last = time.time()
-        second_server_load.start_if_watched()
+        second_server_load.start_if_due()
+        agents_index.turn(collector.launches, mode)
         time.sleep(0.2)
     if collector.flow:
         collector.flow.start_writer()

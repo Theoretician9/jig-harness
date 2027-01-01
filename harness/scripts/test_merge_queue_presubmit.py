@@ -75,6 +75,8 @@
   * п45 карточка трейлера судится по всей истории с веткой: бумаги нет — отказ со словом судьи, бумага
     приехала в ветке — чисто; чужая карточка с долгом ветку не держит.
   * п46 прошлый отказ ворот той же ветки назван словами красного гейта; после слияния — молчит.
+  * п47 метки конфликта, внесённые любым коммитом ветки, — отказ с коммитом и файлом, даже если следующий их
+    снял: rebase идёт по коммитам. Метки внутри строки и снятые веткой чужие — не находка.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py [--случай <часть имени>]
@@ -96,6 +98,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_queue as mq  # noqa: E402
+from stand import with_imports  # noqa: E402 — каталог lib добавил test_merge_queue
 
 SOURCE = Path(__file__).resolve().parent
 TABLE = "harness/config/probe-mutations.yaml"
@@ -467,8 +470,7 @@ def tree_stand(tmp: Path, name: str) -> mq.Stand:
     """Стенд с настоящими судьями дерева; третья проверка только оставляет след своего запуска."""
     s = stand(tmp, name)
     files = {rel: (SOURCE.parent / rel).read_text(encoding="utf-8")
-             for rel in (*TREE_JUDGES.values(), "scripts/lib/layout_manifest.py", "scripts/lib/demon_parts.py",
-                         "harness/config/pipe-grep-q.yaml")}
+             for rel in with_imports(SOURCE.parent, (*TREE_JUDGES.values(), "harness/config/pipe-grep-q.yaml"))}
     names = [*TREE_JUDGES, TRACE]
     files["scripts/gates.sh"] = s.read("scripts/gates.sh") + "".join(
         f'проверка "{check}" python3 {path}\n' for check, path in TREE_JUDGES.items()
@@ -970,8 +972,7 @@ def case_who_calls(tmp: Path) -> None:
     print("п41) «кто зовёт» судит паспорта ветки до заявки")
     s = stand(tmp, "p41")
     judge = "scripts/check-who-calls.py"
-    libs = ("scripts/lib/demon_parts.py", "scripts/lib/config.py")
-    mq.commit_files(s.proj, {**{rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in (judge, *libs)},
+    mq.commit_files(s.proj, {**{rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in with_imports(SOURCE.parent, [judge])},
                              "scripts/old_dead.py": "x = 1\n", "scripts/moved.py": "x = 1\n",
                              PASSPORTS: passports("old_dead", "moved"),
                              "scripts/calls_moved.sh": "python3 scripts/moved.py\n"}, "судья вызовов")
@@ -997,8 +998,7 @@ def case_who_calls_blame(tmp: Path) -> None:
     # Поломка: беда master или сбой самого судьи выдаётся за вину ветки.
     print("п42) «кто зовёт» не винит ветку в чужом")
     judge = "scripts/check-who-calls.py"
-    libs = ("scripts/lib/demon_parts.py", "scripts/lib/config.py")
-    sources = {rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in (judge, *libs)}
+    sources = {rel: (SOURCE.parent / rel).read_text(encoding="utf-8") for rel in with_imports(SOURCE.parent, [judge])}
     s = stand(tmp, "p42")
     mq.commit_files(s.proj, {**sources, "scripts/old_dead.py": "x = 1\n", "scripts/moved.py": "x = 1\n",
                              "scripts/calls_moved.sh": "python3 scripts/moved.py\n",
@@ -1047,8 +1047,8 @@ def case_judge_files(tmp: Path) -> None:
 
 
 DEBT_MARKS = "docs/code-debt.yaml"
-DEBT_FILES = ("scripts/check-code-debt.py", "scripts/build-code-debt.py", "scripts/check-file-names.py",
-              *(f"scripts/lib/{name}.py" for name in ("code_debt", "stand", "layout_manifest", "patterns", "config", "yaml_fast")))
+DEBT_FILES = with_imports(SOURCE.parent, (
+    "scripts/check-code-debt.py", "scripts/build-code-debt.py", "scripts/check-file-names.py"))
 
 
 def long_function(name: str, lines: int) -> str:
@@ -1124,7 +1124,25 @@ def case_card_history(tmp: Path) -> None:
              verdict("p45b", {"scripts/part.py": "x = 2\n", ".tasks/hr.a/review.md": "ревью\n"})[:2])
 
 
-CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
+def case_conflict_marks(tmp: Path) -> None:
+    # Поломка: ветка с закоммиченными метками встаёт в очередь и отказана через час на пересборке документа;
+    # судится только вершина — метки промежуточного коммита роняют rebase; отказ за упоминание меток в тексте.
+    print("п47) метки конфликта в коммитах ветки")
+    s = stand(tmp, "p47")
+    marks = "<<<<<<< HEAD\nа\n=======\nб\n>>>>>>> ветка\n"
+    mq.commit_files(s.proj, {"docs/старое.md": marks}, "метки уже на master")
+    branch, wt = s.tree("p47")
+    bad = mq.commit_files(wt, {"docs/стр.html": marks}, "ветка: метки")
+    mq.commit_files(wt, {"docs/стр.html": "аб\n"}, "ветка: метки сняты")
+    code, found, _ = checked_branch(s, branch)
+    mq.check("п47: код 3, названы коммит и файл", (3, True), (code, f"{bad[:10]} docs/стр.html" in str(found)))
+    clean, wt = s.tree("p47b")
+    mq.commit_files(wt, {"docs/старое.md": "аб\n", "docs/речь.md": "ищи «<<<<<<< HEAD» в тексте\n"}, "ветка: чистая")
+    code, found, _ = checked_branch(s, clean)
+    mq.check("п47: снятые чужие и упоминание в строке — чисто", (0, []), (code, found))
+
+
+CASES = (case_conflict_marks, case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
          case_pipeline_auto, case_pipeline_missing, case_pipeline_ok, case_pipeline_size,
          case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry, case_last_refusal,
          case_package_twin_lost, case_package_twin_red_on_master, case_package_only,

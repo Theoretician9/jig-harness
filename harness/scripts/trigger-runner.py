@@ -33,6 +33,7 @@ import events  # noqa: E402
 import process_library  # noqa: E402
 import process_load  # noqa: E402
 import process_state  # noqa: E402
+from roots import project_root  # noqa: E402
 
 SRC = "scripts/trigger-runner.py"
 GO, HOLD, FAIL = "пошёл_бы", "отложен", "ошибка"
@@ -108,7 +109,7 @@ def build_tick(now: float, table: dict) -> Tick:
         # Жив ли pid, судит настоящее время машины, а не подменные часы.
         last=process_state.last_runs(process_load.read_since(events.log_dir(), "process-runs", since), "/proc"),
         marks_dir=config.heartbeat_dir(),
-        git_dir=os.environ.get("TRIGGER_GIT_DIR") or values.get("PROJECT_DIR") or str(HERE.parent),
+        git_dir=os.environ.get("TRIGGER_GIT_DIR") or values.get("PROJECT_DIR") or str(project_root(HERE.parent)),
         uptime_file=os.environ.get("TRIGGER_UPTIME_FILE") or "/proc/uptime",
         timeout_s=float(os.environ.get("TRIGGER_MEASURE_TIMEOUT_S") or MEASURE_TIMEOUT_DEFAULT_S),
     )

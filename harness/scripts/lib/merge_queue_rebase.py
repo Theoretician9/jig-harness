@@ -11,13 +11,39 @@ def built_files(where: Path, onto: str) -> dict[str, str]:
     return record_merge.built_docs(blob(where, onto, record_merge.MECHANISMS))
 
 
-def run_generator(where: Path, generator: str, *args: str) -> bool:
+# Знаков вывода упавшего генератора в отказе и журнале: последние строки трассы с самой ошибкой.
+GENERATOR_TAIL = 1500
+
+
+def run_generator(where: Path, generator: str, *args: str) -> str:
+    """Пусто — удалось; иначе код и хвост вывода под маской."""
     try:
         proc = subprocess.run([sys.executable, str(where / generator), *args], cwd=where,
-                              capture_output=True, timeout=GENERATOR_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return False
-    return proc.returncode == 0
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=GENERATOR_TIMEOUT_SECONDS)
+        ended, output = f"код {proc.returncode}", proc.stdout
+    except subprocess.TimeoutExpired as late:
+        ended, output = f"не кончил за {GENERATOR_TIMEOUT_SECONDS} с", late.stdout
+    else:
+        if proc.returncode == 0:
+            return ""
+    # Маска — до обреза: от разрезанного секрета она остаток не узнает.
+    said = events.mask_secrets((output or b"").decode("utf-8", "replace")).strip()
+    return f"{ended}: {said[-GENERATOR_TAIL:] or 'вывода нет'}"
+
+
+def note_failed_rebuild(why: str) -> str:
+    """Причина — и в журнал: дерево цепочки уберут, и повторить сбой будет не на чем."""
+    events.emit(SRC, "mq.пересборка-упала", "error", journal=MQ_JOURNAL, data={"почему": why})
+    return why
+
+
+def rebuild_doc(where: Path, generator: str) -> str:
+    """Собрать документ и сверить его с данными. Пусто — сошёлся; иначе какой шаг упал и почему."""
+    for args in ((), ("--проверить",)):
+        why = run_generator(where, generator, *args)
+        if why:
+            return note_failed_rebuild(f"{' '.join((generator, *args))} — {why}")
+    return ""
 
 
 @timed("пересборка")
@@ -33,9 +59,15 @@ def rebuild_built(where: Path, onto: str, files: list[str]) -> bool:
         if git(where, "checkout", "--theirs", "--", path).returncode:
             return False
     for generator in dict.fromkeys(generators[path] for path in files):
-        if not (run_generator(where, generator) and run_generator(where, generator, "--проверить")):
+        why = rebuild_doc(where, generator)
+        if why:
+            say(f"пересборка: {why}")
             return False
-    if any(b"<<<<<<<" in (where / path).read_bytes() for path in files):
+    marked = [path for path in files if b"<<<<<<<" in (where / path).read_bytes()]
+    if marked:
+        why = note_failed_rebuild(f"метки конфликта остались в {', '.join(marked)}: сборщик их не пишет заново, "
+                                  "снять в коммите ветки")
+        say(f"пересборка: {why}")
         return False
     return git(where, "add", "--", *files).returncode == 0
 
@@ -191,12 +223,13 @@ def rebuild_after_rebase(where: Path, onto: str) -> list[str]:
     unique = list(dict.fromkeys(generators.values()))
     # Сверки только читают дерево и друг друга не ждут: подряд они стоили полторы минуты на ветку.
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        fresh = list(pool.map(lambda generator: run_generator(where, generator, "--проверить"), unique))
-    stale = [generator for generator, ok in zip(unique, fresh) if not ok]
+        apart = list(pool.map(lambda generator: run_generator(where, generator, "--проверить"), unique))
+    stale = [generator for generator, why in zip(unique, apart) if why]
     for generator in stale:
-        if not (run_generator(where, generator) and run_generator(where, generator, "--проверить")):
+        why = rebuild_doc(where, generator)
+        if why:
             git(where, "reset", "--hard", "HEAD")  # следующая ветка цепочки встаёт на чистое дерево
-            raise Stop(3, f"пересборка: {generator} не сошлась с реестром после rebase")
+            raise Stop(3, f"пересборка: {generator} не сошлась с реестром после rebase\n{why}")
     paths = [path for path, generator in generators.items() if generator in stale]
     if not paths or git(where, "add", "--", *paths).returncode:
         return []

@@ -39,8 +39,9 @@ _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                             # noqa: E402
 import cards                                             # noqa: E402
 import yaml_fast                                         # noqa: E402
+from roots import project_root                           # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 КАРТА = КОРЕНЬ / "dev-map.yaml"
 ПОДРОБНОСТИ = КОРЕНЬ / "docs" / "dev-map-подробности.yaml"
 ССЫЛКА = "Подробности: docs/dev-map-подробности.yaml"

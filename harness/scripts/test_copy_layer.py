@@ -304,7 +304,9 @@ def probe_protected_ids(stand: Path):
     # Поломка, что оставит зелёной: отказ только у замены первой записи — судится весь перечень
     # «неизменны» из данных, у каждого реестра, где он есть; пустой перечень — провал.
     spec = yaml.safe_load((CONFIG / "copy-layer.yaml").read_text(encoding="utf-8"))["реестры"]
-    fixed = [(e["имя"], s["ключ"], s["id"], value) for e in spec for s in e["разделы"] for value in s.get("неизменны") or []]
+    # «только_новые» — перечнем служат записи самого пакета; их полный суд — случай registries test_live_config.py.
+    fixed = [(e["имя"], s["ключ"], s["id"], value) for e in spec for s in e["разделы"]
+             for value in s.get("неизменны") or []]
     check(any(value == "inbox/секреты/*" for *_, value in fixed), f"срок секретов канала защищён от слоя: {fixed}")
     for number, (name, key, id_field, value) in enumerate(fixed):
         layer = stand / f"fixed-{number}"

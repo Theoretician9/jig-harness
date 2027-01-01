@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
 import update_stand as st  # noqa: E402
 from update_stand import (  # noqa: E402
-    OLD_DOOR_BACKUPS, STAND, STAND_BACKUPS, STAND_PROJECT, WAITED_PIDS, fg_stand, inside, set_stand_key,
-    КОРЕНЬ, обновление,
+    GUARD, OLD_DOOR_BACKUPS, STAND, STAND_BACKUPS, STAND_PROJECT, WAITED_PIDS, fg_stand, inside, owner_keeps_whole_guard,
+    set_stand_key, КОРЕНЬ, обновление,
 )
 
 
@@ -338,14 +338,6 @@ def case_fg_u1_held() -> None:
         return troubles
     st.run_case("U1х откат после удержания правки копии: множество = «до», удержанное не тронуто",
              case_u1_held)
-
-
-GUARD = "scripts/hooks/guard_bash.py"
-
-
-def owner_keeps_whole_guard() -> None:
-    """Сторож копии — цельный и со своей правкой: такой удерживается, разрезанный ложится целиком."""
-    (STAND_PROJECT / GUARD).write_text(demon_parts.text_at(КОРЕНЬ / GUARD) + st.OWN_EDIT, encoding="utf-8")
 
 
 def update_with_held_deploy(red_when, judged: tuple = ("scripts/deploy.sh",), spoil=lambda archive: None,

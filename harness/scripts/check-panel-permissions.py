@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from config import из_файла, корень_дерева, путь_install_conf  # noqa: E402
+from roots import project_root  # noqa: E402
 
 ОТКАЗ_ПРАВ = re.compile(r"Permission denied|Отказано в доступе|\[Errno 13\]")
 
@@ -77,7 +78,7 @@ def главная() -> int:
         return selftest()
     # Судится живая служба, а она работает на дереве паспорта: в прогоне по
     # снимку пользователь панели снимок и не читает, и не исполняет.
-    корень = Path(из_файла(путь_install_conf()).get("PROJECT_DIR") or корень_дерева(__file__))
+    корень = Path(из_файла(путь_install_conf()).get("PROJECT_DIR") or project_root(корень_дерева(__file__)))
     пользователь = пользователь_службы()
     if not пользователь:
         print("[права панели] служба harness-panel не описана — проверять нечего")

@@ -130,6 +130,7 @@ mkdir -p "$T/proj/scripts/lib"
 cp "$SUBJECT" "$T/proj/scripts/model-for.sh"
 cp "$HERE/lib/config.sh" "$T/proj/scripts/lib/config.sh"
 cp "$MODELS_LIB" "$T/proj/scripts/lib/models.sh"
+cp "$HERE"/lib/{config,copy_layer,live_config,roots,yaml_fast}.py "$T/proj/scripts/lib/"
 rm -f "$T/log/model-dlya.log"
 (cd "$T" && HARNESS_INSTALL_CONF="$T/нет-install.conf" HARNESS_CONF="$T/нет-harness.conf" \
     MODELS_CONF="$T/models.yaml" LOG_DIR="$T/log" DEMON_MODEL= PROJECT_DIR="$T/proj" \
@@ -170,6 +171,7 @@ mkdir -p "$SM/scripts/lib" "$SM/harness/config" "$T/bin"
 cp "$SUBJECT" "$SM/scripts/model-for.sh"
 cp "$KONF_LIB" "$SM/scripts/lib/config.sh"
 cp "$MODELS_LIB" "$SM/scripts/lib/models.sh"
+cp "$HERE"/lib/{config,copy_layer,live_config,roots,yaml_fast}.py "$SM/scripts/lib/"
 cat > "$SM/harness/config/models.yaml" <<'YAML'
 модели:
   смена: claude-stend-9

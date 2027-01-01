@@ -59,6 +59,8 @@ gates_save_reds() { :; }
 gates_flakes_tail() { :; }
 gates_dev_skipped_line() { :; }
 gates_except_skipped_line() { :; }
+gates_internal_skipped_line() { :; }
+gates_run_project_own() { :; }
 gates_unrun_report() { GATES_UNRUN_N=0; }
 gates_skip_by_key() { :; }
 """

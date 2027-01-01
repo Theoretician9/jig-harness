@@ -140,6 +140,11 @@ def case_shelter_ignored(module, stand: Path) -> list:
     return [] if seen == ["?? scripts/own.py"] else [f"git видит не только свой файл: {seen}"]
 
 
+def case_no_release_folder(module, stand: Path) -> list:
+    """(7) папку версии от git прячет её собственный .gitignore: .gitignore копии она не меняет."""
+    return ["строка .harness/ досылается и копии без папки версии"] if ".harness/" in module.LINES else []
+
+
 def main() -> int:
     module = load_module()
     print("── .gitignore проекта: строки харнеса досылаются ──")
@@ -149,7 +154,8 @@ def main() -> int:
             ("(3) повтор не меняет файл", case_repeat_empty),
             ("(4) закомментированная строка не считается стоящей", case_commented_is_missing),
             ("(5) git не видит след живой проверки после досылки", case_git_ignores),
-            ("(6) git не видит запас частей оборванной укладки", case_shelter_ignored)):
+            ("(6) git не видит запас частей оборванной укладки", case_shelter_ignored),
+            ("(7) папка версии .gitignore копии не меняет", case_no_release_folder)):
         if module is None:
             report(name, [f"модуля нет: {MODULE}"])
             continue

@@ -87,10 +87,12 @@ push_retry() { # $1=каталог сборки $2…=доводы git push → 
     # проба зеленела лишь потому, что настоящие имена не встретились в
     # подставном дереве (ревью кода 12.09.2026, №10).
     local pasport="${PUBLIC_PASPORT:-$KONF_DVERI_KOREN/install.conf}"
+    local inventory=""
+    [ "${RELEASE_DIR:-0}" != 1 ] || inventory=--опись-папки
     $ts сборка начало
     itog=$(python3 -I "$SCRIPTS_REAL/build-public.py" \
                    --пакет "$paket" --куда "$sborka" --паспорт "$pasport" \
-                   --коммит "$paket_sha" 2>&1); local build_rc=$?
+                   --коммит "$paket_sha" ${inventory:+"$inventory"} 2>&1); local build_rc=$?
     $ts сборка конец "$build_rc"
     [ "$build_rc" = 0 ] || {
         say "ОТКАЗ: сборка не прошла — $itog"; return 1; }
@@ -147,6 +149,7 @@ push_retry() { # $1=каталог сборки $2…=доводы git push → 
     [ "$follow_rc" = 0 ] || return 1
 
     judge_release_notes "$sborka" "$paket" || return 1
+    lock_release_rights "$sborka" || return 1
 
     # Версия, VERSION и CHANGELOG — до 6г, как в чек-листе (checklist_sborka_locks): 6г судит то же
     # дерево, и ключ кэша вердикта совпадает. Иначе полный стенд строился второй раз после ворот.

@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from config import корень_дерева  # noqa: E402
+from roots import project_root  # noqa: E402
 
 # Что считается ДЕЙСТВУЮЩИМ документом. Данные списком: архив сюда не входит.
 МЕСТА = ["CLAUDE.md", "README.md", "ИНСТРУКЦИЯ-ВЛАДЕЛЬЦУ.md", "STATE.md",
@@ -104,7 +105,7 @@ def selftest() -> int:
 def главная() -> int:
     if "--selftest" in sys.argv[1:]:
         return selftest()
-    беды = находки(корень_дерева(__file__))
+    беды = находки(project_root(корень_дерева(__file__)))
     for беда in беды:
         print(f"  ✗ {беда}")
     print(f"[команды в документах] находок {len(беды)}")

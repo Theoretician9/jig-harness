@@ -30,6 +30,7 @@ import board_memory  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
 import git_store  # noqa: E402
+import live_config  # noqa: E402
 import paper_versions  # noqa: E402
 import shared_passes  # noqa: E402
 import task_history  # noqa: E402
@@ -573,7 +574,7 @@ def config_files() -> list:
     строки — вход только тех карточек, чьих файлов они касаются."""
     return [BOARD_DATA, HERE.parent / "harness" / "config" / "pipeline.yaml",
             load_script("check_security_paths", "check-security.py").checklist_path(),
-            config.путь_install_conf()]
+            config.путь_install_conf(), *filter(None, [live_config.layer_path("pipeline")])]
 
 
 def report_divergence(memory) -> None:

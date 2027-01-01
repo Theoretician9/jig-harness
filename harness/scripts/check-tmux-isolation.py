@@ -53,8 +53,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
 import layout_manifest  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
+from roots import project_root  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = project_root(Path(__file__).resolve().parent.parent)
 SCAN_DIRS = ("scripts", "harness")
 MANIFEST = layout_manifest.MANIFEST_NAME
 # Жёлтый код ворот (scripts/lib/gates_check.sh): находка видна, обновление не откатывает.

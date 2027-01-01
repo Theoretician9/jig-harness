@@ -249,8 +249,8 @@ PY
     # должна быть. Выключено по ревью кода 12.09.2026: переключение затирало
     # AGENT_START_CMD в системном конфиге, то есть выбор владельца навсегда.
     local vkl kept="" rc=0
-    vkl=$(sed -n 's/^переключать_на_границе_шага:[[:space:]]*\([0-9]\).*/\1/p' \
-          "${MODELS_CONF:-$SCRIPTS_DIR/../harness/config/models.yaml}" 2>/dev/null | head -1)
+    vkl=$(python3 "$_HOOK_DIR/../lib/live_config.py" --значение models переключать_на_границе_шага \
+          "${MODELS_CONF:-$SCRIPTS_DIR/../harness/config/models.yaml}" 2>/dev/null)
     if [ "${vkl:-0}" = "1" ] && выбор_владельца; then
         # Модель смены выбрал владелец: граница шага её не меняет (находка sample-35
         # 20.12). Модель шага помощникам называется явно, как и раньше.

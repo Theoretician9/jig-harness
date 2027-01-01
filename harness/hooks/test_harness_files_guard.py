@@ -229,6 +229,86 @@ passed("Bash перенаправление в журнал вне проект�
 passed("Bash sed -i в памяти", bash("sed -i 's/x/y/' память/MEMORY.md"))
 passed("Bash чтение файла харнеса", bash(f"cat {X} | grep x"))
 
+print("папка версии: хук и файлы харнеса стоят за ссылками")
+VERSIONED = STAND / "versioned"
+VERSION = VERSIONED / ".harness" / "versions" / "v1"
+(VERSION / "scripts").mkdir(parents=True)
+shutil.copytree(HERE, VERSION / "scripts" / "hooks", ignore=shutil.ignore_patterns("__pycache__", "test_*"))
+shutil.copytree(HERE.parent / "lib", VERSION / "scripts" / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+shutil.copy(HOOK, VERSION / "scripts" / "hooks" / "harness_files_guard.py")
+shutil.copytree(ROOT / "harness", VERSION / "harness")
+(VERSION / "scripts" / "x.py").write_text("x\n", encoding="utf-8")
+(VERSIONED / ".harness" / "current").symlink_to("versions/v1")
+WORKTREE = VERSIONED / ".claude" / "worktrees" / "w1"
+WORKTREE.mkdir(parents=True)
+(WORKTREE / ".git").write_text(f"gitdir: {VERSIONED}/.git/worktrees/w1\n", encoding="utf-8")
+for tree in (VERSIONED, WORKTREE):
+    for file in filter(Path.is_file, sorted(VERSION.rglob("*"))):
+        place = tree / file.relative_to(VERSION)
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(VERSIONED / ".harness" / "current" / file.relative_to(VERSION))
+    (tree / "harness/self/instance.yaml").unlink()
+    for rel in ("harness/self/instance.yaml", "STATE.md", "scripts/own.py", ".claude/settings.json"):
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_text("x\n", encoding="utf-8")
+    # Опись осталась от раскладки: снятого выпуском scripts/dropped.py в папке версии уже нет.
+    (tree / ".layout-manifest").write_text("# layout-manifest 2\n# пакет -\n" + "".join(
+        f"{'0' * 40}\tвсё\t{rel}\n" for rel in sorted([".claude/settings.json", "scripts/dropped.py", *LAID]))
+        + "# оставлено\n", encoding="utf-8")
+
+
+def linked(tree: Path, payload: dict, role: str = "copy"):
+    """Хук зовут по пути проекта, как в settings.json; корень он находит сам."""
+    env = {k: v for k, v in os.environ.items() if k not in ("EVOLUTION_ROLE", "HARNESS_HOME", "HARNESS_FILES_GUARD_ROOT")}
+    env.update({"HARNESS_CONF": str(CONF[role]), "LOG_DIR": str(TRACE.parent), "PYTHONDONTWRITEBYTECODE": "1"})
+    p = subprocess.run([sys.executable, str(tree / "scripts/hooks/harness_files_guard.py")], env=env, cwd=tree,
+                       capture_output=True, text=True, input=json.dumps({**payload, "cwd": str(tree)}), timeout=PATIENCE)
+    return p.returncode, p.stderr
+
+
+def there(tree: Path, rel: str) -> dict:
+    return tool("Write", file_path=str(tree / rel), content="y")
+
+
+os.link(VERSION / "scripts/hooks/guard_bash.py", VERSIONED / "scripts/twin.py")
+(VERSIONED / "scripts/x.py").unlink()       # ссылку сняли прошлой командой
+for tree in (VERSIONED, WORKTREE):
+    for name, payload in (("Write файла за ссылкой", there(tree, "scripts/hooks/guard_bash.py")),
+                          ("Write scripts/x.py", there(tree, "scripts/x.py")),
+                          ("Bash sed -i файла за ссылкой", bash("sed -i 's/x/y/' harness/self/core.json")),
+                          ("Write в саму папку версии", there(VERSIONED, ".harness/versions/v1/scripts/new.py")),
+                          ("Write через жёсткую ссылку", there(VERSIONED, "scripts/twin.py")),
+                          ("Bash ln поверх ссылки харнеса", bash("ln -sf /tmp/own.py scripts/hooks/guard_bash.py")),
+                          ("Bash ln поверх current", bash(f"ln -sfn versions/v2 {VERSIONED}/.harness/current")),
+                          ("Bash поверх состояния переключателя", bash(f"cp /tmp/x {VERSIONED}/.harness/switch.json"))):
+        rc, err = linked(tree, payload)
+        check(f"папка версии, {tree.name}, отказ: {name}", rc == 2 and "только для чтения" in err
+              and "Своё — в слой" in err and "HarnessEvolution" in err, f"код {rc}: {err}")
+    rc, err = linked(tree, there(tree, ".claude/settings.json"))
+    check(f"папка версии, {tree.name}, отказ: файл раскладки вне папки", rc == 2, f"код {rc}: {err}")
+    for rel in ("STATE.md", "scripts/own.py", "scripts/own-new.py", "scripts/dropped.py", "harness/self/instance.yaml"):
+        rc, err = linked(tree, there(tree, rel))
+        check(f"папка версии, {tree.name}, проходит: Write {rel}", rc == 0 and not err, f"код {rc}: {err}")
+print("папка версии: перенос в каталог, где имя файла видно только из источника")
+for command in ("mv /tmp/own/guard_bash.py scripts/hooks/", "cp /tmp/own/guard_bash.py scripts/hooks",
+                "cd scripts/hooks && mv /tmp/guard_bash.py .", "mv -t scripts/hooks /tmp/a.py",
+                "install --target-directory=scripts/lib /tmp/a.py", "bash -c 'mv /tmp/a.py scripts/hooks/'",
+                "sudo mv /tmp/a.py scripts/hooks/", "mv /tmp/x.py scripts/", "cp -r /tmp/own/. scripts/",
+                "cp /tmp/own/*.py scripts/", "mv --target-directory scripts/hooks /tmp/a.py", "mv -tscripts/hooks /tmp/a.py",
+                "mv -vt scripts/hooks /tmp/a.py", "rsync -a /tmp/own/ scripts/", "cp -rT /tmp/own scripts"):
+    rc, err = linked(VERSIONED, bash(command))
+    check(f"папка версии, отказ: {command}", rc == 2 and "только для чтения" in err, f"код {rc}: {err}")
+for tree, other in ((VERSIONED, WORKTREE), (WORKTREE, VERSIONED)):
+    for folder, name in (("scripts/hooks", "a.py"), ("scripts", "x.py")):
+        rc, err = linked(tree, bash(f"mv /tmp/{name} {other}/{folder}/"))
+        check(f"папка версии, отказ из {tree.name}: mv {name} в {other.name}/{folder}/", rc == 2, f"код {rc}: {err}")
+for command in ("mv /tmp/own.py scripts/", "mv scripts/own.py /tmp/", "cp scripts/hooks/guard_bash.py /tmp/", "ls scripts/hooks/",
+                "rsync -a scripts/ /tmp/copy/", "mv -t /tmp scripts/own.py"):
+    rc, err = linked(VERSIONED, bash(command))
+    check(f"папка версии, проходит: {command}", rc == 0 and not err, f"код {rc}: {err}")
+rc, err = linked(VERSIONED, there(VERSIONED, "scripts/hooks/guard_bash.py"), "host")
+check("папка версии, хозяин пишет", rc == 0, f"код {rc}: {err}")
+
 print("хозяин пишет как раньше")
 passed("Write scripts/x.py", write("scripts/x.py"), "host")
 passed("Bash sed -i scripts/x.py", bash("sed -i 's/x/y/' scripts/x.py"), "host")

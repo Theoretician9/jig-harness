@@ -102,7 +102,9 @@ if [ "${1:-}" = "--прогон" ]; then
     exit "$SNAPSHOT_RC"
 fi
 
-ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=lib/roots.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/roots.sh"
+ROOT="$(project_root "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)")"
 BASE="${GATES_SNAPSHOT_DIR:-$HOME/gates-snapshots}"
 case "$(readlink -m "$BASE")/" in
     "$(readlink -m "$LOG_DIR")"/*)

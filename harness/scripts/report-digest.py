@@ -37,6 +37,7 @@ import config  # noqa: E402
 import copy_layer  # noqa: E402
 import events  # noqa: E402
 import yaml_fast  # noqa: E402
+from roots import project_root  # noqa: E402
 
 WINDOW_H = 24
 # Писатель тревог ответил «сделано, повторять нечего»: 0 заведена/повтор, 4 отложено (лок карты
@@ -162,7 +163,7 @@ def read_window(path, hours):
 
 def senders_path():
     return os.environ.get("HARNESS_OWNER_SENDERS") or str(
-        config.корень_дерева(__file__) / "harness" / "config" / "owner-senders.yaml")
+        project_root(config.корень_дерева(__file__)) / "harness" / "config" / "owner-senders.yaml")
 
 
 def card_keys(senders):
@@ -365,7 +366,7 @@ def load_module(name, file):
 
 
 def devmap_path():
-    project = config.конфиг().get("PROJECT_DIR") or str(HERE.parent)
+    project = config.конфиг().get("PROJECT_DIR") or str(project_root(HERE.parent))
     return Path(os.environ.get("HARNESS_DEVMAP") or Path(project) / "dev-map.yaml")
 
 

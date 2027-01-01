@@ -2,7 +2,7 @@
 
 Импорт поднимает стенд процесса (временный каталог, окружение, подмены в PATH), main() его убирает.
 Имена, которые стенд перепривязывает (пакет, исток, stand…), пробы берут через модуль: st.пакет.
-Зовут scripts/test_update.py и test_update_own_commits, _layout_rollback, _stale_question.
+Зовут scripts/test_update.py и test_update_own_commits, _layout_rollback, _release_dir, _stale_question.
 """
 import contextlib
 import hashlib
@@ -213,6 +213,34 @@ def set_stand_key(key: str, value: str) -> None:
         raise RuntimeError(f"стенд: строк {key}= в конфиге стенда {len(hits)}, ждали 1")
     lines[hits[0]] = f'{key}="{value}"\n'
     STAND_HARNESS_CONF.write_text("".join(lines), encoding="utf-8")
+
+
+GUARD = "scripts/hooks/guard_bash.py"
+
+
+def owner_keeps_whole_guard() -> None:
+    """Сторож копии — цельный и со своей правкой: такой удерживается, разрезанный ложится целиком."""
+    (STAND_PROJECT / GUARD).write_text(demon_parts.text_at(КОРЕНЬ / GUARD) + OWN_EDIT, encoding="utf-8")
+
+
+def put_stand_key(key: str, value: str) -> None:
+    """Ключ конфига стенда, которого образец пакета может ещё не нести."""
+    rows = [row for row in STAND_HARNESS_CONF.read_text(encoding="utf-8").splitlines()
+            if not row.startswith(f"{key}=")]
+    STAND_HARNESS_CONF.write_text("\n".join([*rows, f'{key}="{value}"']) + "\n", encoding="utf-8")
+
+
+def whole_tree(root: Path) -> dict:
+    """Всё дерево, кроме git: байты, режимы и ссылки — «побайтно прежний» судится по нему."""
+    found = {}
+    for folder, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if name not in (".git", "__pycache__")]
+        for name in folders + names:
+            path = Path(folder) / name
+            info = path.lstat()
+            found[path.relative_to(root).as_posix()] = (
+                oct(info.st_mode), git_blob(path.read_bytes()) if path.is_file() and not path.is_symlink() else "")
+    return found
 
 
 def stand_backup_dir(path: Path) -> None:

@@ -46,6 +46,7 @@ HERE = Path(__file__).resolve().parent
 # Дверь для мутаций: проба подставляет копию библиотеки карточек.
 sys.path.insert(0, os.environ.get("HARNESS_CARDS_LIB") or str(HERE / "lib"))
 import cards  # noqa: E402
+import live_config  # noqa: E402
 import patterns  # noqa: E402
 from config import активная_линия, из_файла, конфиг, путь_harness_conf  # noqa: E402
 from neighbor import модуль  # noqa: E402
@@ -299,10 +300,10 @@ def for_builder(paths: Paths, key: str) -> bool:
     if setting("EVOLUTION_ROLE", "") != "copy":
         return False
     try:
-        data = yaml.safe_load((paths.project / "harness" / "config" / "queue.yaml").read_text(encoding="utf-8"))
+        data = live_config.load("queue", paths.project / "harness" / "config" / "queue.yaml")
     except (OSError, yaml.YAMLError):
         return False
-    prefixes = (data or {}).get("тревоги_строителя") or []
+    prefixes = data.get("тревоги_строителя") or []
     return key.startswith(tuple(prefixes))
 
 

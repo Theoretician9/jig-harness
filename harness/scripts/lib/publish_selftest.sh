@@ -8,6 +8,7 @@ selftest_all() { # код выхода двери: 0 — зелёный
     # Ход поезда ниже идёт в этом же процессе, а паспорт машины уже загружен: с её RUNNER_KINDS
     # выбор ушёл бы на настоящий runner с sha двора. Стенды двери читают свой паспорт.
     RUNNER_KINDS=""
+    RELEASE_DIR=0   # папку версии включает свой случай, а не настройка машины
     # Имя файла замка знает один модуль; пробы ниже берут его отсюда.
     MERGE_QUEUE_LOCK_NAME="$(basename "$(python3 -I "$SCRIPTS_REAL/lib/queue_lock.py" path .)")"
     selftest_refusals
@@ -18,6 +19,7 @@ selftest_all() { # код выхода двери: 0 — зелёный
     selftest_queue_lock
     selftest_seals
     selftest_release
+    selftest_release_folder
     selftest_typical
     selftest_push_refusals
     selftest_cut_push

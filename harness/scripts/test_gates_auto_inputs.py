@@ -32,14 +32,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
-from stand import git_with  # noqa: E402
+from stand import git_with, with_imports  # noqa: E402
 
 CACHE_PY = Path(os.environ.get("GATES_AUTO_CACHE_PY") or ROOT / "scripts/gates_cache.py")
 CHECK_LIB = Path(os.environ.get("GATES_CHECK_LIB") or ROOT / "scripts/lib/gates_check.sh")
-# Копируются как есть: разбор проверок, граф «кто зовёт», загрузчик конфига, журнал событий.
-COPIED = ("scripts/select-checks.py", "scripts/check-who-calls.py", "scripts/lib/config.py",
-          "scripts/lib/demon_parts.py", "scripts/lib/stand_copies.py", "scripts/lib/events.sh",
-          "scripts/lib/events.py")
+# Копируются как есть, вместе со всем, что импортируют: разбор проверок, граф «кто зовёт», загрузчик
+# конфига, журнал событий.
+COPIED = with_imports(ROOT, (
+    "scripts/select-checks.py", "scripts/check-who-calls.py", "scripts/lib/config.py", "scripts/lib/demon_parts.py",
+    "scripts/lib/stand_copies.py", "scripts/lib/events.sh", "scripts/lib/events.py"))
 
 STAND_GATES = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -121,10 +122,11 @@ def make_stand(base: Path) -> Path:
     stand = base / "стенд"
     write(stand, FILES)
     (stand / "scripts/lib").mkdir(parents=True, exist_ok=True)
-    shutil.copy(CACHE_PY, stand / "scripts/gates_cache.py")
-    shutil.copy(CHECK_LIB, stand / "scripts/lib/gates_check.sh")
     for rel in COPIED:
         shutil.copy(ROOT / rel, stand / rel)
+    # Предметы под мутацией — последними: gates_cache.py едет и импортом из списка выше.
+    shutil.copy(CACHE_PY, stand / "scripts/gates_cache.py")
+    shutil.copy(CHECK_LIB, stand / "scripts/lib/gates_check.sh")
     git(stand, "init", "-q")
     git(stand, "add", "-A")
     git(stand, "commit", "-q", "-m", "стенд")

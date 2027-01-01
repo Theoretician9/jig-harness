@@ -24,8 +24,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ДЕМОНЫ = КОРЕНЬ / "harness" / "demons"
 ОБЁРТКА = "claude-demon.sh"
 

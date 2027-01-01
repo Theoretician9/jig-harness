@@ -37,7 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config                                              # noqa: E402
 import events                                              # noqa: E402
 import harness_modes                                        # noqa: E402
+import live_config                                          # noqa: E402
 import panel_writer as писатель                             # noqa: E402
+from roots import project_root  # noqa: E402
 
 YAML_FILES = ("models.yaml", "pipeline.yaml")
 
@@ -76,14 +78,10 @@ def check_changes(changes: dict, keys: list) -> None:
 
 
 # --- значения ключей --------------------------------------------------------------------
-def read_yaml(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-
-
 def read_values(keys: list, conf_path: Path, cfg_dir: Path) -> dict:
     """{файл: {ключ: значение}} живых файлов; нет ключа — None."""
     conf = config.из_файла(str(conf_path))
-    docs = {name: read_yaml(cfg_dir / name) for name in YAML_FILES}
+    docs = {name: live_config.load(name.removesuffix(".yaml"), cfg_dir / name) for name in YAML_FILES}
     out: dict = {}
     for name, key in keys:
         value = conf.get(key) if name == "harness.conf" else harness_modes.dotted(docs[name], key)
@@ -191,6 +189,18 @@ def new_yaml_text(text: str, changes: dict) -> str:
     return text
 
 
+def layer_text(name: str, changes: dict) -> tuple:
+    """(файл слоя копии, его новый текст): в папку версии харнес не пишет."""
+    data = live_config.load(name)
+    for path, value in changes.items():
+        section, _, key = path.partition(".")
+        data[section] = {**(data.get(section) or {}), key: value} if key else value
+    try:
+        return live_config.prepared(name, data)
+    except ValueError as why:
+        raise ModeError(str(why)) from why
+
+
 # --- смена режима -----------------------------------------------------------------------
 def differences(target: dict, current: dict) -> dict:
     """{файл: {ключ: значение}}: то, что надо записать. Ключ без значения в цели не трогаем."""
@@ -229,7 +239,11 @@ def write_files(changes: dict, conf_path: Path, cfg_dir: Path, mode: str, log_di
     for name in YAML_FILES:
         if changes.get(name):
             path = cfg_dir / name
-            texts[path] = new_yaml_text(path.read_text(encoding="utf-8"), changes[name])
+            if live_config.layer_target(path.stem, path):
+                path, text = layer_text(path.stem, changes[name])
+            else:
+                text = new_yaml_text(path.read_text(encoding="utf-8"), changes[name])
+            texts[path] = text
     conf_text = conf_path.read_text(encoding="utf-8") if conf_path.is_file() else ""
     for key, value in (changes.get("harness.conf") or {}).items():
         conf_text = set_conf_key(conf_text, key, str(value))
@@ -366,7 +380,7 @@ def main(argv: list) -> int:
     if "--под-sudo" in sys.argv and argv != [args.режим]:
         print("под sudo принимается только имя режима", file=sys.stderr)
         return 2
-    root = Path(args.корень) if args.корень else config.корень_дерева()
+    root = Path(args.корень) if args.корень else project_root(config.корень_дерева())
     os.environ.setdefault("HARNESS_MODES", str(harness_modes.modes_path(root)))
     if args.подключить or args.отключить:
         with harness_modes.live_config_lock():
@@ -383,7 +397,8 @@ def main(argv: list) -> int:
         return switch_or_refuse(args.режим, root, True)
     # Кнопку жмёт служба панели под пользователем без права записи в конфиги: как у
     # write-key.py, подъём — своей строкой sudoers, признак «уже поднимались» — доводом.
-    targets = [Path(config.путь_harness_conf())] + [root / "harness" / "config" / n for n in YAML_FILES]
+    files = [root / "harness" / "config" / n for n in YAML_FILES]
+    targets = [Path(config.путь_harness_conf())] + [live_config.layer_target(p.stem, p) or p for p in files]
     if писатель.надо_поднять_права(targets) and "--под-sudo" not in sys.argv:
         return писатель.поднять_права(Path(__file__).resolve(), argv)
     with harness_modes.live_config_lock():

@@ -1252,11 +1252,12 @@ def after_red(ctx: Context) -> bool:
 
 
 def filled(ctx: Context) -> bool:
-    """Новый поезд ждёт правки на последних стадиях (у замка очереди слияния живой держатель), но
+    """Новый поезд ждёт правки на последних стадиях (очередь слияния занята, queue_lock.busy), но
     не дольше предела с прибытия прошлого поезда — вечно занятая очередь иначе морила бы выпуск.
-    Мёртвый держатель и удержанные заявки очередь не занимают: их никто не двигает."""
+    Прибытие в будущем (часы шли вперёд) предела не держит: иначе поезд ждал бы, пока часы его догонят."""
     came = train_journal.arrival(ctx.journal, gated=True)
     return (not queue_lock.busy(ctx.log) or came is None
+            or came > ctx.at
             or ctx.at - came >= dt.timedelta(minutes=ctx.queue_wait_min))
 
 
@@ -1495,7 +1496,8 @@ def refuse(ctx: Context, why: str, now: dict) -> int:
 
 
 def step(ctx: Context) -> int:
-    """Заход под замком хода: выход или ничего. Перепроверка master-red — после замка: следующий ход её не ждёт."""
+    """Заход под замком хода: выход или ничего. Очередь и перепроверка master-red — после замка: следующий
+    ход их не ждёт."""
     with open(ctx.log / DAY_LOCK, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1507,6 +1509,7 @@ def step(ctx: Context) -> int:
         finally:
             end_turn(ctx)
             say_overruns(ctx)
+    queue_lock.wake_merger(ctx.log, ctx.project)
     if ctx.released_after:
         recheck_after_release(ctx, ctx.released_after)
     return code

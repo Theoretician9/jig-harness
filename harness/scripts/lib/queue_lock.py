@@ -10,7 +10,9 @@ CLI (держатель — отдельный процесс, чтобы зам
     who <log_dir>               «держатель <pid>[, <pid>]» | «свободен», код 0
     path <log_dir>              путь файла замка
 """
+import datetime as dt
 import fcntl
+import json
 import subprocess
 import sys
 import time
@@ -21,6 +23,8 @@ import layout_lock  # noqa: E402  (под python -I каталог скрипт�
 
 LOCK_NAME = "merge-queue.lock"
 STEP = 0.2
+# Дежурный (раз в 10 мин) подаёт отметку за ход-два. Старше — её держит зависимость, и ждать её поезду нечего.
+FRESH_MARK_SEC = 1800
 
 
 class Busy(Exception):
@@ -93,10 +97,40 @@ def holders(log_dir) -> list:
         return layout_lock.holder_pids(table.read(), layout_lock.lock_key(str(target)))
 
 
+def _soon_submitted(mark: Path) -> bool:
+    """Отметку «готова» дежурный вот-вот подаст: она свежая, и предпроверка её не отказала."""
+    try:
+        row = json.loads(mark.read_text(encoding="utf-8"))
+        age = time.time() - dt.datetime.fromisoformat(row["когда"]).timestamp()
+    except (OSError, ValueError, KeyError, TypeError):    # подана в этот миг или битая
+        return False
+    # Отметка из будущего (часы шли вперёд) иначе оставалась бы свежей, пока часы её не догонят.
+    return not row.get("причина") and abs(age) < FRESH_MARK_SEC
+
+
+def waiting(log_dir) -> bool:
+    """Очереди есть что слить: лежит заявка или отметка, которую подаст ближайший ход дежурного."""
+    queue = Path(log_dir) / "merge-queue"
+    return any((queue / "заявки").glob("[!.]*.json")) or any(map(_soon_submitted, (queue / "готовы").glob("[!.]*.json")))
+
+
 def busy(log_dir) -> bool:
-    """Очередь занята — у замка живой держатель. Мёртвый держатель, одни удержанные заявки и пустая
-    очередь не занимают её: их никто не двигает, а ждать нечего."""
-    return bool(holders(log_dir))
+    """Очередь занята — у замка живой держатель или есть что слить. Мёртвый держатель, удержанные заявки
+    и отказанные отметки не занимают её: их никто не двигает, а ждать нечего."""
+    return bool(holders(log_dir)) or waiting(log_dir)
+
+
+def wake_merger(log_dir, project) -> None:
+    """Есть что слить, а слиятеля нет — дежурный зовётся сейчас, а не ходом крона: выпуск держал замок, и
+    второй сервер стоял бы до десяти минут. Своей сессией: слияние переживает зовущего. Через обёртку
+    фоновых: владелец мог погасить их, пока шёл выпуск."""
+    if holders(log_dir) or not waiting(log_dir):
+        return
+    scripts = Path(project) / "scripts"
+    with (Path(log_dir) / "merge-queue-duty.log").open("a", encoding="utf-8") as log:
+        subprocess.Popen(["bash", str(scripts / "run-background.sh"), "merge-queue-duty", "--",
+                          sys.executable, str(scripts / "merge-queue.py"), "--дослужить"],
+                         cwd=project, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
 def _hold(log_dir: str, limit: float) -> int:

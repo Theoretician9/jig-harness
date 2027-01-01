@@ -30,10 +30,11 @@ import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                             # noqa: E402
 import demon_parts                                       # noqa: E402
+from roots import project_root  # noqa: E402
 
 import yaml
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 РЕЕСТР = КОРЕНЬ / "harness" / "config" / "switches.yaml"
 # Образец конфига, который уезжает на новую машину. Судится тем же гейтом:
 # «ручка есть в бою» и «ручка приедет к новому владельцу» — разные факты.

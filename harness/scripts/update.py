@@ -67,6 +67,7 @@ import schedule_guard                                     # noqa: E402
 import layout_manifest                                    # noqa: E402
 import harness_modes                                      # noqa: E402
 import layout_history                                     # noqa: E402
+import release_links                                      # noqa: E402
 import release_notes                                      # noqa: E402
 import process_library                                    # noqa: E402
 import release_key_delivery                               # noqa: E402

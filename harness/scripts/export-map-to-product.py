@@ -34,8 +34,10 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(Path(__file__).resolve().parent.parent)
 from config import конфиг, путь_harness_conf  # noqa: E402
 
 # Где внутри репозитория продукта лежит след. Относительный путь — не след

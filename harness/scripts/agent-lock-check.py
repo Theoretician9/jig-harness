@@ -31,8 +31,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ЗАМОК = "--permission-mode manual"
 # Вызов headless-агента: «claude -p» или обёртка «…claude-demon.sh}" <имя> -p» — ею зовут все демоны.
 ВЫЗОВ = re.compile(r"^\s*claude\s+(?:-p|--print)\b"

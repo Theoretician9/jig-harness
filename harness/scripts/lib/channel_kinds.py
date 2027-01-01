@@ -20,6 +20,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
+import copy_layer  # noqa: E402
 
 ROUTES = ("чат", "капот")
 UNKNOWN_KIND = 4
@@ -32,11 +33,28 @@ def default_path() -> str:
 
 
 def load(path: str | None = None) -> dict:
-    path = path or default_path()
+    """Таблица; живая — со своими видами и словами копии. Негодный слой таблицу пакета не роняет."""
+    package = _load_file(path or default_path())
+    if path or os.environ.get("HARNESS_CHANNEL_KINDS"):
+        return package
+    try:
+        merged = copy_layer.with_layer("channel-kinds", package)
+        alarm_judge(_valid(merged, "слой копии channel-kinds"))
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        print(f"channel_kinds: {exc} — беру таблицу пакета", file=sys.stderr)
+        return package
+    return merged
+
+
+def _load_file(path: str) -> dict:
     try:
         data = yaml.load(Path(path).read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (OSError, yaml.YAMLError) as exc:
         raise ValueError(f"{path}: не читается ({exc})") from exc
+    return _valid(data, path)
+
+
+def _valid(data, path: str) -> dict:
     kinds = (data or {}).get("виды") if isinstance(data, dict) else None
     if not isinstance(kinds, dict) or not kinds:
         raise ValueError(f"{path}: нет словаря «виды»")

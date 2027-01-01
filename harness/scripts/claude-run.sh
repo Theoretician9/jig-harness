@@ -25,6 +25,8 @@ source "$HERE/lib/config.sh"
 konf_zagruzit
 # shellcheck disable=SC1091
 source "$HERE/lib/account_key.sh"
+# shellcheck source=lib/roots.sh
+source "$HERE/lib/roots.sh"
 
 if [ "${1:-}" != "--класс" ] || [ -z "${2:-}" ]; then
     echo "claude-run: нужен первый довод --класс <класс>" >&2
@@ -86,7 +88,7 @@ esac
 if [ "$cls" = прибор ]; then
     export HARNESS_CHANNEL_MUTE="класс прибор"
     here_now="$(pwd -P)/"
-    for tree in "$(dirname "$HERE")" "${PROJECT_DIR:-}"; do
+    for tree in "$(project_root "$(dirname "$HERE")")" "${PROJECT_DIR:-}"; do
         [ -n "$tree" ] || continue
         [[ "$here_now" == "$(readlink -f "$tree")/"* ]] || continue
         mkdir -p "$LOG_DIR/self-prompt/empty" && cd "$LOG_DIR/self-prompt/empty" \

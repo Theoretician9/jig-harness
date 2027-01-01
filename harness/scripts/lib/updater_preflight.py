@@ -1,6 +1,22 @@
 # Часть scripts/update.py: до постановки: разбор эталона, копия пакета, занятый выкат, замок раскладки.
 # Исполняется в пространстве имён update.py (exec), а не импортом: имена частей и точки
 # входа общие, и подмена update.<имя> в пробе видна каждой части.
+import release_dir                                        # noqa: E402
+
+
+def judge_before_touch(каталог: Path, коммит: str, despite_reds: bool, tag: str = "") -> release_dir.Verdict:
+    """Выпуск — в папку рядом с проектом, и суд там (lib/release_dir.py). Ключ RELEASE_DIR не 1 — суда нет.
+
+    Слово владельца «ставь, несмотря на красные» главные проверки снимает, права на запись — нет."""
+    if not конф_модуль.release_dir_on():
+        return release_dir.Verdict()
+    прежний = _гит("rev-parse", "HEAD", где=каталог).stdout.strip()
+    verdict = release_dir.judge(
+        _layout_project()[0], каталог, коммит, прежний, tag=tag, read_reds=красные_из_вывода, limit=предел_ворот(),
+        main_checks=(lambda root: ()) if despite_reds else главные_проверки)
+    print(f"[обновление] выпуск до постановки: "
+          f"{verdict.refusal or verdict.trouble or f'прошёл, лежит в {verdict.folder}'}")
+    return verdict
 
 def разбор(эталон: str, новый: str) -> dict:
     """Что делать с каждым файлом: таблица §1 спеки.

@@ -49,8 +49,9 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = pathlib.Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(pathlib.Path(__file__).resolve().parent.parent)
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "owner-senders.yaml"
 
 # Прямой разговор с Bot API: адрес или вызов метода отправки. Имя метода без

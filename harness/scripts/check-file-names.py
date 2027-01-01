@@ -63,6 +63,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 from config import из_файла, корень, путь_harness_conf  # noqa: E402
+from roots import project_root  # noqa: E402
 
 НЕ_ЛАТИНИЦА = формы.НЕ_ЛАТИНИЦА    # тот же судья, что у переименования
 
@@ -80,8 +81,9 @@ HARNESS_CONF = путь_harness_conf()
 # диграфов ложные убрало, но пропустило 9 транслитных имён из 13: «vorota» и
 # «revizia» ничем не отличаются от английского слова НА ВИД. Отличает их
 # только словарь.
-СЛОВАРЬ_АНГЛИЙСКОГО = Path(__file__).resolve().parent.parent / "harness/config/english-words.txt.gz"
-СЛОВАРЬ_ИСКЛЮЧЕНИЙ = Path(__file__).resolve().parent.parent / "harness/config/name-words-allowlist.txt"
+ROOT = project_root(Path(__file__).resolve().parent.parent)
+СЛОВАРЬ_АНГЛИЙСКОГО = ROOT / "harness/config/english-words.txt.gz"
+СЛОВАРЬ_ИСКЛЮЧЕНИЙ = ROOT / "harness/config/name-words-allowlist.txt"
 
 
 # Свои слова копии (её продукт, её стек) лежат вне пакета: строка копии в словаре пакета
@@ -350,7 +352,7 @@ def самотест():
         ('{"tool_name":"Write","tool_input":{"file_path":"/tmp/proverka-vorot.py"}}', 0,
          "БОЛЬНОЙ СЛУЧАЙ: файл вне проекта хук не судит"),
         (json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(
-            Path(__file__).resolve().parent.parent / "src/proverka-vorot.ts")}}), 2,
+            ROOT / "src/proverka-vorot.ts")}}), 2,
          "абсолютный путь ВНУТРИ проекта хук судит"),
     ]
     for нагрузка, ждём, зачем in хук_случаи:
@@ -515,7 +517,7 @@ def режим_хука():
     if not путь or Path(путь).exists():
         return 0
     # Правило — проекта: файл вне его корня (/tmp, черновик) не судится.
-    корень = Path(__file__).resolve().parent.parent
+    корень = ROOT
     if Path(путь).is_absolute() and not Path(путь).resolve().is_relative_to(корень):
         return 0
     код, контекст = расширения_кода(), пути_контекста()
@@ -564,7 +566,7 @@ def main():
             print(f"    {путь} — не английские слова: {', '.join(слова)}")
         print("    Владелец 21.09.2026: «чтобы транслита не было и кодом контроль нужен».")
         print("    Переведи слово по смыслу; техническое имя внеси строкой в")
-        print(f"    {СЛОВАРЬ_ИСКЛЮЧЕНИЙ.relative_to(Path(__file__).resolve().parent.parent)}")
+        print(f"    {СЛОВАРЬ_ИСКЛЮЧЕНИЙ.relative_to(ROOT)}")
         print(f"    слово своего проекта копии — в {путь_словаря_копии()} (ключ {СЛОВАРЬ_КОПИИ_КЛЮЧ})")
     return 1
 

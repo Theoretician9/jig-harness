@@ -34,9 +34,11 @@ import time
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+import copy_layer  # noqa: E402
 from config import heartbeat_dir, log_dir, конфиг  # noqa: E402 — один парсер конфига на все гейты
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+КОРЕНЬ = str(project_root(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ДАННЫЕ = os.path.join(КОРЕНЬ, "harness", "config", "invariants.yaml")
 РЕЕСТР = os.path.join(КОРЕНЬ, "harness", "config", "mechanisms.yaml")
 
@@ -242,8 +244,7 @@ def прогнать_прибор(и: dict, тяжёлые: bool) -> str:
 def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
-    with open(ДАННЫЕ, encoding="utf-8") as fh:
-        данные = yaml.safe_load(fh)
+    данные = copy_layer.load_registry("invariants", ДАННЫЕ)
     строки = данные["инварианты"]
     with open(РЕЕСТР, encoding="utf-8") as fh:
         реестр = yaml.safe_load(fh) or []

@@ -193,18 +193,23 @@
   - scripts/lib/layout_journal.py
   - scripts/lib/layout_lock.py
   - scripts/lib/layout_manifest.py
+  - scripts/lib/live_config.py
   - scripts/lib/neighbor.py
   - scripts/lib/owner_word.py
   - scripts/lib/paper_versions.py
   - scripts/lib/panel_writer.py
   - scripts/lib/patterns.py
+  - scripts/lib/own_place.py
   - scripts/lib/probe_coverage.py
   - scripts/lib/process_library.py
   - scripts/lib/push_subject.py
   - scripts/lib/queue_lock.py
   - scripts/lib/record_merge.py
+  - scripts/lib/release_commit.py
+  - scripts/lib/release_links.py
   - scripts/lib/release_mark.sh
   - scripts/lib/release_tags.py
+  - scripts/lib/roots.py
   - scripts/lib/schedule_guard.py
   - scripts/lib/selftest_cases.py
   - scripts/lib/spec_review.py
@@ -241,6 +246,7 @@
   - scripts/test_update.py
   - scripts/test_update_own_commits.py
   - scripts/test_update_layout_rollback.py
+  - scripts/test_update_release_dir.py
   - scripts/test_update_stale_question.py
 
 # Проверки, которые `select-checks.py --поезд` не берёт в выбор; очередь слияния и полный прогон
@@ -302,6 +308,7 @@
   scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_own_commits.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_layout_rollback.py: [scripts/update.py, scripts/lib/update_stand.py]
+  scripts/test_update_release_dir.py: [scripts/lib/release_dir.py, scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_stale_question.py: [scripts/update.py, scripts/lib/update_stand.py]
   # Судит, что заплата-спаситель ложится на код: путь к ней назван в спеке, а не в пробе.
   scripts/test_release_key_locked_copy.py: [".tasks/*/void-keys-rescue.patch", docs/specs/2026-12-24-release-key-delivery.md, scripts/lib/release_key_delivery.py, scripts/lib/updater_version.py]

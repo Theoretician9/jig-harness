@@ -160,8 +160,8 @@ def write_snapshot(base: Path, uptime: float, procs: list, cgroups: dict, machin
         (cg_dir / key / "cpu.stat").write_text(
             f"usage_usec {usec}\nuser_usec {usec // 2}\nsystem_usec {usec - usec // 2}\n")
     top = sum(v for k, v in sums.items() if "/" not in k)
-    busy = round((top + machine_extra) * TICK)
-    idle = round(uptime * cores * TICK) - busy
+    busy = round((top + machine_extra) * TICK * KEPT_TICKS)
+    idle = round(uptime * cores * TICK * KEPT_TICKS) - busy
     lines = [f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0"]
     lines += [f"cpu{i} {busy // cores} 0 0 {idle // cores} 0 0 0 0 0 0" for i in range(cores)]
     (proc_dir / "stat").write_text("\n".join(lines) + "\nintr 0\nctxt 0\nbtime 1700000000\n")
@@ -269,6 +269,7 @@ def case(title: str):
 
 
 CASES: list = []
+KEPT_TICKS = 1.0            # какую долю тиков посчитал /proc/stat снимка: у виртуалки под нагрузкой они теряются
 TMP = Path(tempfile.mkdtemp(prefix="test-process-dispatcher-"))
 CRON = "/system.slice/cron.service"
 AGENT = "/system.slice/harness-agent.service"
@@ -434,6 +435,23 @@ def case_rest():
            [f"остаток={rest}"] + why(rc, out, rows))
     report(near(rest.get("вне_корзин"), 1.0, 0.1), "вне_корзин = машина − Σ корзин верхнего уровня (1,0)",
            [f"остаток={rest}"])
+
+
+@case("машина под нагрузкой теряет тики → машина_cpu_с втрое меньше суммы групп")
+def case_lost_ticks():
+    global KEPT_TICKS
+    KEPT_TICKS = 0.35
+    try:
+        w = World("lost")
+        w.sample(1000.0, [INIT, CRON_D], {CRON: 1000.0})
+        rc, out, rows = w.sample(1060.0, [INIT, CRON_D], {CRON: 1330.0})
+    finally:
+        KEPT_TICKS = 1.0
+    d = data_of(rows)
+    report(near(d.get("машина_cpu_с"), 330.0, 3), "потерянные тики: машина занята на столько же, на сколько корзины (330 из 360)",
+           [f"машина_cpu_с={d.get('машина_cpu_с')}"] + why(rc, out, rows))
+    report(near((d.get("остаток") or {}).get("вне_корзин"), 0.0, 3), "потерянные тики: вне корзин не минус",
+           [f"остаток={d.get('остаток')}"])
 
 
 @case("6. id взят не из argv обёртки → probe-burner не найден")

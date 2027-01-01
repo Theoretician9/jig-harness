@@ -2949,10 +2949,10 @@ def проверить_пробу_мимо_места() -> tuple[int, int]:
     paths += 1
     _, текст = _зов_хука("Bash", {"command": "timeout 60 python3 scripts/test_x.py --шард 1/2"}, None, "a-proba")
     совет = re.search(r"^python3 scripts/remote-run\.py пробы .*$", текст, re.M)
-    код = _зов_хука("Bash", {"command": совет.group(0)}, None, "a-proba")[0] if совет else None
+    код, отказ = _зов_хука("Bash", {"command": совет.group(0)}, None, "a-proba") if совет else (None, текст)
     ok = код == 0 and '"имя": "пробы", "команда": ["python3", "scripts/test_x.py", "--шард", "1/2"]' in совет.group(0)
     bad += not ok
-    print(f"  {'ок ' if ok else 'ПЛОХО'} проба мимо места: отказ называет remote-run.py пробы, и он проходит (код {код})")
+    print(f"  {'ок ' if ok else 'ПЛОХО'} проба мимо места: отказ называет remote-run.py пробы, и он проходит (код {код}): {'' if ok else отказ.strip()[:600]!r}")
     # Процессом, как его зовёт оболочка помощника: agent_id во входе хука; отказ называет обёртку.
     for agent_id, want, name in (("a-proba", 2, "помощник"), ("", 0, "оркестратор")):
         paths += 1
@@ -5239,7 +5239,7 @@ def main() -> int:
         _check_input_and_packs, lambda: (проверить_прогон_в_сессии(), len(ФОНОВЫЕ_СЛУЧАИ)),
         проверить_гнездо_tmux, проверить_гнездо_по_uid, проверить_подсказку_pgrep, проверить_совет_проходит,
         проверить_подсказку_носителя, проверить_публикацию_мимо_двери, проверить_коммит_мимо_обёртки,
-        проверить_пробу_мимо_места, проверить_чтение_секретов, check_door_traces, проверить_сеть_мимо_двери,
+        проверить_пробу_мимо_места, guard_forks.check_slow_git, guard_forks.check_failed_git, проверить_чтение_секретов, check_door_traces, проверить_сеть_мимо_двери,
         проверить_гашение_по_выборке, проверить_дерево_c11, проверить_удаление_помощника, проверить_сброс_дерева,
         проверить_дверь_previous, проверить_дверь_dannyh, check_protected_paths, check_delete_door_targets,
         check_docker_volumes_and_force_push, lambda: guard_live_project_cases.check(run, ГВАРД),
@@ -5553,7 +5553,7 @@ if __name__ == "__main__":
         "дорога": (lambda: guard_road_cases.check(ГВАРД, run, _стенд_правил),), "цели": (check_delete_door_targets,),
         "коммит": (проверить_коммит_мимо_обёртки,), "дерево": (проверить_дерево_c11,),
         "удаление": (проверить_удаление_помощника,), "сброс": (проверить_сброс_дерева,),
-        "место": (проверить_пробу_мимо_места,), "поезд": (check_train_doors_wrapped,),
+        "место": (проверить_пробу_мимо_места, guard_forks.check_slow_git, guard_forks.check_failed_git), "поезд": (check_train_doors_wrapped,),
         "тормоза": (check_code_brakes,), "срок": (check_own_deadline,),
         "разбор": (check_linear_prefixes,), "экран": (check_escaped_comment,),
         "выкат": (check_gate_cases, check_deploy_force_hook),

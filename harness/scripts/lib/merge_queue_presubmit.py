@@ -527,12 +527,31 @@ def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
         return [finding for job in jobs for finding in job.result()] + found
 
 
+def mark_findings(ctx: Context, master: str, tip: str) -> list[Finding]:
+    """Метки конфликта, внесённые коммитом ветки. Судится каждый коммит, а не вершина: rebase идёт по ним,
+    и метки промежуточного роняют пересборку документа, хотя следующий их снял."""
+    shown = git(ctx.project, "log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--format=commit %H",
+                "-G^(<<<<<<<|>>>>>>>)( |$)", f"{master}..{tip}")
+    commit, path, places = "", "", {}
+    for line in shown.stdout.split("\n"):
+        if line.startswith("commit "):
+            commit = line.split()[1][:10]
+        elif line.startswith("+++ b/"):
+            path = line.removeprefix("+++ b/").rstrip("\t")
+        elif re.match(r"\+(<<<<<<<|>>>>>>>)( |$)", line):
+            places[f"{commit} {path}"] = None
+    return [Finding("метки конфликта", place, "снять метки в этом коммите ветки и подать снова") for place in places]
+
+
 def presubmit_findings(ctx: Context, tip: str) -> tuple[list[Finding], list[str]]:
     """(находки, конфликтные файлы ветки). Конфликт, который очередь не снимает сама, судится первым:
     дерева слияния без него нет, и прочих судей звать не на чем."""
     master = rev(ctx.project, "master")
     if is_ancestor(ctx.project, tip, master):
         return [], []
+    marked = mark_findings(ctx, master, tip)
+    if marked:
+        return marked, []
     tree, conflicts = merge_preview(ctx.project, master, tip)
     # Разбор мегабайтного реестра ради собранных документов — секунды: без конфликта он не нужен.
     removable = {*built_files(ctx.project, master), *UNION_REGISTRIES} if conflicts else set()

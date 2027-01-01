@@ -48,6 +48,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import config  # noqa: E402
 import outgoing_secrets  # noqa: E402
+from roots import project_root  # noqa: E402
 
 PROBE_NAME = re.compile(r"(test_|check-).+\.(py|sh)$")
 PROBE_FLAG = re.compile(r"--(selftest|проверить)")
@@ -97,7 +98,7 @@ class Boxed(NamedTuple):
 
 def runner_conf() -> dict:
     import yaml
-    return yaml.safe_load((SCRIPTS.parent / "harness/config/runner.yaml").read_text(encoding="utf-8"))
+    return yaml.safe_load((project_root(SCRIPTS.parent) / "harness/config/runner.yaml").read_text(encoding="utf-8"))
 
 
 def script_index(argv: list[str]) -> int:
@@ -149,7 +150,7 @@ def here_names(conf: dict) -> list[str]:
     gates = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")
     known = {check.name for check in select_checks().parse_checks(gates)}
     try:
-        return [*conf["здесь"], *sorted(select_checks().live_names(SCRIPTS.parent, known))]
+        return [*conf["здесь"], *sorted(select_checks().live_names(project_root(SCRIPTS.parent), known))]
     except LookupError as why:
         raise Stays(f"список живых проверок не прочитан: {why}")
 

@@ -36,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.environ.get("HARNESS_CARDS_LIB") or str(Path(__file__).resolve().parent / "lib"))
 import cards  # noqa: E402
+from roots import project_root  # noqa: E402
 
 HOUR = 3600
 WEEK_HOURS = 168
@@ -199,7 +200,7 @@ def render(report: dict, top: list) -> str:
 
 
 def main() -> int:
-    here = Path(__file__).resolve().parent.parent
+    here = project_root(Path(__file__).resolve().parent.parent)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", type=Path, default=here)
     ap.add_argument("--map", type=Path, default=None, help="карта; по умолчанию <repo>/dev-map.yaml")

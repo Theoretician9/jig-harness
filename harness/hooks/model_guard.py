@@ -46,8 +46,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import config as конф                                     # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent.parent)
 ТАБЛИЦА = Path(os.environ.get("MODELS_CONF") or (КОРЕНЬ / "harness" / "config" / "models.yaml"))
 АРТЕФАКТЫ = Path(os.environ.get("MODEL_ARTIFACTS_CONF")
                  or (КОРЕНЬ / "harness" / "config" / "model-artifacts.yaml"))
@@ -69,8 +70,8 @@ def журнал(запись: dict) -> None:
 
 def данные() -> dict:
     try:
-        import yaml_fast
-        return yaml_fast.load(ТАБЛИЦА.read_text(encoding="utf-8")) or {}
+        import live_config
+        return live_config.load("models", ТАБЛИЦА)
     except Exception:
         return {}
 

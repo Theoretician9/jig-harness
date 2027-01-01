@@ -23,7 +23,10 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+sys.path.insert(0, str(HERE / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(HERE.parent)
 sys.path.insert(0, os.environ.get("HARNESS_CARDS_LIB") or str(HERE / "lib"))
 import cards  # noqa: E402
 import events  # noqa: E402

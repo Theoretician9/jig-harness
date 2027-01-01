@@ -114,8 +114,8 @@ def _head(raw: bytes) -> dict | None:
 class Ring:
     """Писатель. past(сейчас) — [(время, процессор %, секунд)] прошлого: зовётся один раз, когда файла ещё не было."""
 
-    def __init__(self, path, past=None):
-        self.path, self.past = Path(path), past
+    def __init__(self, path, past=None, gap: float = GAP_S):
+        self.path, self.past, self.gap = Path(path), past, gap
         self.handle, self.last, self.cores = self._open()
 
     def _open(self) -> tuple:
@@ -153,7 +153,7 @@ class Ring:
         before, self.last = self.last, sample
         # У второго сервера номера загрузки в замере нет: перезагрузку выдают счётчики, пошедшие с начала.
         same = before and before["загрузка"] == sample["загрузка"] and before["ядра"][0][1] <= sample["ядра"][0][1]
-        if same and 0 < sample["в"] - before["в"] <= GAP_S:
+        if same and 0 < sample["в"] - before["в"] <= self.gap:
             self._put(sample["в"], sample["в"], sample["в"] - before["в"], _values(before, sample))
         head = json.dumps({"v": VERSION, "строение": LAYOUT, "ядер": cores, "последний": sample}, ensure_ascii=False).encode() + b"\n"
         os.pwrite(self.handle, head, 0)

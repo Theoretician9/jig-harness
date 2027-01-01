@@ -84,7 +84,7 @@ def настройки_пачки(путь: str | Path | None = None) -> dict:
     файл = Path(путь) if путь else (Path(__file__).resolve().parent.parent
                                     / "harness" / "config" / "pipeline.yaml")
     try:
-        блок = (yaml_fast.load(файл.read_text(encoding="utf-8")) or {}).get("пачка")
+        блок = live_config.load("pipeline", файл).get("пачка")
     except (OSError, yaml.YAMLError):
         блок = None
     return {**ПАЧКА_ПО_УМОЛЧАНИЮ, **(блок or {})}

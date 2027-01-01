@@ -25,7 +25,10 @@ import re
 import subprocess
 import sys
 
-КОРЕНЬ = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+from roots import code_root, project_root  # noqa: E402
+
+КОРЕНЬ = project_root(pathlib.Path(__file__).resolve().parent.parent)
 КАРТА = "dev-map.yaml"
 АРХИВ = "docs/dev-map-archive.yaml"
 # Задача карты: «      - id: <имя>» на своём уровне отступа. Регулярное
@@ -191,11 +194,14 @@ def _проба_свежей_установки() -> int:
     """
     import subprocess as подпроцесс
     import tempfile
+
+    from stand import with_imports
     with tempfile.TemporaryDirectory() as тмп:
         дерево = pathlib.Path(тмп)
-        (дерево / "scripts").mkdir()
-        (дерево / "scripts" / pathlib.Path(__file__).name).write_bytes(
-            pathlib.Path(__file__).read_bytes())
+        код = code_root()
+        for путь in with_imports(код, [f"scripts/{pathlib.Path(__file__).name}"]):
+            (дерево / путь).parent.mkdir(parents=True, exist_ok=True)
+            (дерево / путь).write_bytes((код / путь).read_bytes())
         (дерево / КАРТА).write_text(
             "lines:\n  - id: harness\n    tasks:\n"
             "      - id: hr.проба\n        status: plan\n", encoding="utf-8")

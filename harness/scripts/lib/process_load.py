@@ -42,7 +42,7 @@ TRANSCRIPT_AGE_S = 15 * 60
 TRANSCRIPT_TAIL = 256 * 1024
 # Журналы, которые ротирует сборщик по PROCESS_LOAD_MAX_MB: .jsonl logrotate не трогает,
 # а trigger-runner пишет решение каждой строки таблицы каждую минуту (~13 МБ в сутки).
-RUN_FILES = ("process-load", "process-runs", "trigger-runner")
+RUN_FILES = ("process-load", "process-runs", "trigger-runner", "second-load")
 EVENT_DAY = re.compile(r'\{"ts": "(\d{4}-\d\d-\d\d)T')
 TOKEN_MONTH = re.compile(r"tokens-(\d{4}-\d\d)[-.]")
 UNDETERMINED = "не определён"
@@ -176,7 +176,7 @@ def scan(proc_dir, cg_dir, rules: dict) -> dict:
     # виртуалке в него входит и украденное гипервизором (замер 06.11: ≈0,25 ядра), без steal
     # «вне корзин» уходит в минус. idle и iowait — не работа.
     busy = (fields[0] + fields[1] + fields[2] + fields[5] + fields[6] + fields[7]) / TICK
-    return {"uptime": float(read_text(os.path.join(proc_dir, "uptime")).split()[0]), "busy": busy,
+    return {"uptime": float(read_text(os.path.join(proc_dir, "uptime")).split()[0]), "busy": busy, "ticks": sum(fields[:8]) / TICK,
             "cores": sum(1 for line in machine if re.match(r"cpu\d+ ", line)), "procs": procs,
             "buckets": buckets, "links": links, "top": top,
             "cgroups": {path: cgroup_usage(cg_dir, path) for path in paths}}
@@ -482,7 +482,7 @@ def attribute(prev, snap: dict, rules: dict, proc_dir, transcripts: Transcripts,
     parents = {snap["procs"][pid]["ppid"] for pid in labels}
     tracked = {pid: labels.get(pid) for pid, p in snap["procs"].items()
                if pid in labels or p["cg"] == ROOT_CGROUP or pid in parents}
-    state = {"uptime": snap["uptime"], "busy": snap["busy"], "cgroups": snap["cgroups"], "top": snap["top"],
+    state = {"uptime": snap["uptime"], "busy": snap["busy"], "ticks": snap["ticks"], "cgroups": snap["cgroups"], "top": snap["top"],
              "procs": {proc_key(snap["procs"][pid]): {
                  "own": snap["procs"][pid]["own"], "kids": snap["procs"][pid]["kids"],
                  "ppid": snap["procs"][pid]["ppid"], "cg": snap["procs"][pid]["cg"],
@@ -523,6 +523,9 @@ def attribute(prev, snap: dict, rules: dict, proc_dir, transcripts: Transcripts,
     rest = {unit: round(delta(snap["cgroups"][path], (prev.get("cgroups") or {}).get(path)) - split_cpu[unit], 3) + 0.0
             for path, unit in ((p, p.rsplit("/", 1)[-1]) for p in SPLIT_UNITS) if snap["cgroups"].get(path) is not None}
     machine = snap["busy"] - prev["busy"]
+    # У виртуалки под нагрузкой ядро теряет тики: за минуту их набирается треть. Доля занятых при этом верна, абсолютное число — нет.
+    if passed := snap["ticks"] - prev.get("ticks", snap["ticks"]):
+        machine = machine / passed * window * snap["cores"]
     rest["вне_корзин"] = round(machine - sum(
         delta(now, (prev.get("top") or {}).get(name)) for name, now in snap["top"].items()), 3) + 0.0
     return {"окно_с": round(window, 1), "ядер": snap["cores"], "машина_cpu_с": round(machine, 2),

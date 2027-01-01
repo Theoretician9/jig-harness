@@ -22,6 +22,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+
 # Сколько слов перед находкой смотрим, решая «приказ или рассуждение».
 ОКНО_ПЕРЕД = 3
 
@@ -31,7 +34,7 @@ import yaml
 
 def данные(путь: str | None = None) -> dict:
     try:
-        return yaml.safe_load(Path(путь or КОНФИГ).read_text(encoding="utf-8")) or {}
+        return live_config.load("queue", путь or КОНФИГ)
     except (OSError, yaml.YAMLError):
         return {}
 

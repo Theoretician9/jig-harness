@@ -34,9 +34,11 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(HERE.parent.parent)
+sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 from orders_write_guard import write_targets  # noqa: E402
 

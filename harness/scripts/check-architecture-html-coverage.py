@@ -23,8 +23,10 @@ from pathlib import Path
 
 import yaml
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 import yaml_fast  # noqa: E402
 НЕ_РАЗЛОЖЕНО = "unplaced"
 

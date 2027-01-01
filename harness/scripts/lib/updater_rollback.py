@@ -21,6 +21,13 @@ def _замок_постановки():
             fcntl.flock(файл, fcntl.LOCK_UN)
 
 
+def _on_version_folder() -> str:
+    """Причина отказа на папке версии: раскладка и её откат легли бы файлами поверх ссылок, в проект."""
+    if not release_links.current_link(_layout_project()[0]).is_symlink():
+        return ""
+    return "харнес стоит папкой версии (.harness/current), версии меняет scripts/switch-release.py"
+
+
 def поставить(*, разложить=None, перезапустить=None, проверить=None,
               сказать=None, спросить=None, reset_own=False, host=None,
               сверить_корень=None, despite_reds=False, выбрать_хвост=None) -> dict:
@@ -34,6 +41,9 @@ def поставить(*, разложить=None, перезапустить=No
             причина = "уже идёт другая постановка обновления"
             сказать(f"Обновление не поставлено: {причина}")
             return {"поставлено": False, "беда": причина}
+        if _on_version_folder():
+            сказать(f"Обновление не поставлено: {_on_version_folder()}")
+            return {"поставлено": False, "беда": _on_version_folder()}
         if _последняя_постановка()[1].get(UNFINISHED):
             # Новую — следующим запуском: откат кладёт на диск прежний код обновлятора,
             # и постановка тем же процессом смешала бы его с кодом в памяти.
@@ -149,6 +159,8 @@ def roll_back_interrupted(say) -> dict | None:
 
 def _rollback_guarded(lay, restart, say) -> dict:
     """Откат, чьё исключение доходит до владельца. Запись остаётся: пакет мог не вернуться."""
+    if _on_version_folder():
+        return _отказ_отката(_on_version_folder(), say)
     try:
         return _откатить_под_замком(lay, restart, say)
     except Exception as trouble:

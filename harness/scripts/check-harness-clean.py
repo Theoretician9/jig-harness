@@ -40,8 +40,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 from config import конфиг, путь_harness_conf  # noqa: E402
 
 

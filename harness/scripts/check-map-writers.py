@@ -33,8 +33,10 @@ import re
 import sys
 from pathlib import Path
 
-КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(КОРЕНЬ, 'scripts', 'lib'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = str(project_root(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import demon_parts  # noqa: E402
 
 КАТАЛОГИ = ('scripts', 'harness')

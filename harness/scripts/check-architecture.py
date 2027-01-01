@@ -32,6 +32,7 @@ sys.path.insert(0, str(ЗДЕСЬ / "lib"))
 import architecture  # noqa: E402
 import config  # noqa: E402
 import demon_parts  # noqa: E402
+import live_config  # noqa: E402
 
 ДЕРЕВО = config.корень_дерева(__file__)
 ЧИТАТЕЛИ = ("map-from-message.py", "check-pipeline.py")
@@ -175,8 +176,8 @@ def парный_выход(куда: str, откуда: str, выходы: set,
 
 
 def шаги_пайплайна() -> dict:
-    шаги = architecture.load_yaml_fast(путь("HARNESS_PIPELINE_CONF", "harness/config/pipeline.yaml"))
-    return {к: list(з or []) for к, з in (шаги or {}).get("шаги", {}).items()}
+    настройки = live_config.load("pipeline", путь("HARNESS_PIPELINE_CONF", "harness/config/pipeline.yaml"))
+    return {к: list(з or []) for к, з in настройки.get("шаги", {}).items()}
 
 
 def имена_проверок() -> set:

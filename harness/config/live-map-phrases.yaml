@@ -35,6 +35,7 @@
   consent.yes: владелец дал согласие
   owner_reply.told: владельцу ответили
   owner_reply.closed: ответ владельцу закрыт
+  owner_reply.nudged: смене напомнили ответить владельцу
   owner_reply.silent: владелец ждёт ответа
   channel_reply.skip: ответ в канал пропущен
   channel_reply.block: ответ в канал задержан

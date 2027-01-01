@@ -723,6 +723,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  second-load:
+    file: second-load.jsonl
+    writers: [scripts/lib/second_server_load.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   env-teardown:
     file: env-teardown.jsonl
     writers: none

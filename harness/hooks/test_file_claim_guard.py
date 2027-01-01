@@ -56,7 +56,7 @@ CLAIM_EVENT = "file.claim"
 SHARED_REL = "harness/config/stand-shared.yaml"
 HC = "harness/config/harness.conf"
 MECH = "harness/config/mechanisms.yaml"
-LIB_FILES = ("config.py", "events.py", "launch_plan_lib.py", "patterns.py")
+LIB_FILES = ("config.py", "events.py", "launch_plan_lib.py", "patterns.py", "roots.py")
 LIB_DIR = HERE.parent / "lib"
 sys.path.insert(0, str(LIB_DIR))
 from stand import git_with  # noqa: E402

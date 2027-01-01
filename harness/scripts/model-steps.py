@@ -19,11 +19,13 @@ import sys
 
 import yaml
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+import live_config  # noqa: E402
 
-def читать(путь: str) -> dict:
+
+def читать(имя: str, путь: str) -> dict:
     try:
-        with open(путь, encoding="utf-8") as fh:
-            return yaml.safe_load(fh) or {}
+        return live_config.load(имя, путь)
     except (OSError, yaml.YAMLError):
         return {}
 
@@ -41,9 +43,9 @@ def main() -> int:
     # Пути по умолчанию — боевые: гейт ворот зовёт скрипт без окружения, и без
     # умолчаний он проверял бы пустоту, оставаясь зелёным (та же беда, что с
     # самотестом на синтетических файлах).
-    таблица = читать(os.environ.get("MODELS_CONF")
+    таблица = читать("models", os.environ.get("MODELS_CONF")
                      or os.path.join(КОРЕНЬ, "harness", "config", "models.yaml")).get("модели") or {}
-    шаги = читать(os.environ.get("PIPELINE_CONF")
+    шаги = читать("pipeline", os.environ.get("PIPELINE_CONF")
                   or os.path.join(КОРЕНЬ, "harness", "config", "pipeline.yaml")).get("шаги") or {}
     if not шаги:
         print("шагов пайплайна не прочитать — проверять нечего", file=sys.stderr)

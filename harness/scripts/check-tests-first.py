@@ -36,7 +36,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 # Умолчания, если пульта нет. Замер истории (1192 коммита): без сужения правило
 # даёт 135 коммитов с находками, и почти все ложные — тест на миграцию, на
 # shell-скрипт и на React-компонент не пишут ни здесь, ни где-либо ещё.
@@ -52,10 +56,8 @@ def конфиг():
     """(исключения путей, расширения, пропускать, строгость) — с пульта владельца."""
     данные = {}
     try:
-        import yaml
-        with open(КОРЕНЬ / "harness" / "config" / "pipeline.yaml", encoding="utf-8") as fh:
-            данные = yaml.safe_load(fh) or {}
-    except (OSError, ValueError, ImportError):
+        данные = live_config.load("pipeline", КОРЕНЬ / "harness" / "config" / "pipeline.yaml")
+    except (OSError, ValueError):
         данные = {}
     свои = данные.get("тесты_до_кода") or {}
     return (данные.get("исключения_путей") or ["scripts/", "harness/"],

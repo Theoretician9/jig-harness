@@ -212,6 +212,8 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
         print(f"[обновление] непрогнанные проверки сами не пойдут, прогнать: {tail['прогнать']}")
     if result.get("ключ выпуска"):
         data["ключ выпуска"] = result["ключ выпуска"]
+    if result.get("проверка до постановки"):
+        data["проверка до постановки"] = result["проверка до постановки"]
     if result.get("раскладка"):
         data["раскладка"] = result["раскладка"]
     text = (f"# Отчёт установки: {data['до']} → {data['после'] or '—'}, {verdict}\n\n```yaml\n"

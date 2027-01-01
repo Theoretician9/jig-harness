@@ -27,7 +27,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 СЕМЕНА = "UNIFIED/templates"
 МЕТКА = "СЕМЯ ПЕРВОЙ УСТАНОВКИ"
 # Сколько первых строк смотрим: метка стоит сразу после shebang и кодировки.

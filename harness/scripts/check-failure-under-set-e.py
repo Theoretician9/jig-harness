@@ -33,8 +33,9 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
 import demon_parts  # noqa: E402
 import layout_manifest  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+КОРЕНЬ = str(project_root(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 КАТАЛОГИ = ('harness/demons', 'scripts', 'scripts/hooks')
 
 ЕСТЬ_SET_E = re.compile(r'^set -[a-z]*e', re.M)

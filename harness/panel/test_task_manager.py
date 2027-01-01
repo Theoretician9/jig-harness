@@ -350,6 +350,10 @@ def second_server(stand: Stand) -> None:
         code, body = stand.data(path)
         judge(code == 503 and body["нет данных"].startswith("Связи со вторым сервером нет. Последний замер — ") and f"{datetime.fromtimestamp(now - 35):%H:%M:%S}" in body["нет данных"],
               f"связи нет дольше 15 секунд — данных нет и время последнего: {body}")
+    write(file, {"v": 1, "беда": None, "замеры": [{**before, "в": now - 110}, {**after, "в": now - 50}]})
+    judge(len(ask(stand, load)["точки"]) == 1 and len(ask(stand, listed)["строки"]) > 2, "зрителя не было, замер минутный — экран открывается с него, а не с «данных нет»")
+    write(file, {"v": 1, "беда": None, "замеры": [{**before, "в": now - 400}, {**after, "в": now - 300}]})
+    judge(stand.data(load)[0] == 503, "и минутный замер вечно свежим не считается")
     write(file, {"v": 1, "беда": None, "замеры": [before, {**after, "в": now + 5000}]})
     judge(stand.data(load)[0] == 503, "замер из будущего вечно свежим не стал")
     empty = {**after, "файлы": {**after["файлы"], "meminfo": after["файлы"]["meminfo"].replace("MemTotal:", "MemTotal: 0\nWas:")}}
@@ -415,7 +419,6 @@ def history(stand: Stand) -> None:
     judge(ask(stand, "/task-manager?server=second&part=history&period=hour")["точки"] == [], "история второго сервера своя: чужие точки за неё не выданы")
     ring(stand, [now - ago for ago in range(300, -1, -5)], "load-history-second.bin")
     judge(len(ask(stand, "/task-manager?server=second&part=history&period=hour")["точки"]) >= 30, "второй сервер — то же кольцо, свой файл")
-    judge(stand.data("/task-manager?server=second&part=heavy&period=hour")[0] == 404, "журнала процессов у второго сервера нет")
     stand.configure()
     (stand.panel / "load-history.bin").write_bytes(b"x" * 50)
     judge(ask(stand, path + "hour")["точки"] == [], "битый файл экран не роняет")
@@ -448,13 +451,23 @@ def heavy(stand: Stand) -> None:
     judge(ADDRESS not in str(body) and first["имя"] != "backup", f"имена словами и без адресов: {[r['имя'] for r in body['строки']]}")
     with open(journal, "a", encoding="utf-8") as handle:
         handle.write(line(1, [group("sentinel", 110)]) + '{"обрыв')
-    load_view._journals["hour"].asked = 0
+    load_view._journals["hour", False].asked = 0
     again = ask(stand, path + "hour")
     judge(len(again["строки"]) == 4 and again["строки"][1]["точки"][0] == body["строки"][1]["точки"][0], "дочитано новое, старое посчитано один раз")
+    judge(stand.data("/task-manager?server=second&part=heavy&period=hour")[0] == 404, "второго сервера у копии нет — нет и его процессов")
+    write(stand.root / "harness.conf", stand.conf() + 'REMOTE_RUNNER="runner"\n')
+    other = "/task-manager?server=second&part=heavy&period="
+    (stand.logs / "second-load.jsonl").unlink(missing_ok=True)
+    judge(ask(stand, other + "hour")["строки"] == [], "процессы второго сервера — свои: здешние за них не выданы")
+    write(stand.logs / "second-load.jsonl", line(120, [group("python3", 30), group(f"x {ADDRESS}", 3)]) + line(60, [group("python3", 30)]))
+    load_view.reset()
+    rows = ask(stand, other + "day")["строки"]
+    judge([(row["имя"], row["процессор"]) for row in rows] == [("python3", 25.0), ("x (адрес)", 1.2)], f"тяжёлые второго сервера, адрес закрыт: {rows}")
+    stand.configure()
     judge(len(ask(stand, path + "week")["строки"]) == 4 and stand.data(path + "minute")[0] == 404, "неделя есть, минуты у журнала нет")
     with open(journal, "a", encoding="utf-8") as handle:
         handle.write("\n" + line(0, [{"id": "sentinel", "cpu_с": 1}]))
-    load_view._journals["hour"].asked = 0
+    load_view._journals["hour", False].asked = 0
     code, body = stand.data(path + "hour")
     judge(code == 503 and bool(body.get("нет данных")), f"строка журнала другой формы — причина словами, служба цела: {code}")
 

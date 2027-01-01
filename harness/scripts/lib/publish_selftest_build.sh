@@ -180,6 +180,37 @@ selftest_typical() {
     else echo "  ПЛОХО годная запись не сняла 6г: код $RC, ${OUT: -160}"; ok=0; fi
 }
 
+# Папка версии (RELEASE_DIR=1): выпуск везёт опись, равную своим файлам, а служба молча не меняется.
+selftest_release_folder() {
+    local dvor="$T/папка" unit="harness/panel/proba.service.in" tag moved inventory
+    proba_dvor "$dvor"
+    mkdir -p "$dvor/пакет/harness/panel"
+    printf '[Service]\nExecStart=/bin/true\n' > "$dvor/пакет/$unit"
+    git -C "$dvor/пакет" add -A
+    git -C "$dvor/пакет" -c user.name=t -c user.email=t@t commit -qm служба
+    OUT=$(RELEASE_DIR=1; proba_publ "$dvor"); RC=$?
+    tag=$(git -C "$dvor/удалённый.git" rev-parse -q --verify 'v0.1.0^{commit}')
+    # Судья описи зовётся и при упавшем выпуске: проба путей двери ждёт его зова на заглушках сборки.
+    python3 -I "$SCRIPTS_REAL/lib/release_inventory.py" --check "$dvor/удалённый.git" "$tag" > /dev/null; inventory=$?
+    if [ "$RC$inventory" = 00 ] && git -C "$dvor/удалённый.git" cat-file -e "$tag:harness/release-folder.sha256" 2>/dev/null; then
+        echo "  ок    папка версии: выпуск на удалённом везёт опись, равную его файлам"
+    else
+        echo "  ПЛОХО папка версии: код $RC, описи в выпуске нет или она не сошлась: $(tail -2 <<< "$OUT" | tr '\n' ' ')"; ok=0
+    fi
+
+    printf '[Service]\nExecStart=/bin/false\n' > "$dvor/пакет/$unit"
+    proba_zapis "$dvor" "Выпуск 0.1.1: служба"
+    git -C "$dvor/пакет" add -A
+    git -C "$dvor/пакет" -c user.name=t -c user.email=t@t commit -qm "другая служба"
+    OUT=$(RELEASE_DIR=1; proba_publ "$dvor"); RC=$?
+    moved=$(kommitov "$dvor/удалённый.git")
+    if [ "$RC" != 0 ] && [ "$moved" = 1 ] && grep -q "меняет службы или права: $unit" <<< "$OUT"; then
+        echo "  ок    БОЛЬНОЙ СЛУЧАЙ: выпуск меняет службу — отказ с именем файла, наружу не уехало"
+    else
+        echo "  ПЛОХО выпуск с другой службой: код $RC, коммитов $moved: $(tail -2 <<< "$OUT" | tr '\n' ' ')"; ok=0
+    fi
+}
+
 selftest_push_refusals() {
     # БОЛЬНОЙ: удалённый ушёл вперёд чужим коммитом — отказ без force.
     CHUZHOJ=$(mktemp -d)

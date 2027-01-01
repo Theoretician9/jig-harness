@@ -34,7 +34,10 @@ from pathlib import Path
 
 import yaml
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 # Схема паспорта — ДАННЫЕ (harness/config/passport.yaml), а не кортежи здесь.
 # Прежде добавить поле было нельзя без правки сторожа: две разные причины
 # изменения жили в одном файле. Путь подставляется HARNESS_PASPORT — по образцу

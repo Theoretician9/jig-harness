@@ -119,6 +119,7 @@ if [ "${1:-}" = "--selftest" ]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${ROOT%%/.harness/versions/*}"   # ворота из папки версии судят проект, а не её
 # Что проверяется — снимаем ДО первой проверки: коммит или правка, появившиеся
 # за время ворот, ворота не видели, и итог не вправе называть их проверенными.
 GATES_SHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")
@@ -220,11 +221,13 @@ for item in checks:
         проверка "$NAME" bash -c "$CMD"
     done < "$HK_LIST"
     rm -f "$HK_LIST"
+    gates_run_project_own
     gates_wait_all
     gates_recheck_reds
-    gates_save_reds
     gates_except_skipped_line
+    gates_internal_skipped_line
     gates_unrun_report
+    gates_save_reds
     HK_RC=$((RED + GATES_UNRUN_N)); [ "$HK_RC" -gt 255 ] && HK_RC=255
     echo "=== итог: зелёных $GREEN, красных $RED$(gates_flakes_tail) ==="
     printf '{"ts":"%s","режим":"%s","зелёных":%s,"красных":%s,"флейков":%s,"sha":"%s","чисто":%s,"код":%s,"прогон":"%s"}\n' \
@@ -588,6 +591,9 @@ done
 проверка "имена файлов"   bash -c 'git -c core.quotepath=false diff --cached --name-only --diff-filter=AR | python3 scripts/check-file-names.py'
 проверка "история в комментариях" python3 scripts/test_comment_history.py
 проверка "долг кода" python3 scripts/test_code_debt.py
+проверка "данные от своего места" python3 scripts/test_own_place.py
+проверка "два корня" python3 scripts/test_roots.py
+проверка "настройки копии" python3 scripts/test_live_config.py
 # Присваивание из конвейера с grep под set -e: пустой grep роняет ВЕСЬ
 # скрипт молча. Так умирал сторож сессий, когда fuser не показывал
 # держателя лока — ни одной строки в лог, ротации нет (улика 11.09.2026).
@@ -681,6 +687,7 @@ done
 проверка "диспетчер задач панели" python3 harness/panel/test_task_manager.py
 проверка "экран токенов" python3 harness/panel/test_token_spend.py
 проверка "свод расхода токенов" python3 scripts/test_token_totals.py
+проверка "экран агентов панели" python3 scripts/test_agents_screen.py
 проверка "запасная копия ключа" python3 harness/panel/test_release_key_copy.py
 проверка "подтверждение панели" python3 harness/panel/test_confirmation.py
 проверка "витрина панели"  python3 harness/panel/test_state.py
@@ -711,6 +718,7 @@ done
 проверка "обновление"     python3 scripts/test_update.py
 проверка "обновление: свои коммиты" python3 scripts/test_update_own_commits.py
 проверка "обновление: откат укладки" python3 scripts/test_update_layout_rollback.py
+проверка "обновление: суд до постановки" python3 scripts/test_update_release_dir.py
 проверка "обновление: вопрос о прежних файлах" python3 scripts/test_update_stale_question.py
 проверка "обновление: пара файлов" python3 scripts/test_update_kept_file_pair.py
 проверка "обновление: патч правок копии" python3 scripts/test_copy_edit_patch.py
@@ -723,6 +731,10 @@ done
 проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py
 проверка "неполная история" python3 scripts/test_update_shallow_history.py
 проверка "подписанный выпуск" python3 scripts/test_release_signature.py
+проверка "опись папки версии" python3 scripts/test_release_inventory.py
+проверка "права в выпуске" python3 scripts/test_release_rights.py
+проверка "папка версии: переключение и переезд" python3 scripts/test_switch_release.py
+проверка "ворота копии: проверки проекта" python3 scripts/test_gates_project.py
 проверка "страницы Releases" python3 scripts/test_release_page.py
 проверка "ключ выпуска встаёт на копию" python3 scripts/test_release_key_pin.py
 проверка "запертая ключом копия отпирается" python3 scripts/test_release_key_locked_copy.py
@@ -1380,6 +1392,7 @@ if [ "${1:-}" = "--всё" ]; then
     done
 fi
 
+gates_run_project_own
 gates_wait_all
 # Стена тяжёлой части: от входа в раздел --всё до конца ожидания пула (хвост лёгких из
 # пула входит). Очередь берёт строку в «тяжёлых_с».
@@ -1389,6 +1402,7 @@ YELLOW_TAIL=""
 [ "$YELLOW" -gt 0 ] && YELLOW_TAIL=", жёлтых $YELLOW (обкатка)"
 gates_dev_skipped_line
 gates_except_skipped_line
+gates_internal_skipped_line
 gates_unrun_report
 gates_save_reds
 echo "=== итог: зелёных $GREEN, красных $RED$YELLOW_TAIL$(gates_flakes_tail) ==="

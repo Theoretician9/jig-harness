@@ -17,6 +17,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+from roots import project_root  # noqa: E402
+
 CLASS = "подагент"
 
 
@@ -30,7 +33,7 @@ def assembler():
 
 def context_text() -> str:
     builder = assembler()
-    tree = Path(os.environ.get("SELF_TREE_DIR") or HERE.parent.parent)
+    tree = Path(os.environ.get("SELF_TREE_DIR") or project_root(HERE.parent.parent))
     policy = builder.load_policy(Path(os.environ.get("LAUNCH_POLICY")
                                       or tree / "harness" / "config" / "launch-policy.yaml"))
     etalon = Path(os.environ.get("SELF_ETALON_DIR") or builder.DEFAULT_ETALON)

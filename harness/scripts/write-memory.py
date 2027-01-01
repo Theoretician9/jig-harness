@@ -29,8 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф                                     # noqa: E402
 import panel_writer as писатель                      # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ПАМЯТЬ = Path(os.environ.get("HARNESS_PAMYAT") or КОРЕНЬ / "память")
 LOG_DIR = Path(конф.log_dir())
 # Имя записи: русские и латинские буквы, цифры, дефис. Ни точек, ни путей.

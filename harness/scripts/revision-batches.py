@@ -29,8 +29,10 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                     # noqa: E402
+import live_config                                        # noqa: E402
+from roots import project_root  # noqa: E402
 
-ПРОЕКТ = Path(os.environ.get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
+ПРОЕКТ = Path(os.environ.get("PROJECT_DIR") or project_root(Path(__file__).resolve().parent.parent))
 ЖУРНАЛЫ = Path(конф.log_dir())
 КОНФИГ = Path(os.environ.get("REVIZIA_CONF") or ПРОЕКТ / "harness" / "config" / "audit.yaml")
 КУРСОР = ЖУРНАЛЫ / "revizia" / "курсор.json"
@@ -47,7 +49,7 @@ import config as конф                                     # noqa: E402
 
 
 def конфиг() -> dict:
-    return yaml.safe_load(КОНФИГ.read_text(encoding="utf-8")) or {}
+    return live_config.load("audit", КОНФИГ)
 
 
 def _по_маскам(маски, корень: Path) -> dict:

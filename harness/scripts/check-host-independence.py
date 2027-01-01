@@ -51,8 +51,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                     # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ВОРОТА = КОРЕНЬ / "scripts" / "gates.sh"
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "host-independence.yaml"
 # Группы, которые и в воротах идут по очереди: пул прибора их тоже не смешивает.

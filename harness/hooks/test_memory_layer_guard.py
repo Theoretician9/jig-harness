@@ -80,11 +80,11 @@ def check(name: str, ok: bool, details: str = "") -> None:
         print(f"ПЛОХО · {name} — {details[:300]}")
 
 
-def run_hook(payload, layers: Path, cwd: Path = ROOT) -> tuple[int, str, str]:
+def run_hook(payload, layers: Path, cwd: Path = ROOT, root: Path = ROOT) -> tuple[int, str, str]:
     """Хук с JSON на stdin. payload-строка уходит как есть (битый вход)."""
     text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
-    env = dict(os.environ, MEMORY_LAYERS=str(layers), MEMORY_GUARD_ROOT=str(ROOT),
-               CLAUDE_PROJECT_DIR=str(ROOT))
+    env = dict(os.environ, MEMORY_LAYERS=str(layers), MEMORY_GUARD_ROOT=str(root),
+               CLAUDE_PROJECT_DIR=str(root))
     env.pop("MEMORY_GUARD_UNDER_TEST", None)
     done = subprocess.run([sys.executable, str(HOOK)], input=text, capture_output=True,
                           text=True, timeout=30, cwd=str(cwd), env=env)
@@ -235,6 +235,22 @@ def case_outside_project() -> None:
         check(f"пакет: Edit {target} — пропуск", ok, why)
 
 
+def case_version_folder() -> None:
+    """Код харнеса за ссылкой на папку версии: слой остаётся слоем и из проекта, и из рабочей папки."""
+    project = STAND / "versioned"
+    for rel in ("harness/self/core.json", "harness/self/instance.yaml"):
+        target = project / ".harness" / "versions" / "v1" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}\n", encoding="utf-8")
+    worktree = project / ".claude" / "worktrees" / "w1"
+    worktree.mkdir(parents=True)
+    for tree in (project, worktree):
+        (tree / "harness").symlink_to(project / ".harness" / "versions" / "v1" / "harness")
+        for rel, hint in (("harness/self/core.json", CORE_HINT), ("harness/self/instance.yaml", HUMAN_HINT)):
+            ok, why = denied(run_hook(payload("Edit", str(tree / rel)), LIVE_LAYERS, root=tree), hint)
+            check(f"папка версии, {tree.name}: Edit {rel} — отказ", ok, why)
+
+
 def case_stand_layers() -> None:
     """Хук читает файл слоёв, а не свой список: в стендовом файле core.json нет,
     зато есть пути, которых нет больше нигде."""
@@ -275,6 +291,7 @@ def main() -> int:
     case_path_forms()
     case_notebook_and_tools()
     case_outside_project()
+    case_version_folder()
     case_stand_layers()
     case_fail_open()
     print(f"итог: случаев {cases}, неудач {failures}")

@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as конф                                     # noqa: E402
 import layout_journal                                     # noqa: E402
+import roots                                              # noqa: E402
 import rotation_flag                                      # noqa: E402
 
 REASON = "обновление"
@@ -38,7 +39,7 @@ AT_IMPORT = re.compile(r"(?<![\w`])@(\.?/?[\w./*\-]*[./][\w./*\-]*)")
 
 
 def project_root() -> Path:
-    return Path(конф.конфиг().get("PROJECT_DIR") or конф.корень_дерева())
+    return Path(конф.конфиг().get("PROJECT_DIR") or roots.project_root(конф.корень_дерева()))
 
 
 def masks_file() -> Path:

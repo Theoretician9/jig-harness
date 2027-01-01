@@ -33,7 +33,9 @@
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
-KOREN="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=lib/roots.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/roots.sh"
+KOREN="$(project_root "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)")"
 DISPATCHER="$KOREN/scripts/tg-dispatcher.sh"
 [ "${1:-}" = "--диспетчер" ] && DISPATCHER="$2"
 

@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_inventory  # noqa: E402
 import release_notes  # noqa: E402
 import release_signature  # noqa: E402
 
@@ -89,6 +90,9 @@ def release_head(build: str, tag: str) -> str:
 def signed_on_head(build: str, tag: str) -> str:
     """Местный тег на HEAD с годной подписью: нет — ставится, есть без подписи — отказ."""
     head = release_head(build, tag)
+    stale = release_inventory.check_release(build, head)
+    if stale:
+        raise Refusal(f"{stale} — копии отвергли бы папку версии, не отправляю")
     local = local_tag_commit(build, tag)
     if local and local != head:
         raise Refusal(f"местный тег {tag} стоит на другом коммите — не двигаю")

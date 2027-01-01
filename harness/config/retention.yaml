@@ -340,6 +340,13 @@
     вид: каталог
     уборщик: "harness/demons/disk-cleanup.sh: шаг 8в"
     хранить: "BACKUP_UPDATE_KEEP новейших целых (печать copy_seal.py); дата из будущего не считается и не снимается"
+  - имя: папки-выпусков
+    создатель: "scripts/lib/release_dir.py: publish"
+    где: "$PROJECT_DIR/.harness/versions"
+    маска: "*"
+    вид: каталог
+    уборщик: "scripts/lib/release_dir.py: sweep_versions"
+    хранить: "три новейших и та, на которую смотрит current"
   - имя: теги-выката
     создатель: "scripts/lib/door_stages_build.sh: set_image_sha12 (тег :<sha12> сборки и --проверки)"
     где: "docker images"

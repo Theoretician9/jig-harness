@@ -76,8 +76,9 @@ import cards as разбор_карточки                     # noqa: E402
 import layout_manifest                                  # noqa: E402
 import patterns as формы                            # noqa: E402
 import task_history                                     # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 КАРТА = КОРЕНЬ / "dev-map.yaml"
 СПИСОК_ВЛАДЕЛЬЦУ = КОРЕНЬ / "docs" / "приёмка" / "очередь-владельца.md"
 ПОТОЛОК_СЕК = 120

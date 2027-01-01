@@ -2,7 +2,8 @@
 """Гейт коммита: долг кода не растёт.
 
 Судит только изменённые файлы кода, индекс против HEAD: длину файла и функции — против
-отметки с запасом, новые копии служебных функций, новые русские имена функций.
+отметки с запасом, новые копии служебных функций, новые русские имена функций, новые места,
+где данные проекта ищут от своего места (own_place.py).
 Отметки (docs/code-debt.yaml) гейт опускает сам и кладёт в тот же коммит.
 
     check-code-debt.py [--stage]     --stage — отметки можно положить в коммит
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from code_debt import (  # noqa: E402
     HARNESS_PATHS, MARKS, Limits, dump_marks, functions, lowered, measured, parse_marks, sizes)
 import layout_manifest  # noqa: E402
+from own_place import own_places  # noqa: E402
 from stand import git, git_run  # noqa: E402
 
 STAND = "scripts/lib/stand.py (git, git_run, git_with)"
@@ -41,6 +43,7 @@ class Change:
         self.new_functions = functions(new_path, new_text)
         self.old = sizes(old_path, old_text, self.old_functions)
         self.new = sizes(new_path, new_text, self.new_functions)
+        self.old_places, self.new_places = own_places(old_path, old_text), own_places(new_path, new_text)
 
     def key_before(self, key):
         return self.old_path + key[len(self.new_path):]
@@ -180,11 +183,23 @@ def shared_refusal(name, path):
     return f"{path}: ещё одна {name}(): {ready}."
 
 
+def place_refusals(changes):
+    """Файлы, где данных проекта от своего места стало больше: прежние случаи — долг, он только убывает."""
+    for change in changes:
+        before, now = len(change.old_places), len(change.new_places)
+        if change.returned is None and now > before:
+            old = Counter(text for _, text in change.old_places)
+            line, text = next((row for row in change.new_places if not old[row[1]]), change.new_places[-1])
+            yield (f"{change.new_path}:{line}: данные проекта от своего места: {text[:90]} (случаев {now}, было {before}). "
+                   "Возьми корень через project_root(<прежний корень>) из scripts/lib/roots.py или roots.sh.")
+
+
 def judge(changes, marks, limits):
     """(отказы, предупреждения, отметки после коммита)."""
     long, after = judge_sizes(changes, marks, limits)
     refusals = [size_refusal(*row) for row in long]
     refusals += [shared_refusal(name, path) for name, path in growth(changes, is_shared_copy).items()]
+    refusals += place_refusals(changes)
     warnings = []
     for name, path in growth(changes, lambda _path, name, _top: CYRILLIC.search(name)).items():
         text = f"{path}: новое русское имя функции {name}. Назови по-английски."

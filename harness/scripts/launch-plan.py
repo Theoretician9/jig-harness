@@ -35,6 +35,7 @@ import cards                                                 # noqa: E402
 import launch_plan_lib as lib                                # noqa: E402
 import pipeline                                              # noqa: E402
 import hackathon                                             # noqa: E402
+from roots import project_root  # noqa: E402
 
 SRC = "scripts/launch-plan.py"
 JOURNAL = "вложенность"
@@ -75,7 +76,7 @@ class Ctx:
     """Места и время одного вызова."""
 
     def __init__(self, opts: dict):
-        tree = config.корень_дерева(__file__)
+        tree = project_root(config.корень_дерева(__file__))
         self.root = Path(os.environ.get("HARNESS_PROJECT_ROOT") or tree)
         self.devmap = Path(opts.get("--карта") or os.environ.get("HARNESS_DEVMAP")
                            or tree / "dev-map.yaml")

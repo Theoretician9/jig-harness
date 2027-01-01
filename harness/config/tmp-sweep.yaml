@@ -12,6 +12,7 @@
   - "обновление-стенд-"
   - "proba-live-settings-"
   - "proba-ignore-lines-"
+  - "slow-git-"
   - "живая-c2-"
   - "демон-живьём-"
   - "доставка-стенд-"
@@ -25,6 +26,10 @@
   - "тон-спор-"
   - "устройство-панель-"
   - "proba-pane-door-"
+  - "proba-release-"       # стенд папки версий: scripts/test_switch_release.py
+  - "release-commit-"      # отдельный индекс коммита ссылок: scripts/lib/release_commit.py
+  - "move-settings-"       # прежняя сборка настроек на время переноса: scripts/move-to-versions.py
+  - "release-check-"       # журналы холостого запуска: scripts/switch-release.py
   - "proba-pane-lock-"
   - "warden-pane-flag-"
   - "demon-parts-"
@@ -40,6 +45,7 @@
   - "проба-больной-"
   - "проба-дороги-"        # стенд группы «дорога»: scripts/hooks/guard_road_cases.py
   - "проба-запаса-"        # стенд группы «запасной»: scripts/hooks/guard_fallback_cases.py
+  - "release-judge-"       # стенд выпуска у копии: scripts/lib/release_dir.py
   - "проба-расход-"
   - "проба-обновления-"
   - "проба-битое-"
@@ -68,6 +74,8 @@
   - "ресурсы-стенд-"
   - "proba-protected-delete-word-"
   - "proba-stand-sweep-"
+  - "proba-two-roots-"
+  - "proba-own-place-"
   - "harness-run-"
   - "dc-gates-tmp-"
   - "dc-layout-clean-"
@@ -187,6 +195,8 @@
   - "release-key-copy-"               # harness/panel/test_release_key_copy.py
   - "release-key-pin-"                # scripts/test_release_key_pin.py
   - "release-page-"                  # scripts/test_release_page.py
+  - "release-inventory-"              # scripts/test_release_inventory.py
+  - "release-rights-"                 # scripts/test_release_rights.py
   - "p10-sign-"                       # scripts/test_release_signature.py:474
   - "pipeline-history-index-probe-"   # scripts/test_pipeline_history_ignores_index.py:37
   - "pipeline-history-probe-"         # scripts/test_pipeline_history_one_pass.py:37
@@ -215,6 +225,7 @@
   - "secret-read-layout-"             # scripts/hooks/test_secret_read_layout_trust.py:286
   - "проба-сторож-силой-"             # scripts/hooks/test_guard_bash.py:3626
   - "copy-layer-probe-"               # scripts/test_copy_layer.py:287
+  - "live-config-probe-"              # scripts/test_live_config.py
   - "gates-bounds-conf-"              # scripts/test_gates_bounds.py:548
   # Пробы 22–23.12 без записи (T-R красен на чистом master): каждая убирает свой каталог
   # сама (TemporaryDirectory, rmtree), оборванный прогон оставляет отход.

@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as конф                                    # noqa: E402
+import roots                                             # noqa: E402
 
 LOG_DIR = Path(конф.log_dir())
 
@@ -98,6 +99,12 @@ def _с_правом(команда: list[str]) -> list[str]:
     return [*(агент if есть.returncode == 0 else ["sudo", "-n"]), *команда]
 
 
+def _project_script(script: Path) -> Path:
+    """Путь сценария от корня проекта: им он назван в sudoers, а настоящий файл лежит в папке версии."""
+    code = конф.корень_дерева(__file__)
+    return roots.project_root(code) / script.relative_to(code) if script.is_relative_to(code) else script
+
+
 def поднять_права(скрипт: Path, доводы: list[str], вход: str | None = None) -> int:
     """Переисполниться под sudo по своей строке sudoers; отдаёт код.
 
@@ -107,7 +114,7 @@ def поднять_права(скрипт: Path, доводы: list[str], вх�
     (улика 11.09.2026).
     """
     готово = subprocess.run(
-        _с_правом(["/usr/bin/python3", str(скрипт), *доводы, "--под-sudo"]),
+        _с_правом(["/usr/bin/python3", str(_project_script(скрипт)), *доводы, "--под-sudo"]),
         input=вход, capture_output=True, text=True, timeout=60)
     sys.stdout.write(готово.stdout)
     sys.stderr.write(готово.stderr)

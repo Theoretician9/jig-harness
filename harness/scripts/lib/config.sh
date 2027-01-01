@@ -418,6 +418,13 @@ konf_selftest() {
     echo "САМОТЕСТ ПРОВАЛЕН"; return 1
 }
 
+# Загрузчик зовут почти все сценарии: здесь соседи узнают дерево, из которого позвали. Стенд, куда
+# загрузчик скопирован один, папки версии не имеет.
+_konf_roots="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/roots.sh"
+# shellcheck source=roots.sh
+[ ! -r "$_konf_roots" ] || source "$_konf_roots"
+unset _konf_roots
+
 # Файл и подключается (source), и запускается (`config.sh --selftest`).
 if [ "${BASH_SOURCE[0]}" = "${0}" ] && [ "${1:-}" = "--selftest" ]; then
     konf_selftest

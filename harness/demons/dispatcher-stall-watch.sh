@@ -23,7 +23,8 @@
 # DISPATCH_ACK_CHECK_ENABLED=0.
 #
 # Третья работа — страж ответа владельцу (OWNER_REPLY_WATCH_ENABLED, срок
-# OWNER_REPLY_MAX_MIN): сообщение без ответа смены дольше срока — одна весть на эпизод.
+# OWNER_REPLY_MAX_MIN): сообщение без ответа дольше срока — напоминание работающей смене,
+# владельцу — одна весть на эпизод, если смена стоит или не ответила и за второй такой срок.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
@@ -117,7 +118,7 @@ ack_receipts() {
 ack_receipts
 
 # Третья работа — страж ответа владельцу (спека hr.alert-self-sensors-attention §5).
-# Сообщение владельца без ответа смены в канале дольше OWNER_REPLY_MAX_MIN — одна весть
+# Сообщение владельца без ответа смены в канале дольше OWNER_REPLY_MAX_MIN — одно решение
 # на эпизод. Стоит РАНЬШЕ DISPATCH_STALL_ENABLED: поломка круга и немая смена — разные
 # беды, и ключ круга этой работе не указ. Своё выключение — OWNER_REPLY_WATCH_ENABLED=0.
 # Прибор, pane.sh и остальное берутся из дерева самого сторожа, а не из PROJECT_DIR: так
@@ -149,16 +150,44 @@ or_agent_absent() {
     ! pane_is_agent "$PANE_CMD"
 }
 
-# Состояние эпизода по таблице §5: печатает решение — silent:<причина>, defer или told.
-# $1 — момент первого просроченного сообщения, эпоха.
-or_decide() {
-    local first_at="$1" gate
-    gate=$(pane_gate_owner)
+# Минут с последнего ответа модели; пусто — прибор не ответил.
+or_model_idle_min() {
+    timeout 30 python3 "$OR_ROOT/scripts/stall-in-log.py" --работа --shift 2>/dev/null \
+        | awk -F'\t' '$1 == "работа_мин" && $2 ~ /^[0-9]+$/ { print $2; exit }'
+}
+
+# 0 — весть до напоминания не нужна или рано, решение напечатано: $1 — причина двери окна.
+or_first_refusal() {
+    local gate="$1"
     if [ -n "$gate" ]; then echo "silent:$gate"; return 0; fi
     if or_agent_absent; then echo defer; return 0; fi
+    return 1
+}
+
+# 0 — эпизод ждёт: смене напомнили, владельцу ещё ничего не сказано.
+or_reminded() {
+    [ "$(cut -f2 "$OR_EPISODE" 2>/dev/null)" = nudged ]
+}
+
+# Состояние эпизода по таблице §5: печатает решение — silent:<причина>, defer, nudged или told.
+# $1 — момент первого просроченного сообщения, эпоха; $2 — его возраст, мин; $3 — минут с ответа модели.
+# После напоминания ротация, лимит и пропажа агента весть лишь откладывают до второго срока:
+# владельцу ещё ничего не сказано. Лимит на втором сроке судит дверь канала (код 3).
+or_decide() {
+    local first_at="$1" age="$2" idle="$3" limit="${OWNER_REPLY_MAX_MIN:-5}" gate
+    gate=$(pane_gate_owner)
+    if or_reminded && [ "$gate" != пауза ]; then
+        if [ "$age" -lt $(( limit * 2 )) ] && { [ -n "$gate" ] || or_agent_absent; }; then echo nudged; return 0; fi
+    else
+        or_first_refusal "$gate" && return 0
+    fi
     # Сторож сессий уже сказал о беде агента после сообщения — второй вести о том же не нужно.
     if [ -f "$OR_AGENT_TOLD" ] && [ "$(stat -c %Y "$OR_AGENT_TOLD")" -gt "$first_at" ]; then
         echo "silent:агента-нет"; return 0
+    fi
+    # Работающая смена ответит сама, если ей напомнить; весть владельцу ответа не ускорит.
+    if [ -n "$idle" ] && [ "$idle" -lt "$limit" ] && [ "$age" -lt $(( limit * 2 )) ]; then
+        echo nudged; return 0
     fi
     echo told
 }
@@ -170,15 +199,13 @@ or_kick_accepted() {
         "$LOG_DIR/доставка.jsonl" 2>/dev/null
 }
 
-# Весть: $1=имя файла, $2=ЧЧ:ММ, $3=возраст первого, мин, $4=текст, $5=сколько просрочено.
+# Весть: $1=имя файла, $2=ЧЧ:ММ, $3=возраст первого, мин, $4=текст, $5=сколько просрочено,
+# $6=минут с ответа модели.
 or_text() {
-    local name="$1" hm="$2" age="$3" text="$4" count="$5" taken="ещё не взяла его" last k head
+    local name="$1" hm="$2" age="$3" text="$4" count="$5" idle="$6" taken="ещё не взяла его" last="" head
     or_kick_accepted "$name" && taken="уже получила его"
     [ -e "$LOG_DIR/inbox/$name" ] || taken="взяла его"
-    k=$(timeout 30 python3 "$OR_ROOT/scripts/stall-in-log.py" --работа --shift 2>/dev/null \
-        | awk -F'\t' '$1 == "работа_мин" && $2 ~ /^[0-9]+$/ { print $2; exit }')
-    last=""
-    [ -z "$k" ] || last="; последний ответ модели $k мин назад"
+    [ -z "$idle" ] || last="; последний ответ модели $idle мин назад"
     if [ "$count" -gt 1 ]; then
         head="Ваши сообщения ($count), первое $hm, ждут ответа $age мин."
     else
@@ -196,15 +223,45 @@ or_close_episode() {
     or_event owner_reply.closed ok "$name" "$(( (now - ${began:-$now}) / 60 ))" "набор просроченных пуст"
 }
 
-# Одно решение на эпизод: метка пишется только когда решение принято.
-or_start_episode() {  # $1=сейчас, $2=строки прибора
-    local now="$1" rows="$2" name hms age text first_at count decision text_out rc=0
+# Толчок и сверка, что Enter принят: $1=текст, $2=имя файла в нём. Зовётся под локом окна.
+or_nudge_locked() {
+    pane_kick "$1" || return 1
+    pane_confirm_kick "$2" || { PANE_REFUSAL="Enter не принят: напоминание стоит в строке ввода"; return 1; }
+}
+
+# Напоминание смене: $1=имя файла, $2=ЧЧ:ММ, $3=возраст, мин. Не 0 — не вошло, причина в PANE_REFUSAL.
+# Начало текста — не «[сторож»: ход, начатый служебным текстом, Stop-хук отпускает без ответа
+# владельцу (SERVICE_PREFIXES в channel_reply.py), а здесь ответ и нужен.
+or_nudge() {
+    local file="$LOG_DIR/inbox/$1"
+    [ -e "$file" ] || file="$LOG_DIR/inbox/обработано/$1"
+    pane_lock_run or_nudge_locked "Сообщение владельца $2 ждёт ответа $3 мин: $file. Ответь на него в канал сейчас, коротко, потом продолжай работу. Если уже ответил — ничего не делай. (Напоминает сторож ответа.)" "$1"
+}
+
+# Решение эпизода, кроме напоминания, окончательно: напомнив, страж судит дальше.
+or_decided() {
+    [ -e "$OR_EPISODE" ] && ! or_reminded
+}
+
+# Метка пишется только когда решение принято.
+or_judge_episode() {  # $1=сейчас, $2=строки прибора
+    local now="$1" rows="$2" name hms age text first_at count idle decision text_out rc=0
     IFS=$'\t' read -r name hms age text <<< "$(printf '%s\n' "$rows" | head -1)"
     name="$name.txt"
     count=$(printf '%s\n' "$rows" | wc -l)
     first_at=$(date -d "$(date -d "@$now" +%F) $hms" +%s)
     [ "$first_at" -le "$now" ] || first_at=$(( first_at - 86400 ))
-    decision=$(or_decide "$first_at")
+    idle=$(or_model_idle_min)
+    decision=$(or_decide "$first_at" "$age" "$idle")
+    if [ "$decision" = nudged ]; then
+        [ ! -e "$OR_EPISODE" ] || return 0
+        if or_nudge "$name" "${hms:0:5}" "$age"; then
+            or_event owner_reply.nudged ok "$name" "$age" "смена работает, напоминание подано ей"
+        else
+            say "страж ответа: напоминание о $name смене не вошло (${PANE_REFUSAL:-причина не названа})"
+            decision=told
+        fi
+    fi
     case "$decision" in
         defer)
             say "страж ответа: агента в панели нет, решение по $name отложено до возврата агента"
@@ -212,11 +269,11 @@ or_start_episode() {  # $1=сейчас, $2=строки прибора
         silent:*)
             or_event owner_reply.silent skipped "$name" "$age" "${decision#silent:}" ;;
         told)
-            text_out=$(or_text "$name" "${hms:0:5}" "$age" "$text" "$count")
+            text_out=$(or_text "$name" "${hms:0:5}" "$age" "$text" "$count" "$idle")
             CHANNEL_SEND_TIMEOUT=60 channel_send harness/demons/dispatcher-stall-watch.sh \
                 --не-досылать "$text_out" --вид авария || rc=$?
             case "$rc" in
-                0) or_event owner_reply.told ok "$name" "$age" "смена жива, ответа нет, дверь открыта" ;;
+                0) or_event owner_reply.told ok "$name" "$age" "ответа нет, дверь открыта" ;;
                 3) decision="silent:лимит"
                    or_event owner_reply.silent skipped "$name" "$age" "${HARNESS_CHANNEL_MUTE:-лимит начался до отправки}" ;;
                 # Тот же текст на следующей минуте получил бы тот же отказ: эпизод закрыт.
@@ -244,7 +301,7 @@ owner_reply_watch() {
     fi
     rows=$(printf '%s\n' "$out" | grep -P '^[0-9]+\.[0-9]+\t' || true)
     if [ -z "$rows" ]; then or_close_episode "$now"; return 0; fi
-    [ -e "$OR_EPISODE" ] || or_start_episode "$now" "$rows"
+    or_decided || or_judge_episode "$now" "$rows"
 }
 owner_reply_watch
 

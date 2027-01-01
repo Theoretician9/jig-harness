@@ -59,7 +59,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
-from stand import git_with  # noqa: E402
+from stand import git_with, with_imports  # noqa: E402
 # Дверь мутаций копии. Копии нужен каталог с соседями-ссылками: механизм берёт их от своего
 # HERE — lib/ (LIB_DIR), select-checks.py (выбор ворот), compare-with-package.py (сверка с
 # пакетом), install-new.py (перенос в пакет), git-commit-locked.sh (коммит карты). Голая копия
@@ -262,7 +262,7 @@ class Stand:
         self.proj, self.pkg, self.logs = base / "proj", base / "pkg", base / "logs"
         self.logs.mkdir(parents=True)
         files = {"scripts/pre-commit-gate.sh": STUB_GATE, "scripts/tool.py": "исходный\n",
-                 "scripts/tool2.py": "второй\n", ".gitignore": ".claude/worktrees/\n",
+                 "scripts/tool2.py": "второй\n", ".gitignore": ".claude/worktrees/\n__pycache__/\n",
                  ".gitattributes": f"{JOURNAL} merge=union\n", JOURNAL: "| дата | правка |\n"}
         for name in "abcefgho":
             files[f"{name}.txt"] = f"{name}0\n"
@@ -1369,17 +1369,24 @@ def map_ids(text: str) -> set:
     return set(re.findall(r"^\s+- id:\s*(\S+)\s*$", text, re.M))
 
 
+def lay_keeps_tasks_gate(s) -> list:
+    """Гейт пропажи задач — в проект стенда вместе с импортами; отдаёт положенные пути."""
+    names = with_imports(HERE.parent, ["scripts/check-map-keeps-tasks.py"])
+    for name in names:
+        s.write(s.proj, name, (HERE.parent / name).read_text(encoding="utf-8"))
+    return names
+
+
 def case_t2_map_with_archive(tmp: Path) -> None:
     # Поломка: очередь коммитит карту без архива — гейт «карта_теряет_задачи» отвергает
     # коммит, карта и архив главного дерева грязные навсегда (28.11: 31 карточка ушла
     # в архив, в каждом журнале очереди «карта не закоммичена (обёртка, код 1)»).
     print("т2) приёмка перенесла карточку в архив — очередь коммитит карту вместе с архивом")
     s = Stand(tmp / "т2")
-    gate = HERE / "check-map-keeps-tasks.py"
-    s.write(s.proj, "scripts/check-map-keeps-tasks.py", gate.read_text(encoding="utf-8"))
+    gate = lay_keeps_tasks_gate(s)
     s.write(s.proj, ARCHIVE, ARCHIVE_TEXT)
     s.write(s.proj, "dev-map.yaml", MAP_TEXT)
-    git(s.proj, "add", "--", "scripts/check-map-keeps-tasks.py", ARCHIVE, "dev-map.yaml")
+    git(s.proj, "add", "--", *gate, ARCHIVE, "dev-map.yaml")
     git(s.proj, "commit", "-qm", "карта, архив, гейт пропажи задач")
     hook = s.proj / ".git/hooks/pre-commit"
     hook.write_text(KEEPS_TASKS_HOOK, encoding="utf-8")
@@ -3711,15 +3718,13 @@ def case_gates_judge_batch_base(tmp: Path) -> None:
     # на hr.evo-sample-35-…, hr.fix-server-…, очередь не слила ничего 3 ч).
     print("ббп) master получил карточку во время ворот пачки — префикс не краснеет пропажей")
     s = Stand(tmp / "ббп")
-    s.write(s.proj, "scripts/check-map-keeps-tasks.py",
-            (HERE / "check-map-keeps-tasks.py").read_text(encoding="utf-8"))
+    gate = lay_keeps_tasks_gate(s)
     s.write(s.proj, "scripts/pre-commit-gate.sh", STUB_GATE.replace(
         'if [ -n "${MQ_STUB_SLEEP:-}" ]',
         'git diff --cached --name-only | python3 scripts/check-map-keeps-tasks.py || exit 1\n'
         'if [ -n "${MQ_STUB_SLEEP:-}" ]', 1))
     s.write(s.proj, "dev-map.yaml", MAP_TEXT)
-    git(s.proj, "add", "--", "scripts/check-map-keeps-tasks.py", "scripts/pre-commit-gate.sh",
-        "dev-map.yaml")
+    git(s.proj, "add", "--", *gate, "scripts/pre-commit-gate.sh", "dev-map.yaml")
     git(s.proj, "commit", "-qm", "карта и гейт пропажи задач")
     trees = [s.tree(x) for x in ("bbpa", "bbpb")]
     s.change(trees[0][1], "a.txt", "a-bbp\n")
@@ -5597,6 +5602,37 @@ def case_rebuild_generator_fails(tmp: Path) -> None:
     check("Д1б: master и ветка на прежних sha", (master, tip), (s.sha(), s.sha(branch)))
 
 
+def case_rebuild_failure_named(tmp: Path) -> None:
+    """Д1г: упавший генератор назван кодом и хвостом вывода — в отказе и в журнале, секрет под маской."""
+    # Поломка: пересборка упала, а почему — не узнать: вывод и код генератора выброшены.
+    print("Д1г) генератор упал — код и хвост вывода в отказе и журнале")
+    secret = "ghp_" + "a1B2" * 9
+    breaks = f'(print("нет файла данных {secret}", file=sys.stderr), sys.exit(7))'
+    rows, doc = master_added({"y": "y"})
+    clean = rebuild_stand(tmp, "д1г", BUILD_STUB_BREAKS.replace("sys.exit(1)", breaks, 1), rows, doc)
+    text = BUILD_STUB_TEXT.replace("target.parent.mkdir(parents=True, exist_ok=True)", breaks, 1)
+    for label, want, (s, branch, _) in (("после rebase", 3, clean),
+                                        ("в конфликте", 1, built_stand(tmp, "д1г-к", False, text))):
+        code, _, out = s.queue(branch, "--json")
+        check(f"Д1г: {label} — код и причина в отказе", (want, True, True), (code, "код 7" in out, "нет файла данных" in out))
+        said = [r["data"] for r in s.rows() if r.get("event") == "mq.пересборка-упала"]
+        check(f"Д1г: {label} — генератор и причина в журнале", (True, True),
+              (BUILD_STUB in str(said), "код 7: нет файла данных" in str(said)))
+        check(f"Д1г: {label} — секрета нет ни там, ни там", (False, False), (secret in out, secret in str(said)))
+
+
+def case_rebuild_marks_named(tmp: Path) -> None:
+    """Д1д: сборщик вернул 0, а метки конфликта в документе остались — отказ и журнал называют файл."""
+    # Поломка: оба зова сборщика зелёные, отказ молчит о причине: метки из коммита ветки ищут руками.
+    print("Д1д) метки конфликта в собранном документе — файл назван")
+    s, branch, _ = built_stand(tmp, "д1д", False, BUILD_STUB_MARKER)
+    code, _, out = s.queue(branch, "--json")
+    want = f"метки конфликта остались в {BUILT_DOC}"
+    check("Д1д: код 1, файл с метками назван", (1, True), (code, want in out))
+    check("Д1д: и в журнале", True,
+          want in str([r["data"] for r in s.rows() if r.get("event") == "mq.пересборка-упала"]))
+
+
 def case_rebuild_fresh_doc_untouched(tmp: Path) -> None:
     """Д1в: документ свежий — коммита пересборки нет, «пересобрано» пусто."""
     # Поломка: коммит пересборки делается всегда (пустой или повторный); путь попадает в отчёт
@@ -6273,7 +6309,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_lq1_built_conflict_rebuilt, case_lq1_built_and_plain_conflict,
          case_lq1_blameless_merged, case_lq1_blameless_pack_no_bisect,
          case_lq1_own_fault_not_held, case_lq1_bad_generator,
-         case_rebuild_after_clean_rebase, case_rebuild_generator_fails, case_rebuild_fresh_doc_untouched,
+         case_rebuild_after_clean_rebase, case_rebuild_generator_fails, case_rebuild_failure_named,
+         case_rebuild_marks_named, case_rebuild_fresh_doc_untouched,
          case_lq1_unrun_not_held,
          case_selection_fails_unnamed,
          # очередь без повторных кругов (06.12): красные до кода

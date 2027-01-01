@@ -186,6 +186,7 @@ _gates_init() {
     _gates_load_serial "$py"
     _gates_load_cache "$py"
     _gates_load_dev_only
+    _gates_load_project
 }
 
 # Проверки разработки самого харнеса — данные gates-harness-dev.yaml: на установке без
@@ -210,6 +211,35 @@ gates_dev_skipped_line() {
     names=$(printf '%s, ' "${GATES_DEV_SKIPPED[@]}")
     printf '  не идут: проверки разработки харнеса (%d: %s) — ключ HARNESS_DEV_GATES не 1, gates-harness-dev.yaml\n' \
         "${#GATES_DEV_SKIPPED[@]}" "${names%, }"
+}
+
+# Копия с папкой версии: её харнес побайтно тот, что прошёл ворота до выпуска, и пробы харнеса здесь
+# не идут — только проверки её проекта (gates-project.yaml). Список не прочитан или пуст — идут все:
+# «красных 0» без единой проверки хуже лишних проб.
+declare -A GATES_PROJECT=()     # имя проверки → 1; пусто — отбора нет
+GATES_PROJECT_OWN=()            # свои проверки копии: имя, команда, имя, команда…
+GATES_INTERNAL_SKIPPED=0
+_gates_load_project() {
+    [ "${HARNESS_DEV_GATES:-0}" != 1 ] && [ -e "$GATES_ROOT/.harness/current" ] || return 0
+    local name command rows="$GATES_ROOT/harness/config/gates-project.yaml"
+    while IFS= read -r -d '' name && IFS= read -r -d '' command; do
+        GATES_PROJECT[$name]=1
+        [ -z "$command" ] || GATES_PROJECT_OWN+=("$name" "$command")
+    done < <(python3 "$GATES_LIB_DIR/gates_project.py" "$rows")
+    [ "${#GATES_PROJECT[@]}" -gt 0 ] \
+        || echo "ВНИМАНИЕ: список проверок проекта $rows не прочитан — идут все проверки" >&2
+}
+gates_run_project_own() {
+    _gates_init
+    local i
+    for ((i = 0; i < ${#GATES_PROJECT_OWN[@]}; i += 2)); do
+        проверка "${GATES_PROJECT_OWN[i]}" bash -c "${GATES_PROJECT_OWN[i + 1]}"
+    done
+}
+gates_internal_skipped_line() {
+    [ "$GATES_INTERNAL_SKIPPED" -gt 0 ] || return 0
+    printf '  не идут: пробы самого харнеса (%d) — папка версии проверена до выпуска, gates-project.yaml\n' \
+        "$GATES_INTERNAL_SKIPPED"
 }
 
 # Имена, исключённые доводом --кроме: судятся на машине, не здесь; строка итога называет их.
@@ -796,6 +826,10 @@ _gates_check_one() {  # имя (шарда), команда...
     _gates_init
     if [ -n "${GATES_DEV_ONLY[$base]+x}" ] && [ "${HARNESS_DEV_GATES:-0}" != 1 ]; then
         GATES_DEV_SKIPPED+=("$name")
+        return
+    fi
+    if [ "${#GATES_PROJECT[@]}" -gt 0 ] && [ -z "${GATES_PROJECT[$base]+x}" ]; then
+        GATES_INTERNAL_SKIPPED=$((GATES_INTERNAL_SKIPPED + 1))
         return
     fi
     # Гейт без команды — самый опасный: он всегда зелёный и всегда молчит.

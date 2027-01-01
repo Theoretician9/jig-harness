@@ -61,7 +61,8 @@ make_repo() {  # имя → путь репозитория с закоммич�
   git -C "$r" config user.name проба; git -C "$r" config user.email probe@localhost
   cp "$src" "$r/scripts/pre-commit-gate.sh"; chmod +x "$r/scripts/pre-commit-gate.sh"   # копия мутации бывает без бита
   cp "$here/lib/config.sh" "$r/scripts/lib/config.sh"
-  cp "$here/lib/probe_coverage.py" "$here/lib/yaml_fast.py" "$r/scripts/lib/"
+  cp "$here/lib/probe_coverage.py" "$r/scripts/lib/probe_coverage.py"
+  cp "$here"/lib/{config,copy_layer,live_config,roots,yaml_fast}.py "$r/scripts/lib/"
   cp "$judge_src" "$r/scripts/build-live-check-list.py"
   while IFS= read -r n; do
     mkdir -p "$(dirname "$r/scripts/$n")"

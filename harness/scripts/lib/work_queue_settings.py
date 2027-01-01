@@ -59,7 +59,7 @@ def настройки(путь: str | Path | None = None, план: str | Path 
     if план or not путь:
         итог["план_работ"] = план_работ(план)
     try:
-        свои = yaml_fast.load(файл.read_text(encoding="utf-8")) or {}
+        свои = live_config.load("queue", файл)
     except (OSError, yaml.YAMLError):
         return итог
     свои.pop("план_работ", None)

@@ -292,15 +292,11 @@ def note_forgiven(ctx: Context, names: list) -> None:
         tell_shift(ctx)
 
 
-def tell_shift(ctx: Context) -> None:
-    """Неотданные вести — одним толчком в панель смены (дверь lib/pane.sh), под forgiven_lock. Пауза, ротация,
-    лимит или закрытая панель вести не теряют: следующий заход дежурного досылает."""
+def kick_shift(ctx: Context, text: str, about: dict) -> bool:
+    """Толчок в панель смены. Ложь — не принят: отдаст следующий заход дежурного."""
     library = ctx.project / "scripts" / "lib"
-    waiting = undelivered(ctx)
-    if not waiting or not (library / "pane.sh").is_file():
-        return
-    named = "; ".join(f"«{name}» (пачка: {', '.join(row['ветки']) or 'не названа'})" for name, row in waiting.items())
-    text = f"[очередь слияния] Красна на master, очередь её простила: {named}. Поезд на ней встанет — чинить сейчас."
+    if not (library / "pane.sh").is_file():
+        return False
     try:
         done = subprocess.run(["bash", "-c", SHIFT_DOOR, "merge-queue", str(library), text], capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=SHIFT_DOOR_SECONDS)
@@ -308,8 +304,19 @@ def tell_shift(ctx: Context) -> None:
     except subprocess.TimeoutExpired:
         refusal = f"дверь панели не ответила за {SHIFT_DOOR_SECONDS} с"
     events.emit(SRC, "mq.весть-смене", "skipped" if refusal else "ok", journal=MQ_JOURNAL,
-                data={"красные": sorted(waiting), "отказ": refusal})
-    if refusal:
+                data={**about, "отказ": refusal})
+    return not refusal
+
+
+def tell_shift(ctx: Context) -> None:
+    """Неотданные вести — одним толчком в панель смены (дверь lib/pane.sh), под forgiven_lock. Пауза, ротация,
+    лимит или закрытая панель вести не теряют: следующий заход дежурного досылает."""
+    waiting = undelivered(ctx)
+    if not waiting:
+        return
+    named = "; ".join(f"«{name}» (пачка: {', '.join(row['ветки']) or 'не названа'})" for name, row in waiting.items())
+    text = f"[очередь слияния] Красна на master, очередь её простила: {named}. Поезд на ней встанет — чинить сейчас."
+    if not kick_shift(ctx, text, {"красные": sorted(waiting)}):
         return
     told = read_json_or_empty(ctx.queue_dir / FORGIVEN_FILE)
     told.update({name: {**row, "отдана": True} for name, row in waiting.items()})

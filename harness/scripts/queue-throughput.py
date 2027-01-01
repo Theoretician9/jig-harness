@@ -64,6 +64,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cards  # noqa: E402
 import config  # noqa: E402
+from roots import project_root  # noqa: E402
 
 HIDDEN = "<СКРЫТО>"
 # Команда места очереди в slot_command merge-queue.py: метка «место» — первым делом.
@@ -691,7 +692,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--места", dest="places", action="store_true", help="места тяжёлых прогонов здесь и на втором сервере")
     parser.add_argument("--с", dest="since", help="только с --часы: первые сутки, по умолчанию 2026-11-28")
     parser.add_argument("--журналы", dest="logs", default=None)
-    parser.add_argument("--проект", dest="project", type=Path, default=Path(__file__).resolve().parent.parent,
+    parser.add_argument("--проект", dest="project", type=Path, default=project_root(Path(__file__).resolve().parent.parent),
                         help="хранилище с картой: откуда считать закрытые карточки")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

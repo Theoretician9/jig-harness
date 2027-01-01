@@ -22,9 +22,10 @@ ls-remote. Между первыми двумя и между двумя пос�
   * В publish.sh не больше одного зова двери согласия, который судит допуск поезда
     (--поезд-согласие), считая зовы его функции.
   * scripts/lib/queue_lock.py: busy(log_dir) -> bool — единственный источник «очередь занята»:
-    True — у замка живой держатель; мёртвый держатель, одни удержанные заявки и пустая
-    очередь — False. Поезд (release-train.py filled), `queue_lock.py who` и слиятель
-    (merge-queue.py try_lock) отвечают так же; своих функций «занято» над очередью нет.
+    True — у замка живой держатель, лежит заявка или свежая отметка «готова» без отказа;
+    мёртвый держатель, одни удержанные заявки и пустая очередь — False. Поезд (release-train.py
+    filled) отвечает так же; `queue_lock.py who` и слиятель (merge-queue.py try_lock) судят один
+    замок: лежащая заявка его не держит. Своих функций «занято» над очередью нет.
 
 Корень проекта — каталог над scripts/ этой пробы (из копии дерева проба судит копию).
 Прогон: python3 scripts/test_train_admission_once.py [--случай <имя>]
@@ -32,6 +33,7 @@ ls-remote. Между первыми двумя и между двумя пос�
 from __future__ import annotations
 
 import ast
+import contextlib
 import datetime as dt
 import importlib.util
 import json
@@ -345,6 +347,131 @@ def case_busy_readers_agree(root: Path) -> None:
         live.wait(timeout=30)
 
 
+def case_busy_without_merger(root: Path) -> None:
+    # Поломка, которую ловит: заявка или отметка ждёт дежурного, а поезд считает очередь свободной; и
+    # обратная — поезд стоит из-за того, что никто не двигает: отметка отказана, старая, битая, недописанная.
+    now = dt.datetime.now().astimezone()
+    fresh, old = now.isoformat(timespec="seconds"), (now - dt.timedelta(hours=5)).isoformat(timespec="seconds")
+    for number, (name, sub, file, body, want) in enumerate((
+            ("заявка лежит", "заявки", "1-1.json", {"ветка": "x"}, True),
+            ("заявка недописана", "заявки", ".tmp-1.json", {"ветка": "x"}, False),
+            ("отметка свежая", "готовы", "x.json", {"ветка": "x", "когда": fresh}, True),
+            ("отметка отказана", "готовы", "x.json", {"ветка": "x", "когда": fresh, "причина": "конфликт"}, False),
+            ("отметка старая", "готовы", "x.json", {"ветка": "x", "когда": old}, False),
+            ("отметка из будущего", "готовы", "x.json",
+             {"ветка": "x", "когда": (now + dt.timedelta(hours=5)).isoformat()}, False),
+            ("отметка битая", "готовы", "x.json", [], False))):
+        log = root / str(number)
+        (log / "merge-queue" / sub).mkdir(parents=True)
+        (log / "merge-queue" / sub / file).write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        answers = readers(log)
+        got = tuple(answers[key] for key in ("queue_lock.busy", "release-train filled (ждёт)", "queue_lock who"))
+        check(f"«{name}»: busy и поезд — {'занята' if want else 'свободна'}, замок свободен",
+              got == (want, want, False), f"{answers}")
+
+
+# Дежурный очереди стенда: пишет свои доводы и свободен ли в этот миг замок хода поезда.
+STUB_QUEUE = """import fcntl, json, sys
+with open("{log}/release-train-day.lock", "a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        free = True
+    except BlockingIOError:
+        free = False
+with open("{log}/stub-queue.log", "a", encoding="utf-8") as fh:
+    fh.write(json.dumps([sys.argv[1:], free]) + "\\n")
+"""
+
+
+@contextlib.contextmanager
+def train_stand(root: Path):
+    """Стенд поезда; его держатели и серверы закрываются с концом случая."""
+    t = train_stand_module(root)
+    os.environ[COUNTER_ENV] = str(root / "суды.txt")
+    try:
+        yield t
+    finally:
+        os.environ.pop(COUNTER_ENV, None)
+        while t.STUBS:
+            t.STUBS.pop().close()
+
+
+def case_train_waits_lying_request(root: Path) -> None:
+    # Поломка, которую ловит: слиятеля до хода дежурного нет, и поезд берёт срез при лежащей заявке;
+    # заявка ждётся без предела; отметка, отказанная предпроверкой, держит поезд.
+    with train_stand(root) as t:
+        s, p3 = t.released_then_change(root, "заявка-лежит")
+        t.free_queue(s)
+        lay_queue(s.logs, "заявки", None)
+        s.train("--ход", "--на", t.at("12:10"))
+        check("заявка-лежит: слиятеля нет — поезд ждёт", len(s.published_args()) == 1, f"{s.published_args()}")
+        s.train("--ход", "--на", t.at("13:06"))
+        check("заявка-лежит: предел с прибытия вышел — едет", s.day().get("срез_пакета") == p3, f"{s.day()}")
+        r, _ = t.released_then_change(root, "отметка-отказана")
+        t.free_queue(r)
+        lay_queue(r.logs, "готовы", None)
+        mark = next((r.logs / "merge-queue" / "готовы").iterdir())
+        row = {"ветка": "agent-x", "когда": dt.datetime.now().astimezone().isoformat()}
+        mark.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        r.train("--ход", "--на", t.at("12:10"))
+        check("отметка-свежая: ветку вот-вот подадут — поезд ждёт", len(r.published_args()) == 1, f"{r.published_args()}")
+        mark.write_text(json.dumps({**row, "причина": "конфликт с master"}, ensure_ascii=False), encoding="utf-8")
+        r.train("--ход", "--на", t.at("12:15"))
+        check("отметка-отказана: очередь не занята — поезд едет", len(r.published_args()) == 2, f"{r.published_args()}")
+
+
+def case_wait_ends_always(root: Path) -> None:
+    # Поломка, которую ловит: предел ждёт_очередь_мин не срабатывает — часы шли вперёд, и прибытие в
+    # будущем; отметку обновляют без конца; заявка лежит вечно.
+    train = load("p9_release_train", SCRIPTS / "release-train.py")
+    now = dt.datetime.now().astimezone()
+    for number, (name, sub, minutes, want) in enumerate((
+            ("заявка, срок не вышел", "заявки", -5, False),
+            ("заявка, срок вышел", "заявки", -61, True),
+            ("отметка обновлена сейчас, срок вышел", "готовы", -61, True),
+            ("заявка, прибытие в будущем", "заявки", 600, True))):
+        log = root / str(number)
+        lay_queue(log, sub, None)
+        lying = next((log / "merge-queue" / sub).iterdir())
+        lying.write_text(json.dumps({"ветка": "x", "когда": now.isoformat()}, ensure_ascii=False), encoding="utf-8")
+        ended = (now + dt.timedelta(minutes=minutes)).isoformat()
+        journal = log / "release-train.jsonl"
+        journal.write_text(json.dumps({"v": 1, "ts": ended, "src": "scripts/release-train.py", "event": "train.day",
+                                       "outcome": "ok", "data": {"состояние": 2, "конец": ended}},
+                                      ensure_ascii=False) + "\n", encoding="utf-8")
+        ctx = types.SimpleNamespace(log=log, journal=journal, at=now, queue_wait_min=60)
+        check(f"предел: {name} — поезд {'едет' if want else 'ждёт'}", train.filled(ctx) is want)
+
+
+def case_train_end_wakes_queue(root: Path) -> None:
+    # Поломка, которую ловит: после выпуска заявка лежит до хода дежурного по расписанию; дежурный
+    # зовётся под замком хода, при пустой очереди или рядом с живым слиятелем; владелец погасил фоновые
+    # процессы, пока ход шёл, а поезд всё равно поднял дежурного.
+    with train_stand(root) as t:
+        for name, lies, merger, switch in (("заявка", True, False, "on"), ("пусто", False, False, "on"),
+                                           ("слиятель", True, True, "on"), ("погашено", True, False, "off")):
+            s = t.Stand(root, f"будит-{name}")
+            (s.proj / "scripts" / "merge-queue.py").write_text(STUB_QUEUE.format(log=s.logs), encoding="utf-8")
+            (s.proj / "scripts" / "run-background.sh").symlink_to(SCRIPTS / "run-background.sh")
+            with s.harness.open("a", encoding="utf-8") as conf:
+                conf.write(f'MERGE_QUEUE_DUTY_ENABLED="1"\nBACKGROUND_PROCESSES="{switch}"\n')
+            s.env["HARNESS_SWITCH_STATE_DIR"] = str(s.yard)
+            s.plan({"head": t.RELEASED, s.p2: t.RELEASED})
+            if lies:
+                lay_queue(s.logs, "заявки", None)
+            if merger:
+                t.busy_queue(s)
+            s.go()
+            check(f"будит-{name}: выпуск вышел (стенд жив)", s.day().get("состояние") == 2, f"{s.day()}")
+            want = [[["--дослужить"], True]] if lies and not merger and switch == "on" else []
+            log, until = s.logs / "stub-queue.log", time.monotonic() + (10 if want else 2)
+            while not log.exists() and time.monotonic() < until:
+                time.sleep(0.1)
+            time.sleep(0.2)    # зов отсоединён: файл уже есть, строка ещё пишется
+            calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+            check(f"будит-{name}: дежурный зван раз, после замка хода и только к лежащей заявке", calls == want, f"{calls}")
+
+
 def cut_row(sha: str, cut_at: float, since, **extra) -> str:
     data = {"на": dt.datetime.fromtimestamp(cut_at).astimezone().isoformat(), "срез_пакета": sha,
             "допуск": {"годно": True, "с": since, "причина": "поезд едет сам: «Стопа» нет"}, **extra}
@@ -380,7 +507,8 @@ def case_cut_window_bounded(root: Path) -> None:
 
 
 CASES = [case_admission_once_per_run, case_stop_during_gates_recounted, case_publish_one_admission_door,
-         case_one_busy_source, case_busy_readers_agree, case_cut_window_bounded]
+         case_one_busy_source, case_busy_readers_agree, case_busy_without_merger, case_train_waits_lying_request,
+         case_wait_ends_always, case_train_end_wakes_queue, case_cut_window_bounded]
 
 
 def main(argv: list[str]) -> int:

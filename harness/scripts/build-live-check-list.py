@@ -34,6 +34,7 @@ import sys
 
 КОРЕНЬ = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+import live_config  # noqa: E402
 import yaml_fast  # noqa: E402
 
 
@@ -46,7 +47,7 @@ def _путь(ключ: str, *куски: str) -> pathlib.Path:
 
 
 РЕЕСТР = _путь("HARNESS_MECHANISMS", "harness", "config", "mechanisms.yaml")
-СОСТОЯНИЕ = _путь("HARNESS_LIVE_CHECK_STATE", "harness", "config", "live-check-state.yaml")
+СОСТОЯНИЕ = live_config.own_place(_путь("HARNESS_LIVE_CHECK_STATE", "harness", "config", "live-check-state.yaml"))
 КЛАССЫ = _путь("HARNESS_LIVE_CHECK_CLASSES", "harness", "config", "live-check-classes.yaml")
 ДОКУМЕНТ = _путь("HARNESS_LIVE_CHECK_DOC", "docs", "живая-проверка-механизмов.md")
 # Карта нужна, чтобы судить ссылку на карточку косяка: «найдено и заведено»

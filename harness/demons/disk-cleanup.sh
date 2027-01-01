@@ -549,10 +549,12 @@ if [ -n "$LOG_KEEP" ] && [ "$LOG_KEEP" -gt 0 ] 2>/dev/null; then
     # (ревью 10.09.2026). Список читается ОТТУДА ЖЕ, а не переписывается сюда.
     INV="$PROJECT_DIR/harness/config/invariants.yaml"
     KEEP_LOGS=$(python3 -c "
-import yaml, io, sys, re
-d = yaml.safe_load(io.open(sys.argv[1], encoding='utf-8'))
+import sys, re
+sys.path.insert(0, sys.argv[2])
+import copy_layer
+d = copy_layer.load_registry('invariants', sys.argv[1])
 имена = {i.get('журнал') for i in d['инварианты'] if str(i.get('журнал','')).endswith('.log')}
-print('|'.join(sorted(re.escape(n) for n in имена if n)))" "$INV" 2>/dev/null)
+print('|'.join(sorted(re.escape(n) for n in имена if n)))" "$INV" "$HERE/../../scripts/lib" 2>/dev/null)
     clean_old_except "$LOG_DIR" '*.log' "$LOG_KEEP" "8. логи харнеса" \
         "guard_exceptions.log|install-.*\.log|rotation-forced\.log${KEEP_LOGS:+|$KEEP_LOGS}" 
 else

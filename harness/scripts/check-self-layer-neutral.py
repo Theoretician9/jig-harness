@@ -39,6 +39,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+from roots import project_root  # noqa: E402
 
 SELF_DIR = Path("harness") / "self"
 POLICY = Path("harness") / "config" / "launch-policy.yaml"
@@ -129,7 +130,7 @@ def judge(repo: Path, passport: dict, package: Path) -> tuple:
 def main() -> int:
     if "--selftest" in sys.argv:
         return selftest()
-    repo = Path(argument("--repo") or config.корень_дерева(__file__))
+    repo = Path(argument("--repo") or project_root(config.корень_дерева(__file__)))
     passport = config.из_файла(argument("--паспорт") or config.путь_install_conf())
     code, lines = judge(repo, passport, Path(argument("--пакет") or config.katalog_paketa()))
     for line in lines:

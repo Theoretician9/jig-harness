@@ -27,6 +27,7 @@ checklist_sborka_locks() { # $1=сборка $2=пакет $3=паспорт
     checklist_run "замок 6" lock_clean "$1" "$2" "$3" "сборке" --без-истории
     local trace_found=$(( ${#CHECKLIST_FINDINGS[@]} - before ))
     checklist_run "замок 6в" judge_release_notes "$1" "$2"
+    checklist_run "замок 6д" lock_release_rights "$1"
     if git -C "$1" diff --cached --quiet; then
         say "замок 6б · в сборке нового нет — заметки релиза не судятся"
         return 0

@@ -55,7 +55,7 @@ from pathlib import Path
 import yaml
 
 KEEP_DAYS = 14
-SKIP_PARTS = ("__pycache__",)
+SKIP_PARTS = ("__pycache__", ".harness")
 
 
 def load_yaml(path: str):

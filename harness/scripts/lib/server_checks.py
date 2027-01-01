@@ -6,7 +6,7 @@ CLI (подкоманды — данные, не идентификаторы):
   по-длительности <журнал>                -> stdin JSON-массив наборов, stdout он же
                                              по возрастанию длительности из журнала
   хэш-образа <файл> <набор> <корень>      -> sha256(install + манифесты)[:12]
-  хэш-файла <файл>                        -> sha256 файла
+  хэш-файла <файл>                        -> sha256 файла вместе со своими наборами копии
   записка <журнал> <sha> <хэш файла> <только> -> "путь\\tts" или пусто
   записка-собрать                         -> stdin JSON, stdout data записки
   службы <файл.sh>...                     -> общий отсортированный список SERVICES
@@ -45,6 +45,7 @@ SERVICES_RE = re.compile(r'^\s*SERVICES="([^"]*)"', re.M)
 STANDS = ("none", "pg-redis")
 SUITE_KEYS = ("name", "base", "install", "manifests", "steps")
 PARTS_KEYS = ("collect", "chunk", "max_parallel", "memory", "solo", "retry_max")
+OWN_CHECKS = "door-checks.local.yaml"  # свои наборы копии в каталоге её слоя
 PARTS_RETRY_MAX = 0  # повтор красит красное зелёным: включает его автор набора
 PARTS_MEMORY = re.compile(r"^[0-9]+[kmg]$")
 # Подготовка (cd, export), переменные и обёртки запуска, затем pytest и его доводы без знаков оболочки.
@@ -194,19 +195,18 @@ def parse_suite(raw):
     return suite
 
 
+def own_checks_file():
+    """Файл своих наборов копии или None."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import copy_layer
+    folder = copy_layer.layer_dir()
+    path = Path(folder) / OWN_CHECKS if folder else None
+    return path if path and path.exists() else None
+
+
 def load_suites(path):
-    try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise Refusal(f"файл проверок не прочитан: {path}: {exc}")
-    except yaml.YAMLError as exc:
-        # Текст ошибки YAML несёт строку файла, а отказ уходит в журнал выката.
-        mark = getattr(exc, "problem_mark", None)
-        raise Refusal(f"файл проверок не разобран: {path}" + (f", строка {mark.line + 1}" if mark else ""))
-    # Пустой список — провал: ноль наборов не должен сойти за «всё зелено».
-    raw = data.get("suites") if isinstance(data, dict) else None
-    if not raw:
-        raise Refusal(f"в {path} нет наборов suites")
+    own = own_checks_file()
+    raw = read_suites(path) + (read_suites(own) if own else [])
     suites = [parse_suite(r) for r in raw]
     names = [s["name"] for s in suites]
     dups = sorted({n for n in names if names.count(n) > 1})
@@ -219,6 +219,22 @@ def load_suites(path):
         if clash and any("parts" in s for s in suite["steps"]):
             raise Refusal(f"имя набора {clash[0]} занято частями набора {suite['name']}")
     return suites
+
+
+def read_suites(path):
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise Refusal(f"файл проверок не прочитан: {path}: {exc}")
+    except yaml.YAMLError as exc:
+        # Текст ошибки YAML несёт строку файла, а отказ уходит в журнал выката.
+        mark = getattr(exc, "problem_mark", None)
+        raise Refusal(f"файл проверок не разобран: {path}" + (f", строка {mark.line + 1}" if mark else ""))
+    # Пустой список — провал: ноль наборов не должен сойти за «всё зелено».
+    raw = data.get("suites") if isinstance(data, dict) else None
+    if not raw or not isinstance(raw, list):
+        raise Refusal(f"в {path} нет наборов suites")
+    return raw
 
 
 def cmd_suites(args):
@@ -251,7 +267,8 @@ def cmd_image_hash(args):
 
 def cmd_file_hash(args):
     try:
-        print(hashlib.sha256(Path(args[0]).read_bytes()).hexdigest())
+        own = own_checks_file()
+        print(hashlib.sha256(Path(args[0]).read_bytes() + (own.read_bytes() if own else b"")).hexdigest())
     except OSError as exc:
         raise Refusal(f"файл не прочитан: {exc}")
 

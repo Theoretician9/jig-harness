@@ -25,6 +25,7 @@ import cards  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
 import yaml_fast  # noqa: E402
+from roots import project_root  # noqa: E402
 
 MAX_DAYS = 7
 EXPIRED = "срок вышел"
@@ -32,7 +33,7 @@ SRC = "scripts/gates-quarantine.py"
 # 48 ч, а не 24 чек-листа: чек-лист идёт в день выпуска и ловит поздно; сторож даёт смене
 # двое суток, чтобы продлить запись с причиной или починить гейт до поезда.
 WATCH_HOURS, ALERT_HOURS = 48, 24  # умолчания: запасы — данные harness.conf
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = project_root(Path(__file__).resolve().parent.parent)
 RENEW_KEY = "GATES_QUARANTINE_RENEW_DAYS"
 SLICE_KEY = "не_гонять_в_срезе"  # признак записи: суд среза проверку не гонит, полный прогон гонит
 QUARANTINE = "harness/config/gates-quarantine.yaml"

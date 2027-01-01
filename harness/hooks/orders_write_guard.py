@@ -27,9 +27,12 @@ import shlex
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from roots import project_root  # noqa: E402
+
 # Корень — по месту хука, не по CLAUDE_PROJECT_DIR: Claude Code ставит его в каталог
 # запуска, а демон идёт из пустого каталога — корень указал бы мимо ORDERS.md.
-ROOT = Path(os.environ.get("ORDERS_GUARD_ROOT") or Path(__file__).resolve().parent.parent.parent)
+ROOT = Path(os.environ.get("ORDERS_GUARD_ROOT") or project_root(Path(__file__).resolve().parent.parent.parent))
 ORDERS = os.path.realpath(ROOT / "память" / "ORDERS.md")
 PATH_KEYS = ("file_path", "notebook_path")
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}

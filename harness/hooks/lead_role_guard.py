@@ -26,8 +26,10 @@ import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(Path(__file__).resolve().parent.parent.parent)
 import config                                            # noqa: E402
 import events                                            # noqa: E402
 import yaml_fast                                         # noqa: E402

@@ -22,6 +22,7 @@ import functools
 import gc
 import glob
 import hashlib
+import io
 import itertools
 import json
 import opcode
@@ -800,6 +801,10 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
         )
 
     ban = pack_bans(cmd)
+    if ban:
+        return deny(ban)
+
+    ban = copy_ban(видимое)
     if ban:
         return deny(ban)
 

@@ -95,9 +95,13 @@ def builder_cases(html: str, tmp: Path) -> list:
     """[(имя, прошёл)]: отставшая страница названа, собрана в точности в живую, без страницы — тишина."""
     page = tmp / "stale.html"
     page.write_text(with_data(html, drop_mechanism), encoding="utf-8")
+    # Данные страницы верны, метки — в разметке: строку данных сверка видела, остальное нет.
+    marked = tmp / "marked.html"
+    marked.write_text(html + "<<<<<<< HEAD\n<p>а</p>\n=======\n<p>б</p>\n>>>>>>> ветка\n", encoding="utf-8")
     return [("сборщик: отставшая страница — код 1", build_page(page, "--проверить") == 1),
             ("сборщик: пересобранная равна живой",
              build_page(page) == 0 and page.read_text(encoding="utf-8") == html),
+            ("сборщик: метки конфликта в ручной части — код 1", build_page(marked, "--проверить") == 1),
             ("сборщик: страницы нет — код 0", build_page(tmp / "нет.html") == 0)]
 
 

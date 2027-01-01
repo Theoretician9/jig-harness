@@ -449,7 +449,7 @@ def server_letters(stand: Stand) -> None:
     # Письмо пишет чужой сервер: текст, на котором образец маски идёт по кругу, остановил бы всю панель.
     for piece in ("a", "+=", "aA=", "aA1-", ":", "a::", "::1.", "1.", "-", "a@", "/a", "ghp_a1B2", "пароль ", "x://", "-----BEGIN "):
         started = time.thread_time()
-        letters_module._cover((piece * LETTER_MAX)[:LETTER_MAX], overview.cleaner())
+        letters_module.cover((piece * LETTER_MAX)[:LETTER_MAX], overview.cleaner())
         spent = time.thread_time() - started
         judge(spent < 0.5, f"маска письма из «{piece}» — {spent:.2f} с")
     stand.letters()

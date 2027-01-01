@@ -243,9 +243,23 @@ def live_map(name: str = "snimok") -> dict:
     return dict(data, копия=copy_name(), устарел=age > data.get("порог_с", 3 * data["период_с"]), возраст_с=round(age))
 
 
-def mark_viewer() -> None:
+def mark(path: Path) -> bool:
+    """Обновить отметку «смотрят»; False — не вышло, и это не повод отказать в ответе. Время файлу другой учётки ставит
+    только владелец, а отметку мог создать агент: она заводится заново, каталог открыт на запись обеим сторонам."""
+    try:
+        try:
+            path.touch()
+        except PermissionError:
+            path.unlink(missing_ok=True)
+            path.touch()
+    except OSError:
+        return False
+    return True
+
+
+def mark_viewer() -> bool:
     """Отметка «карту смотрят»: по её свежести сборщик ускоряет ритм."""
-    (settings.состояние_дир() / "live-map.viewer").touch()
+    return mark(settings.состояние_дир() / "live-map.viewer")
 
 
 def find_task(snapshot: dict, task_id: str) -> dict | None:
@@ -312,9 +326,7 @@ def read_paper(task: dict, number: str) -> tuple[int, str]:
 def comment_limit() -> int | None:
     """Потолок длины комментария — тот же, что у сообщения в канал (данные)."""
     try:
-        import yaml
-        data = yaml.safe_load(_pipeline_path().read_text(encoding="utf-8"))
-        return int(data["канал"]["отказ_с"])
+        return int(_pipeline_settings()["канал"]["отказ_с"])
     except Exception:                                # noqa: BLE001 — витрина не падает
         return None
 
@@ -566,6 +578,14 @@ def _pipeline_path() -> Path:
                 or КОРЕНЬ / "harness" / "config" / "pipeline.yaml")
 
 
+def _pipeline_settings() -> dict:
+    lib = str(КОРЕНЬ / "scripts" / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import live_config
+    return live_config.load("pipeline", _pipeline_path())
+
+
 def _загрузить_пайплайн():
     """Модуль цены (единственный судья действующих шагов) — из кэша hackathon."""
     sys.path.insert(0, str(КОРЕНЬ / "scripts"))
@@ -576,8 +596,7 @@ def _загрузить_пайплайн():
 def шаги() -> dict:
     """Шаги работы по уровням задачи — из пульта владельца."""
     try:
-        import yaml
-        данные = yaml.safe_load(_pipeline_path().read_text(encoding="utf-8"))
+        данные = _pipeline_settings()
         по_уровням = данные["шаги"]
         пайплайн = _загрузить_пайплайн()
     except Exception as беда:                       # noqa: BLE001

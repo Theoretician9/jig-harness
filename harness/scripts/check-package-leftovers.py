@@ -20,6 +20,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+from roots import project_root  # noqa: E402
 
 STUB_MARK = "Полная запись с уликами в этот харнес не приехала"
 LINK = re.compile(r"\[\[([^\]|#]+)")
@@ -89,7 +90,7 @@ def dead_file_findings(package: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", type=Path, default=config.katalog_paketa())
-    parser.add_argument("--project", type=Path, default=config.корень_дерева(__file__))
+    parser.add_argument("--project", type=Path, default=project_root(config.корень_дерева(__file__)))
     args = parser.parse_args()
     # Без harness/память проверка памяти молча находила «ничего» и отвечала кодом 0.
     for needed in (args.package, args.package / "harness/config", args.package / "harness/память"):

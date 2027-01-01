@@ -791,6 +791,33 @@ def подъём_продукта_мимо_двери(cmd: str) -> str | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def copy_ban_rows() -> tuple:
+    """Запреты самой копии (реестр guard-bans и его слой). Не прочитались — след, а не отказ."""
+    said = io.StringIO()
+    try:
+        import copy_layer
+        with contextlib.redirect_stderr(said):
+            rows = tuple(copy_layer.load_registry("guard-bans")["запреты"] or ())
+    except Exception as e:
+        log_fail_open("запреты копии не прочитаны", repr(e))
+        return ()
+    if said.getvalue():
+        log_fail_open("запреты копии не прочитаны", said.getvalue().strip())
+    return rows
+
+
+def copy_ban(visible: str) -> str | None:
+    """Запрет, который добавила копия, или None. Судит после запретов пакета и снять их не может."""
+    for row in copy_ban_rows():
+        try:
+            if re.search(row["образец"], visible, re.MULTILINE):
+                return f"{row.get('причина') or 'причина не названа'}\n(запрет этой копии «{row['имя']}»)"
+        except (re.error, KeyError, TypeError) as e:
+            log_fail_open(f"битый запрет копии {row!r}", repr(e))
+    return None
+
+
 def pack_bans(cmd: str) -> str | None:
     """Запрет от УСТАНОВЛЕННОЙ возможности или None.
 

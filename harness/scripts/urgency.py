@@ -38,6 +38,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
 from config import корень_дерева  # noqa: E402
 from neighbor import модуль  # noqa: E402
 
@@ -55,7 +56,7 @@ from neighbor import модуль  # noqa: E402
 def данные(путь: str | Path | None = None) -> dict:
     """Настройки срочности из данных; нет файла или ключа — умолчания."""
     try:
-        всё = yaml.safe_load(Path(путь or КОНФИГ).read_text(encoding="utf-8")) or {}
+        всё = live_config.load("queue", путь or КОНФИГ)
     except (OSError, yaml.YAMLError):
         всё = {}
     итог = dict(ПО_УМОЛЧАНИЮ)

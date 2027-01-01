@@ -8,7 +8,7 @@
 # файлы HARNESS_INSTALL_CONF / HARNESS_CONF с LOG_DIR стенда). Боевой юнит и
 # боевой канал не задеваются.
 #
-# Третья работа — страж ответа владельцу (случаи О1–О16, спека
+# Третья работа — страж ответа владельцу (случаи О1–О18, спека
 # .tasks/hr.alert-self-sensors-attention/spec.md §8.2): заглушка tmux и обёртка
 # python3 в своём PATH, свой HARNESS_PANEL_STATE, подставной tg_send.sh в
 # PROJECT_DIR стенда, «сейчас» — дверь OWNER_REPLY_NOW. Сторож, прибор и pane.sh
@@ -235,6 +235,7 @@ case "$1" in
             *pane_current_command*) cat "$st/pane-cmd" ;;
             *) exit 1 ;;
         esac ;;
+    capture-pane) cat "$st/pane-screen" 2>/dev/null; exit 0 ;;
     *) exit 0 ;;
 esac
 TMUXEOF
@@ -318,6 +319,13 @@ or_env() {  # судьи паузы и лимита ставят метки и �
 }
 sent() { count "$OR/sent"; }
 sent_has() { grep -qF -- "$1" "$OR/sent" 2>/dev/null && echo да || echo нет; }
+worked() {  # $1 = сколько минут назад смена дала последний ответ модели
+    local folder="$T/projects/${OR//\//-}-project"
+    rm -rf "$folder"; mkdir -p "$folder"
+    jq -cn --arg ts "$(date -u -d "$1 minutes ago" +%Y-%m-%dT%H:%M:%S.000Z)" \
+        '{type:"assistant", entrypoint:"cli", timestamp:$ts, message:{role:"assistant", content:[{type:"text", text:"работаю"}]}}' \
+        > "$folder/shift.jsonl"
+}
 decision() { [ -e "$OR/log/owner-reply.episode" ] && cut -f2 "$OR/log/owner-reply.episode" | head -1 || echo нет-метки; }
 tmux_calls() { local n; n=$(grep -cE -- "$1" "$OR/tmux-calls" 2>/dev/null); echo "${n:-0}"; }
 said_why() {  # при красном — что сказал страж, а не догадка
@@ -504,6 +512,84 @@ OR_STALL=1 OR_TMUX_LIMIT=1 run_or
 case_check "О16: has-session висит — сторож уложился сам" 0 "$?"
 case_check "О16: has-session висит — об агенте не судим, весть" 1 "$(sent)"
 case_check "О16: has-session висит — тревога круга дошла" 1 "$(count "$T/alarms")"
+
+# Смена отвечает модели: о сообщении напоминают ей, а владельцу — если и это не помогло.
+or_stand; NAME=$(msg done 360); worked 1; run_or
+case_check "О17: смена работает — владельцу ни вести" 0 "$(sent)"
+case_check "О17: смена работает — решение nudged" nudged "$(decision)"
+case_check "О17: напоминание ушло смене одно, от имени сторожа и с файлом сообщения" 1 \
+    "$(tmux_calls "^send-keys .*$NAME.*сторож ответа")"
+[ "$(decision)" = nudged ] || said_why
+OR_AT=$(( OR_NOW + 239 )) run_or
+case_check "О17: 599 с, смена работает — владельцу ни вести" 0 "$(sent)"
+case_check "О17: повторный прогон — напоминание по-прежнему одно" 1 "$(tmux_calls '^send-keys .*сторож ответа')"
+OR_AT=$(( OR_NOW + 240 )) run_or
+case_check "О17: 600 с без ответа — весть владельцу, хотя смена работает" "1 told" "$(sent) $(decision)"
+OR_AT=$(( OR_NOW + 300 )) run_or
+case_check "О17: после вести эпизод решён — второй нет" 1 "$(sent)"
+
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+reply true 30
+OR_AT=$(( OR_NOW + 60 )) run_or
+case_check "О17: ответила после напоминания — ни вести, эпизод закрыт" "0 нет-метки" "$(sent) $(decision)"
+
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+worked 7
+OR_AT=$(( OR_NOW + 60 )) run_or
+case_check "О17: после напоминания смена встала — весть сразу, не дожидаясь 10 мин" "1 told" "$(sent) $(decision)"
+
+or_stand; msg done 360 >/dev/null; worked 5; run_or
+case_check "О17: модель молчит 5 мин — весть сразу, без напоминания" "1 told 0" "$(sent) $(decision) $(tmux_calls '^send-keys')"
+
+or_stand; msg done 360 >/dev/null; worked 1; printf ' 1. Yes\n Esc to cancel\n' > "$OR/pane-screen"; run_or
+case_check "О17: в окне открыт вопрос, напоминание не вошло — весть сразу" "1 told 0" "$(sent) $(decision) $(tmux_calls '^send-keys')"
+# Напомнив, страж не вправе замолчать: на пятой минуте владелец весть не получил, и ротация или
+# смерть смены после напоминания оставили бы его без неё навсегда.
+rotation_started() {  # $1 = сколько секунд назад началась ротация
+    jq -cn --arg ts "$(date -d "@$(( $(date +%s) - $1 ))" --iso-8601=seconds)" '{event:"rotate_command", ts:$ts}' > "$OR/log/rotation.jsonl"
+}
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+rotation_started 30
+OR_AT=$(( OR_NOW + 60 )) run_or
+case_check "О18: ротация после напоминания — молчит, но эпизод не решён" "0 nudged" "$(sent) $(decision)"
+rm -f "$OR/log/rotation.jsonl"
+OR_AT=$(( OR_NOW + 240 )) run_or
+case_check "О18: ротация прошла, ответа нет — на 10-й минуте весть" "1 told" "$(sent) $(decision)"
+
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+rotation_started 200
+OR_AT=$(( OR_NOW + 240 )) run_or
+case_check "О18: ротация ещё идёт на 10-й минуте — весть" "1 told" "$(sent) $(decision)"
+
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+echo нет > "$OR/tmux-session"
+OR_AT=$(( OR_NOW + 60 )) run_or
+case_check "О18: агент пропал после напоминания — 7-я минута без вести" "0 nudged" "$(sent) $(decision)"
+OR_AT=$(( OR_NOW + 240 )) run_or
+case_check "О18: агента нет и на 10-й минуте — весть, хотя сторож сессий молчит" "1 told" "$(sent) $(decision)"
+
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+echo нет > "$OR/tmux-session"; touch -d "@$(( OR_NOW + 100 ))" "$OR/log/agent-pane.told"
+OR_AT=$(( OR_NOW + 240 )) run_or
+case_check "О18: о пропаже агента уже сказал сторож сессий — второй вести нет" "0 silent:агента-нет" "$(sent) $(decision)"
+
+or_stand; msg done 360 >/dev/null; worked 1; run_or
+or_env python3 "$KOREN/scripts/pause.py" --поставить "проба: владелец остановил" --кто владелец >/dev/null 2>&1
+OR_AT=$(( OR_NOW + 240 )) run_or
+case_check "О18: владелец поставил паузу после напоминания — ни вести" "0 silent:пауза" "$(sent) $(decision)"
+
+or_stand; NAME=$(msg done 360); worked 1
+printf '❯ напоминание %s\n' "$NAME" > "$OR/pane-screen"; run_or
+case_check "О18: напоминание осталось в строке ввода — весть сразу" "1 told" "$(sent) $(decision)"
+
+# Текст сообщения — чужие слова: в окно идёт только путь к файлу.
+or_stand; msg inbox 360 '/clear; rm -rf данные' >/dev/null; worked 1; run_or
+case_check "О18: слов владельца в напоминании нет" "nudged 0" "$(decision) $(tmux_calls 'send-keys.*(clear|данные)')"
+# Stop-хук не требует ответа в ходе, начатом служебным текстом: таким напоминание сняло бы требование.
+sed -n 's/^send-keys .* -l -- //p' "$OR/tmux-calls" | jq -Rc '{type:"user", message:{role:"user", content:.}}' > "$OR/nudge.jsonl"
+case_check "О18: ход от напоминания для Stop-хука не служебный" "1 False" \
+    "$(count "$OR/nudge.jsonl") $(PYTHONPATH="$KOREN/scripts/lib" "$REAL_PY" -c 'import sys, channel_reply; print(channel_reply.turn_started_by_service(sys.argv[1]))' "$OR/nudge.jsonl")"
+rm -rf "$T/projects/${OR//\//-}-project"
 
 [ "$CASES_FAILED" = 0 ] && { echo "ПРОБА ЗЕЛЁНАЯ: $CASES_PATHS путей"; exit 0; }
 echo "ПРОБА КРАСНАЯ: $CASES_FAILED из $CASES_PATHS"; exit 1

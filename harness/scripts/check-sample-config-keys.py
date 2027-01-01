@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
 
 CODE_SUFFIXES = {".sh", ".py"}
-SKIP_DIRS = {".git", "__pycache__", "node_modules", ".tasks"}
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".tasks", ".harness"}
 # Деревья помощников — копии чужих веток, а не код этого корня: 122 дерева — 2 ГБ кода.
 SKIP_PATHS = {Path(".claude/worktrees")}
 COMMENTED_KEY = re.compile(r"^\s*#\s*([A-Z][A-Z0-9_]*)=", re.MULTILINE)

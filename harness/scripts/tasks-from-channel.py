@@ -36,6 +36,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф_модуль                             # noqa: E402
+import live_config                                        # noqa: E402
 import channel_queue as очередь                       # noqa: E402
 
 # Слова, которыми владелец ДАЁТ РАБОТУ. Список узкий нарочно: ложная тревога
@@ -64,8 +65,7 @@ def маркеры(конфиг: pathlib.Path | str | None = None) -> tuple:
         pathlib.Path(__file__).resolve().parent.parent
         / "harness" / "config" / "queue.yaml")
     try:
-        import yaml
-        свои = (yaml.safe_load(файл.read_text(encoding="utf-8")) or {}).get("слова_работы")
+        свои = live_config.load("queue", файл).get("слова_работы")
     except Exception:
         свои = None
     return tuple(свои) if свои else МАРКЕРЫ_ПО_УМОЛЧАНИЮ

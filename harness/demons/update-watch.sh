@@ -39,6 +39,13 @@ UPDATE_MODE="${UPDATE_MODE:-auto}"
 [ "${HARNESS_INSTALLING:-0}" != 1 ] || UPDATE_MODE=manual
 YADRO="$PROJECT_DIR/scripts/update.py"
 
+# Копия на папке версии: файлы харнеса в проекте — ссылки. Прежняя постановка разложила бы файлы
+# поверх них, поэтому версии здесь меняет только переключатель.
+on_version_folder() { [ -L "$PROJECT_DIR/.harness/current" ]; }
+switch_release() {
+    python3 "$PROJECT_DIR/scripts/switch-release.py" "$1" 2>&1 | while IFS= read -r stroka; do say "$stroka"; done
+}
+
 # Что делать при найденном обновлении — РЕШЕНИЕ отдельно от действия: его и
 # проверяет самотест, не трогая ни сети, ни файлов.
 reshenie_po_rezhimu() {   # $1=режим  $2=есть ли новое (1/0) → слово
@@ -118,7 +125,17 @@ roll_back_interrupted() {
 if [ "${1:-}" = "--оборвана" ]; then
     ANSWER=$(python3 "$YADRO" --оборвана 2>&1)
     case $? in 4 | 6) roll_back_interrupted ;; esac
+    if on_version_folder; then switch_release --досмотреть; fi
     exit 0
+fi
+
+if on_version_folder; then
+    switch_release --досмотреть
+    if [ "$UPDATE_MODE" = auto ]; then
+        switch_release --взять
+        switch_release --свежую
+        switch_release --прибрать
+    fi
 fi
 
 ANSWER=$(python3 "$YADRO" --сверить 2>&1)
@@ -156,8 +173,12 @@ case "$(reshenie_po_rezhimu "$UPDATE_MODE" "$HAS_NEW")" in
         HARNESS_SENDER=harness/demons/update-watch.sh "$PROJECT_DIR/scripts/tg_send.sh" "Вышла новая версия харнеса. $ANSWER
 Поставить? Ответь «обновить» — поставлю и проверю; если новая версия окажется сломанной, вернусь на прежнюю сам." --вид вопрос >/dev/null || true ;;
     ставить)
-        say "режим auto: ставлю"
-        python3 "$YADRO" --поставить 2>&1 | while IFS= read -r stroka; do say "$stroka"; done ;;
+        if on_version_folder; then
+            say "копия на папке версии: прежней раскладкой не ставлю, новую папку включит переключатель"
+        else
+            say "режим auto: ставлю"
+            python3 "$YADRO" --поставить 2>&1 | while IFS= read -r stroka; do say "$stroka"; done
+        fi ;;
 esac
 
 touch "$HEARTBEAT_DIR/update-watch"

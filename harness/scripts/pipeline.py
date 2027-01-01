@@ -39,9 +39,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                     # noqa: E402
+import live_config                                        # noqa: E402
 import spec_review                                        # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 КОНФИГ = КОРЕНЬ / "harness" / "config" / "pipeline.yaml"
 HARNESS_CONF = конф.путь_harness_conf()
 
@@ -86,10 +88,8 @@ def шаги_уровня(настройки, имя):
 def конфиг(путь=КОНФИГ):
     """Пульт владельца. Нет файла или сломан — умолчания, а не отказ."""
     try:
-        import yaml
-        with open(путь, encoding="utf-8") as fh:
-            данные = yaml.safe_load(fh) or {}
-    except (OSError, ValueError, ImportError):
+        данные = live_config.load("pipeline", путь)
+    except (OSError, ValueError):
         return dict(УМОЛЧАНИЯ)
     слитый = dict(УМОЛЧАНИЯ)
     for ключ, значение in данные.items():

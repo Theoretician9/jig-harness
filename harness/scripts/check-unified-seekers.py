@@ -186,7 +186,8 @@ def искатели(корень: Path) -> list[Path]:
         if not путь.is_file() or путь.suffix not in СУДИМЫЕ_РАСШИРЕНИЯ:
             continue
         строка = str(путь)
-        if any(мимо in строка for мимо in ПРОПУСК):
+        # От корня: стенд обновления сам лежит внутри .harness, и его дерево судится как любое.
+        if any(мимо in строка for мимо in ПРОПУСК) or путь.relative_to(корень).parts[0] == ".harness":
             continue
         try:
             текст = путь.read_text(encoding="utf-8")

@@ -81,11 +81,14 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(Path(__file__).resolve().parent.parent.parent)
 import config                                            # noqa: E402
 import events                                            # noqa: E402
 import launch_plan_lib                                   # noqa: E402
+import live_config                                       # noqa: E402
 import yaml_fast                                         # noqa: E402
 from launch_plan_lib import meta_path, tool_use_id_of    # noqa: E402
 
@@ -136,6 +139,10 @@ def pipeline_path() -> Path:
                 or ROOT / "harness" / "config" / "pipeline.yaml")
 
 
+def pipeline_settings() -> dict:
+    return live_config.load("pipeline", pipeline_path())
+
+
 def roles_path() -> Path:
     return Path(os.environ.get("HARNESS_HELPER_ROLES")
                 or ROOT / "harness" / "config" / "helper-roles.yaml")
@@ -178,7 +185,7 @@ def ceilings() -> dict:
     """Потолки по уровням; «режим_скорости» заменён числом режима и пометкой «одновременно»,
     а без данных режима уровень не определён (пропуск со следом)."""
     try:
-        data = yaml_fast.load(pipeline_path().read_text(encoding="utf-8")) or {}
+        data = pipeline_settings()
     except (OSError, yaml.YAMLError):
         return {}
     found = dict(data.get("помощники") or {})

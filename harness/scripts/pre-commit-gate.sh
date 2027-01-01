@@ -39,6 +39,9 @@ konf_zagruzit
 # Присваивание безусловное — значение окружения не переживёт его.
 PASSPORT_INSTALL_CONF=$(konf_dveri_puti "${BASH_SOURCE[0]}"; printf '%s' "$INSTALL_CONF")
 GATES_LOG="$LOG_DIR/${GATES_LOG_NAME:-gates.jsonl}"
+# Код гейтов на папке версии стоит за ссылкой: дерево, чьи данные судить, называет хук, а не окружение.
+export HARNESS_CALLED_TREE="$PWD"
+unset HARNESS_INDEX_SNAPSHOT
 # Судил ли тяжёлую часть runner (pre-commit-runner.py) и какие гейты тогда идут здесь. Присваивание
 # безусловное: `RUNNER_JUDGED=1 git commit` гейты не выключает.
 RUNNER_JUDGED=0
@@ -385,6 +388,14 @@ if [ -n "${HARNESS_LAYOUT_ROLLBACK:-}" ]; then
         --возврат-отката "$HARNESS_LAYOUT_ROLLBACK" 2>&1) || true
     echo "[pre-commit] $layout_word"
     [ "$layout_word" = "возврат отката укладки $HARNESS_LAYOUT_ROLLBACK" ] && LAYOUT_COMMIT=1
+fi
+# Переезд на папку версии и возврат с неё (HARNESS_RELEASE_COMMIT от release_commit.py) — сотни ссылок:
+# сверено, что каждая ведёт в .harness/current или повторяет коммит до переезда.
+if [ -n "${HARNESS_RELEASE_COMMIT:-}" ]; then
+    layout_word=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/release_commit.py" \
+        --судить "$HARNESS_RELEASE_COMMIT" 2>&1) || true
+    echo "[pre-commit] $layout_word"
+    [ "$layout_word" = "коммит папки версии $HARNESS_RELEASE_COMMIT" ] && LAYOUT_COMMIT=1
 fi
 
 # Машина занята выше PRE_COMMIT_RUNNER_LOAD (нагрузка на ядро, harness.conf) — тяжёлая часть коммита
@@ -859,7 +870,7 @@ EOF
     # HARNESS_INSTALL_CONF; без стенда это паспорт машины, и в коробке runner он глушит пайплайн.
     clean() {  # команда… — без окружения вызывающего, с паспортом стенда
         env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u HEAVY_SLOT_HELD -u HARNESS_COMMIT_MAP_ONLY \
-            -u HARNESS_LAYOUT_COMMIT -u HARNESS_LAYOUT_ROLLBACK -u PROJECT_DIR -u LOG_DIR -u STATE_DIR \
+            -u HARNESS_LAYOUT_COMMIT -u HARNESS_LAYOUT_ROLLBACK -u HARNESS_RELEASE_COMMIT -u PROJECT_DIR -u LOG_DIR -u STATE_DIR \
             HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_DOOR_STAND_HOME="$T" "$@"
     }
     sg() {  # каталог, довод git… — git стенда
@@ -1071,6 +1082,7 @@ take_snapshot() {
     mkdir -p "$SNAP_DIR"
     git checkout-index -a --prefix="$SNAP_DIR/" \
         || { fail "снимок_индекса"; подвести; }   # без снимка остальные гейты судили бы пустоту
+    export HARNESS_INDEX_SNAPSHOT="$SNAP_DIR"
 }
 SNAP_GIT_DIR="$(git rev-parse --absolute-git-dir)"
 # GIT_DIR нужен реестру журналов: базу долга он читает из HEAD, а снимок — не репозиторий.

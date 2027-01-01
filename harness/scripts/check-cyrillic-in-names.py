@@ -505,7 +505,7 @@ def _проба_отказа_git() -> int:
                                  "индекс не прочитан")
 
 
-_ПРОПУСК_КАТАЛОГОВ = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+_ПРОПУСК_КАТАЛОГОВ = {".git", "node_modules", "__pycache__", ".venv", "venv", ".harness"}
 
 
 def _метка(корень: Path) -> Path:

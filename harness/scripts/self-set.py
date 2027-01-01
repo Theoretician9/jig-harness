@@ -51,10 +51,13 @@ from typing import NamedTuple
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(Path(__file__).resolve().parent.parent)
 import broken_yaml  # noqa: E402
 import events  # noqa: E402
+import live_config  # noqa: E402
 import owner_word  # noqa: E402
 
 KIND = "слой-человека"
@@ -74,7 +77,7 @@ class DoorError(Exception):
 
 
 def instance_path() -> Path:
-    return Path(os.environ.get("SELF_INSTANCE") or ROOT / "harness" / "self" / "instance.yaml")
+    return Path(os.environ.get("SELF_INSTANCE") or live_config.own_place(ROOT / "harness" / "self" / "instance.yaml"))
 
 
 def layers_path() -> Path:

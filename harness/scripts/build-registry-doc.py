@@ -24,7 +24,10 @@ import yaml
 # а раскладка собирает документы на каждом прогоне.
 LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 РЕЕСТР = КОРЕНЬ / "harness" / "config" / "mechanisms.yaml"
 ДОКУМЕНТ = КОРЕНЬ / "docs" / "УСТРОЙСТВО-ХАРНЕСА.md"
 ЗАДАНИЯ = КОРЕНЬ / "harness" / "config" / "system-jobs.yaml"

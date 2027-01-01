@@ -10,13 +10,16 @@
 его разделы (поле верхнего уровня) и поле-id записи. Раздел-словарь: ключ словаря и
 есть id, запись слоя с тем же ключом заменяет пакетную. Раздел-список: запись слоя
 с тем же значением поля id заменяет пакетную на её месте, новая дописывается в конец.
+Раздел «строки: true» — список строк: слой только дописывает свои.
 Разделы, не объявленные в «реестрах», слой задать не может: молча подменённое
 скалярное поле реестра (потолок, маска) судья не отличил бы от пакетного. Записи из
-перечня «неизменны» раздела слой не заменяет: ими держатся запреты харнеса.
+перечня «неизменны» раздела, а при «только_новые: true» — любые, слой не заменяет: ими держатся запреты харнеса.
 
 Перенос: carry() дописывает в слой записи копии, найденные в файле ПАКЕТА, — их зовёт
 обновление до раскладки. Своя запись — та, чьего id нет в прежней сборке; правка
 пакетной записи своей не считается: слой навсегда закрыл бы ею новую запись пакета.
+Раздел «перенос: папка версии» ждёт RELEASE_DIR=1: файлами раскладки записи копии остаются в её
+файле — его читает и тот, кто слоя не знает (инварианты в harness/CLAUDE.md).
 
 Каталог слоя: дверь HARNESS_COPY_LAYER_DIR → ключ COPY_LAYER_DIR harness.conf →
 <корень установки>/agent. Под HARNESS_SELFTEST без двери слой не читается: стенд с
@@ -42,6 +45,7 @@ LAYER_DIR_KEY = "COPY_LAYER_DIR"
 LAYER_DIR_DOOR = "HARNESS_COPY_LAYER_DIR"
 LAYER_SUFFIX = ".local.yaml"
 SPEC_SECTION = "реестры"
+CARRIED_ON_RELEASE = "папка версии"
 # Слой читает и сторож команд с пределом 15 с на хук: 256 КБ — около 2700 записей и 0,6 с разбора,
 # мегабайт — больше 3 с. Реестр пакета предела не знает: его размер держит раскладка, а не копия.
 LAYER_LIMIT = 256 * 1024
@@ -115,15 +119,19 @@ def _parse_sections(entry, where: str) -> list:
     for section in sections:
         if not isinstance(section, dict) or not isinstance(section.get("ключ"), str):
             raise CopyLayerError(f"{where}: раздел {section!r} без строки «ключ»")
+        if section.get("перенос", CARRIED_ON_RELEASE) != CARRIED_ON_RELEASE:
+            raise CopyLayerError(f"{where}: раздел {section['ключ']}: «перенос» бывает только «{CARRIED_ON_RELEASE}»")
         if "id" in section and not isinstance(section["id"], str):
             raise CopyLayerError(f"{where}: раздел {section['ключ']}: «id» не строка")
         if not isinstance(section.get("неизменны", []), list):
             raise CopyLayerError(f"{where}: раздел {section['ключ']}: «неизменны» не список")
+        if not isinstance(section.get("только_новые", False), bool):
+            raise CopyLayerError(f"{where}: раздел {section['ключ']}: «только_новые» не true и не false")
     return sections
 
 
 def _parse_specs(path=None) -> tuple:
-    """({имя реестра: запись}, [изъян…]); запись — {разделы: [{ключ, id?, неизменны?}], носитель?}.
+    """({имя реестра: запись}, [изъян…]); запись — {разделы: [{ключ, id?, неизменны?, только_новые?}], носитель?}.
     Изъяны копятся, а не обрывают разбор: проба раздела должна назвать все сразу."""
     path = Path(path or spec_path())
     entries = (_read_yaml(path) or {}).get(SPEC_SECTION)
@@ -205,8 +213,8 @@ def _read_layer(path: Path, entry: dict):
     return layer
 
 
-def _refuse_fixed(own_ids, section: dict) -> None:
-    fixed = sorted(set(own_ids) & set(section.get("неизменны") or ()))
+def _refuse_fixed(own_ids, package_ids, section: dict) -> None:
+    fixed = sorted(set(own_ids) & set(package_ids if section.get("только_новые") else section.get("неизменны") or ()))
     if fixed:
         raise CopyLayerError(f"раздел {section['ключ']}: записи {', '.join(fixed)} держат запрет харнеса — "
                              "слой их не заменяет")
@@ -234,12 +242,15 @@ def merge(document: dict, layer, sections: list) -> dict:
     merged = dict(document)
     for key, own in layer.items():
         id_field = declared[key].get("id")
-        if id_field:
-            merged[key] = _merge_list(document.get(key) or [], own or [], id_field, key)
-            _refuse_fixed((r[id_field] for r in own or []), declared[key])
+        if declared[key].get("строки"):
+            merged[key] = list({**_by_id(document.get(key), declared[key]), **_by_id(own, declared[key])})
+        elif id_field:
+            records = document.get(key) or []
+            merged[key] = _merge_list(records, own or [], id_field, key)
+            _refuse_fixed((r[id_field] for r in own or []), (r.get(id_field) for r in records), declared[key])
         elif isinstance(own or {}, dict):
             merged[key] = {**(document.get(key) or {}), **(own or {})}
-            _refuse_fixed(own or {}, declared[key])
+            _refuse_fixed(own or {}, document.get(key) or {}, declared[key])
         else:
             raise CopyLayerError(f"раздел {key}: в слое {type(own).__name__}, а нужен словарь")
     return merged
@@ -274,9 +285,13 @@ def load_registry(name: str, path=None, spec=None, folder=None) -> dict:
 
 
 def _by_id(value, section: dict) -> dict:
-    """{id: запись} раздела — словаря или списка."""
+    """{id: запись} раздела — словаря или списка; у списка строк id — сама строка."""
     if not value:
         return {}
+    if section.get("строки"):
+        if isinstance(value, list) and all(isinstance(line, str) for line in value):
+            return {line: line for line in value}
+        raise CopyLayerError(f"раздел {section['ключ']}: нужен список строк")
     id_field = section.get("id")
     if not id_field and isinstance(value, dict):
         return value
@@ -285,9 +300,13 @@ def _by_id(value, section: dict) -> dict:
     raise CopyLayerError(f"раздел {section['ключ']} не по форме реестра")
 
 
+def _is_list(section: dict) -> bool:
+    return bool(section.get("id") or section.get("строки"))
+
+
 def _dump(section: dict, records: dict) -> str:
     """Строки записей без отступа: элементы списка или пары словаря."""
-    value = list(records.values()) if section.get("id") else records
+    value = list(records.values()) if _is_list(section) else records
     return yaml.safe_dump(value, allow_unicode=True, sort_keys=False, width=4096)
 
 
@@ -300,7 +319,7 @@ def _insert(text: str, section: dict, records: dict) -> str:
         lines.append(f"{section['ключ']}:")
         at = len(lines) - 1
     first = next((line for line in lines[at + 1:] if line.strip() and not line.lstrip().startswith("#")), "")
-    indented = first[:1] == " " or (section.get("id") and first.startswith("- "))
+    indented = first[:1] == " " or (_is_list(section) and first.startswith("- "))
     indent = first[:len(first) - len(first.lstrip())] if indented else "  "
     lines[at + 1:at + 1] = [indent + line for line in block]
     return "\n".join(lines) + "\n"
@@ -320,7 +339,7 @@ def _write_layer(path: Path, entry: dict, missing: dict) -> None:
         if not records:
             continue
         old = before.get(section["ключ"])
-        expected[section["ключ"]] = ([*records.values(), *(old or [])] if section.get("id")
+        expected[section["ключ"]] = ([*records.values(), *(old or [])] if _is_list(section)
                                      else {**records, **(old or {})})
         if path.suffix != ".json":
             text = _insert(text, section, records)
@@ -340,13 +359,19 @@ def _write_layer(path: Path, entry: dict, missing: dict) -> None:
     os.replace(draft, path)
 
 
+def _carried_sections(entry: dict) -> list:
+    if config.release_dir_on():
+        return entry["разделы"]
+    return [section for section in entry["разделы"] if "перенос" not in section]
+
+
 def carry(name: str, own_text: str, base_text: str, spec=None) -> tuple:
     """Свои записи копии из файла реестра пакета → в её слой: ([id своих записей], целиком ли).
 
     base_text — файл прежней сборки. «Целиком» — кроме своих записей копия в файле ничего не
     меняла: тогда поверх него можно класть новый файл пакета. Беда слоя — CopyLayerError."""
     entry = _entry(name, spec)
-    path = _layer_file(name, entry)
+    path, sections = _layer_file(name, entry), _carried_sections(entry)
     if path is None:
         return [], False
     try:
@@ -356,7 +381,7 @@ def carry(name: str, own_text: str, base_text: str, spec=None) -> tuple:
         layer = _read_layer(path, entry)
         merge(base, layer, entry["разделы"])
         ids, missing, whole = [], {}, True
-        for section in entry["разделы"]:
+        for section in sections:
             key = section["ключ"]
             here, there = _by_id(own_doc.get(key), section), _by_id(base.get(key), section)
             own = {i: r for i, r in here.items() if i not in there}
@@ -364,7 +389,7 @@ def carry(name: str, own_text: str, base_text: str, spec=None) -> tuple:
             stored = _by_id(layer.get(key), section)
             missing[key] = {i: r for i, r in own.items() if i not in stored}
             whole = whole and {i: r for i, r in here.items() if i in there} == there
-        declared = {s["ключ"] for s in entry["разделы"]}
+        declared = {s["ключ"] for s in sections}
         rest = [{k: v for k, v in d.items() if k not in declared} for d in (own_doc, base)]
         whole = whole and rest[0] == rest[1]
         if any(missing.values()):
@@ -381,6 +406,9 @@ def _section_claims(name: str, document: dict, section: dict) -> list:
     value = document.get(key)
     if value is None:
         return [f"{name}: раздела «{key}» нет в реестре пакета"]
+    if section.get("строки"):
+        fits = isinstance(value, list) and all(isinstance(line, str) for line in value)
+        return [] if fits else [f"{name}: «{key}» — не список строк"]
     if not id_field:
         return [] if isinstance(value, dict) else [f"{name}: «{key}» — {type(value).__name__}: у списка нужен «id»"]
     if not isinstance(value, list):

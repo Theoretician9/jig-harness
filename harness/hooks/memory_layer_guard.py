@@ -21,16 +21,23 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
 ROOT = Path(os.environ.get("MEMORY_GUARD_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR")
-            or Path(__file__).resolve().parent.parent.parent)
+            or project_root(Path(__file__).resolve().parent.parent.parent))
 LAYERS = Path(os.environ.get("MEMORY_LAYERS") or ROOT / "harness" / "config" / "memory-layers.yaml")
 PATH_KEYS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
              "NotebookEdit": "notebook_path"}
+# Код харнеса за ссылкой: настоящий путь ведёт в папку версии, слой в ней тот же.
+VERSION_FOLDER = re.compile(r"/\.harness/versions/[^/]+/(.+)$")
 CORE_HINT = ("{rel} — слой 1 памяти (личность, стандарты, политика запуска): правка ядра идёт в пакет "
              "харнеса и доезжает выпуском; в проекте этот файл не правят.")
 HUMAN_HINT = ("{rel} — слой 2 памяти (личность этой копии): пишется только дверью "
@@ -50,6 +57,9 @@ def relative_to_root(path: str, cwd: str) -> str | None:
     Вне проекта — None: то же имя в пакете не слой проекта."""
     absolute = path if os.path.isabs(path) else os.path.join(cwd, path)
     real = os.path.realpath(absolute)
+    versioned = VERSION_FOLDER.search(real)
+    if versioned:
+        return versioned[1]
     try:
         return Path(real).relative_to(os.path.realpath(ROOT)).as_posix()
     except ValueError:
@@ -76,7 +86,11 @@ def main() -> int:
             return 0
         rel = relative_to_root(path, event.get("cwd") or os.getcwd())
         if rel is None:
-            return 0
+            place = os.path.realpath(os.path.join(event.get("cwd") or os.getcwd(), path))
+            if place != os.path.realpath(live_config.record_path("instance")):
+                return 0
+            print(HUMAN_HINT.format(rel=path), file=sys.stderr)
+            return 2
         layers = yaml.safe_load(LAYERS.read_text(encoding="utf-8")) or {}
         reason = verdict(rel, layers)
     except Exception as error:  # noqa: BLE001 — сбой хука не запрещает запись

@@ -24,13 +24,17 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+ROOT = project_root(Path(__file__).resolve().parent.parent)
 import yaml_fast  # noqa: E402
 CONFIG = ROOT / "harness" / "config"
 PAGE = ROOT / "docs" / "АРХИТЕКТУРА-МОДУЛЕЙ.html"
 DATA = re.compile(r"(?<=const D=)\{.*?\}(?=;\n)", re.S)
 DESCRIPTION_LIMIT = 120
+# Разметка написана руками, сборка её не трогает: метки конфликта в ней видит только сверка.
+CONFLICT_MARK = re.compile(r"^(?:<{7}|>{7})(?: |$)", re.M)
 
 
 def load_coverage():
@@ -94,6 +98,10 @@ def main() -> int:
     except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
         print(f"{page.name} не собрана: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
+    if args.verify and (mark := CONFLICT_MARK.search(html)):
+        line = html.count("\n", 0, mark.start()) + 1
+        print(f"{page.name}:{line}: метка конфликта слияния — снять руками, сборка разметку не пишет", file=sys.stderr)
+        return 1
     if args.verify:
         if built == html:
             return 0

@@ -16,7 +16,10 @@ import sys
 
 import yaml
 
-SCRIPT_ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+SCRIPT_ROOT = project_root(pathlib.Path(__file__).resolve().parent.parent)
 FRAGMENT_SPLIT = re.compile(r"[,;!?]|\.(?=\s)")
 
 

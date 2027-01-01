@@ -20,8 +20,10 @@ import shutil
 import sys
 from pathlib import Path
 
-КОРЕНЬ_ЛИБ = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(КОРЕНЬ_ЛИБ / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ_ЛИБ = project_root(Path(__file__).resolve().parent.parent)
 import patterns as формы                          # noqa: E402
 from config import log_dir, из_файла, путь_install_conf  # noqa: E402 — один парсер паспорта на весь харнес
 
@@ -39,7 +41,7 @@ def _пакет_по_паспорту() -> str:
     return f"/home/{агент or 'agent'}/starter/STARTER-PACKAGE"
 
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ПАМЯТЬ = Path(os.environ.get("HARNESS_PAMYAT") or КОРЕНЬ / "память")
 ПАКЕТ = Path(os.environ.get("HARNESS_STARTER")
              or _пакет_по_паспорту()) / "harness" / "память"

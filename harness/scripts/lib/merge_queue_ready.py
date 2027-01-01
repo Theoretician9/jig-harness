@@ -2,6 +2,10 @@
 # Исполняется в пространстве имён merge-queue.py (exec), а не импортом: имена частей и точки
 # входа общие, и подмена функции очереди в пробе видна каждой части.
 
+# Знаков причины в толчке смене: панель — одна строка, целиком причина лежит в отметке.
+REFUSAL_WORDS = 600
+
+
 def ready_file(ctx: Context, branch: str) -> Path:
     return ctx.queue_dir / READY / f"{branch.replace('/', '%2F')}.json"
 
@@ -24,7 +28,8 @@ def mark_ready(ctx: Context, target: str, after: str | None, first: bool) -> Non
     mark = {
         "ветка": branch, "sha": rev(ctx.project, f"refs/heads/{branch}"), "после": after, "первой": first,
         "кто": os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("USER") or "?", "когда": now_iso(),
-        "подаёт": os.getpid() if first else None}
+        "подаёт": os.getpid() if first else None,
+        "сказано": read_json_or_empty(ready_file(ctx, branch)).get("сказано")}
     write_json_atomic(ready_file(ctx, branch), mark)
     if first and submit_first(ctx, mark):
         return
@@ -106,12 +111,39 @@ def drop_ready(ctx: Context, branch: str) -> None:
 
 
 def refuse_ready(ctx: Context, mark: dict, reason: str) -> None:
-    """Отметка остаётся с причиной, тревога — одна на причину; снимает её новая отметка."""
+    """Отметка остаётся с причиной, тревога — одна на причину; снимает её новая отметка. Смене скажет tell_refused."""
     if mark.get("причина") == reason:
         return
     write_json_atomic(ready_file(ctx, mark["ветка"]), {**mark, "причина": reason})
     write_alarm(ctx, ready_key(mark["ветка"]), f"Очередь слияния: готовая ветка {mark['ветка']} не подана",
                 f"{reason[-1500:]}\nПочинить и отметить снова: python3 scripts/merge-queue.py {mark['ветка']} --готова")
+
+
+def tell_refused(ctx: Context) -> None:
+    """Отказы отметок — смене мимо карточек: их у сторожа потолок, а без починки ветка не встанет. Весть одна
+    на вершину; не принятую панелью досылает следующий ход дежурного. Толчок один на все отметки: занятая
+    панель держит его до минуты, и по толчку на отметку дежурный не дошёл бы до слияния."""
+    fresh = []
+    for name in list_names(ctx.queue_dir / READY):
+        mark = read_json_or_empty(ctx.queue_dir / READY / name)
+        if not mark.get("причина"):
+            continue
+        tip = rev(ctx.project, f"refs/heads/{mark['ветка']}") or ""
+        if mark.get("сказано") != tip:
+            fresh.append((mark, tip))
+    if not fresh:
+        return
+    room = REFUSAL_WORDS // len(fresh)
+    named = "; ".join(f"{mark['ветка']}: {events.mask_secrets(' '.join(mark['причина'].split()))[:room]}"
+                      for mark, _ in fresh)
+    text = (f"[очередь слияния] Готовые ветки не поданы — {named}. Починить и отметить снова: "
+            f"python3 scripts/merge-queue.py <ветка> --готова")
+    if not kick_shift(ctx, text, {"готовые": [mark["ветка"] for mark, _ in fresh]}):
+        return
+    for mark, tip in fresh:
+        # Толчок идёт до минуты: отметку за это время могли заменить новой, и её не затираем.
+        if read_json_or_empty(ready_file(ctx, mark["ветка"])) == mark:
+            write_json_atomic(ready_file(ctx, mark["ветка"]), {**mark, "сказано": tip})
 
 
 def remind_waiting(ctx: Context, mark: dict) -> None:
@@ -207,3 +239,4 @@ def submit_ready(ctx: Context) -> None:
             submit_marked(ctx, mark, last)
         except Exception:  # noqa: BLE001 — одна отметка не роняет дежурного: за ним слияние всей очереди
             refuse_ready(ctx, mark, crash_text())
+    tell_refused(ctx)

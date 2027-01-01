@@ -301,7 +301,8 @@ def gate_tree(tree: Path) -> Path:
     """Дерево-стенд: гейт под судом и список частей."""
     (tree / "scripts" / "lib").mkdir(parents=True)
     shutil.copy(SUBJECT, tree / "scripts" / "check-map-writers.py")
-    shutil.copy(HERE / "lib" / "demon_parts.py", tree / "scripts" / "lib")
+    for name in ("demon_parts.py", "roots.py"):
+        shutil.copy(HERE / "lib" / name, tree / "scripts" / "lib")
     return tree
 
 

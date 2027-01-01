@@ -47,6 +47,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф_модуль                             # noqa: E402
 import channel_queue as очередь                       # noqa: E402
+from roots import project_root  # noqa: E402
 
 # Слова, которыми владелец задаёт правило, а не сообщает факт. Список узкий
 # нарочно: ложная тревога стоит одной команды `--разобрано`, а пропущенное
@@ -352,7 +353,7 @@ def main() -> int:
     конф = конф_модуль.конфиг()
     # Корень — от своего файла, а не PROJECT_DIR: в прогоне по снимку гейт
     # судит снимок.
-    корень = конф_модуль.корень_дерева(__file__)
+    корень = project_root(конф_модуль.корень_дерева(__file__))
     лог = pathlib.Path(конф["LOG_DIR"])
 
     if "--разобрано" in sys.argv:

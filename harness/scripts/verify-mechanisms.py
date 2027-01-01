@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import copy_layer  # noqa: E402
 from config import корень_дерева  # noqa: E402
+from roots import project_root  # noqa: E402
 
 КОМАНДА = re.compile(r'^(python3|bash|sh)\s')
 # Опасное не запускается никогда: прогон механизмов не имеет права выкатывать,
@@ -184,7 +185,7 @@ def selftest() -> int:
 def главная() -> int:
     if "--selftest" in sys.argv[1:]:
         return selftest()
-    корень = корень_дерева(__file__)
+    корень = project_root(корень_дерева(__file__))
     слой_копии = "--слой-копии" in sys.argv[1:]
     записи = записи_копии(корень) if слой_копии else реестр_пакета(корень).get("механизмы") or []
     к_прогону, словом, опасные = разобрать(записи)

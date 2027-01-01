@@ -55,6 +55,8 @@ NIGHTLY_GATES_MAX_MIN="${NIGHTLY_GATES_MAX_MIN:-1200}"
 NIGHTLY_GATES_UPDATE_WAIT_S="${NIGHTLY_GATES_UPDATE_WAIT_S:-7200}"
 PROJECT_DIR="${PROJECT_DIR:-}"
 NIGHTLY_GATES_SNAPSHOT="${NIGHTLY_GATES_SNAPSHOT:-0}"
+# Снимок коммита папки версии не несёт: ссылки снимка ведут в живую, и ворота судили бы не его.
+[ ! -e "$PROJECT_DIR/.harness/current" ] || NIGHTLY_GATES_SNAPSHOT=0
 LIVE_NAMES=""
 if [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ]; then
     [ -f "$PROJECT_DIR/harness/config/gates-live.yaml" ] && LIVE_NAMES="$(python3 -c 'import sys, yaml

@@ -362,7 +362,7 @@ def претензии_по_схеме(схема, записи, найденн�
 КОПИИ_СТЕНДА = ("scripts/compare-with-package.py", "scripts/language-level.py",
                 "scripts/build-registry-doc.py", "scripts/lib/config.py",
                 "scripts/lib/git_env.py", "scripts/lib/demon_parts.py",
-                "scripts/lib/process_library.py")
+                "scripts/lib/process_library.py", "scripts/lib/roots.py")
 ЗАПИСЬ_СТЕНДА = dict(ЗАПИСЬ, имя="Проверка резервных копий",
                      пишет="копии в /var/backups/harness, журнал $LOG_DIR/backup.log")
 # домен · без паспорта · паспортов вне домена: копии и гейт без паспорта, backup.sh с ним.

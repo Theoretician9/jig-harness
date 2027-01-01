@@ -32,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from config import из_файла, конфиг, путь_harness_conf  # noqa: E402
+from roots import project_root  # noqa: E402
 
 JOURNAL_NAME = "стоп-линия.jsonl"
 MASTER_RED_MAX_DEFAULT = 8
@@ -153,7 +154,7 @@ class Writer:
     def __init__(self, source: str = "", sha: str = "", clean: bool = False) -> None:
         passport = конфиг()
         self.log = Path(passport["LOG_DIR"])
-        self.project = Path(passport.get("PROJECT_DIR") or HERE.parent)
+        self.project = Path(passport.get("PROJECT_DIR") or project_root(HERE.parent))
         self.source, self.sha, self.clean = source, sha, clean
         self.alert = os.environ.get("STOP_LINE_ALERT_TASK") or str(HERE / "alert-task.py")
         self.select = os.environ.get("STOP_LINE_SELECT") or str(HERE / "select-checks.py")

@@ -9,6 +9,10 @@ PreToolUse на Write|Edit|NotebookEdit|Bash. Файл харнеса — пут
 дверь и слой копии (harness/config/copy-layer.yaml): места, где копия пишет своё, —
 сперва ближайшее к файлу: копия упиралась в «только для чтения» и не знала, куда писать.
 
+Харнес папкой версии (.harness/current): файл харнеса — ссылка туда, и настоящий путь лежит в
+.harness. Тогда файлы scripts, harness и UNIFIED судит сама папка, а не опись раскладки: опись
+осталась от прежнего выпуска. Не ссылка, а файл на том же месте — файл копии.
+
 Хозяин — установка с EVOLUTION_ROLE=host в harness.conf: она и пишет харнес, и
 отвечает на находки. У неё хук молчит. Сломанный сторож команд закрывает Bash целиком, и
 починить его можно только Edit и Write, поэтому копии открыто ВОССТАНОВЛЕНИЕ его файлов: итог
@@ -25,6 +29,7 @@ import difflib
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -35,19 +40,32 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "lib"))
 import config  # noqa: E402
 import layout_manifest  # noqa: E402
+import release_links  # noqa: E402
 import yaml_fast  # noqa: E402
+import orders_write_guard  # noqa: E402
 from orders_write_guard import write_targets  # noqa: E402
+from roots import project_root, versions_folder  # noqa: E402
 
 # Корень — по месту хука, как у сторожа приказов: CLAUDE_PROJECT_DIR — каталог запуска.
-ROOT = Path(os.environ.get("HARNESS_FILES_GUARD_ROOT") or HERE.parent.parent)
+CODE = HERE.parent.parent
+ROOT = Path(os.environ.get("HARNESS_FILES_GUARD_ROOT") or project_root(CODE))
+VERSIONS = versions_folder(CODE)
+if VERSIONS:        # харнес стоит ссылками, и ln поверх ссылки подменяет его файл так же, как запись
+    orders_write_guard.DEST_LAST_WRITERS.add("ln")
 # Каталоги сторожа команд и его библиотек. Предел git заметно короче предела хука в settings.json:
 # снятый по сроку хук запись пропускает, а не отменяет.
 GUARD_DIRS = ("scripts/hooks", "scripts/lib")
+PLACERS = {"mv", "cp", "ln", "install", "rsync"}
+UNKNOWN_NAME = re.compile(r"[*?\[$`{]")
 GIT_TIMEOUT_SEC = 5
 DIFF_LINES = 60
-DENY = ("{rel} — это файл харнеса (положен раскладкой, .layout-manifest): у копии только для чтения.\n"
+LAID = ("положен раскладкой, .layout-manifest",
+        "Правка самого файла харнеса при обновлении уходит строителю патчем, а раскладка её удержит.")
+VERSIONED = ("папка версии .harness, одна у всех копий",
+             "Папку версии меняет только переключатель; вернуть прежнюю: python3 scripts/switch-release.py --вернуть")
+DENY = ("{rel} — это файл харнеса ({origin}): у копии только для чтения.\n"
         "Своё — в слой: {nearest}. Все места слоя копии: {places}.\n"
-        "Правка самого файла харнеса при обновлении уходит строителю патчем, а раскладка её удержит.\n"
+        "{fate}\n"
         "Хочешь изменить — находка строителю харнеса в репозиторий HarnessEvolution "
         "(ляжет в находки/<сервер>/<ГГГГ-ММ-ДД>-<суть>.md; формат записи — README сети). "
         "Запиши файл <ГГГГ-ММ-ДД>-<суть>.md вне файлов харнеса, затем:\n"
@@ -75,7 +93,86 @@ def harness_files(masks: list) -> set:
     manifest = layout_manifest.parse_bytes((ROOT / layout_manifest.MANIFEST_NAME).read_bytes())
     if isinstance(manifest, layout_manifest.ManifestBroken):
         raise ValueError(f"опись нечитаема: {manifest.reason}")
-    return {rel for rel in manifest.body if not any(fnmatch.fnmatchcase(rel, m) for m in masks)}
+    return {rel for rel in manifest.body if not any(fnmatch.fnmatchcase(rel, m) for m in masks)
+            and not (VERSIONS and rel.split("/", 1)[0] in release_links.CODE_ROOTS)}
+
+
+def hard_linked(path: str) -> str | None:
+    """Файл папки версии, у которого path — второе имя: по пути такую запись не узнать."""
+    if not os.path.isfile(path) or os.stat(path).st_nlink < 2:
+        return None
+    return next((name for base, _, names in os.walk(VERSIONS) for name in (os.path.join(base, n) for n in names)
+                 if os.path.samefile(name, path)), None)
+
+
+def version_file(path: str, root_real: str) -> str | None:
+    """Путь файла папки версии от её корня; None — файл не её. Снятая ссылка место за харнесом держит."""
+    if not VERSIONS:
+        return None
+    inside = relative(hard_linked(path) or path, str(VERSIONS))
+    if inside:
+        return inside.partition("/")[2] or inside
+    inside = relative(path, str(VERSIONS.parent))
+    if inside:
+        return f"{VERSIONS.parent.name}/{inside}"
+    rel = relative(path, root_real)
+    return rel if rel and (CODE / rel).is_file() and not os.path.exists(path) else None
+
+
+def harness_folder(folder: str, root_real: str) -> str | None:
+    """Каталог от корня своего дерева. Главное дерево и рабочие папки помощников узнаются по ссылкам на версию."""
+    for entry in os.scandir(folder) if os.path.isdir(folder) else ():
+        inside = relative(entry.path, str(VERSIONS)) if entry.is_symlink() else None
+        if inside:
+            return os.path.dirname(inside.partition("/")[2])
+    return relative(folder, root_real) or relative(folder, str(VERSIONS.parent.parent))
+
+
+def destination(words: list) -> tuple:
+    """(каталог из ключа -t или --target-directory | None, источники и последнее слово, класть ли поверх самого каталога)."""
+    named, plain, onto, words = None, [], False, iter(words)
+    for word in words:
+        if word == "--target-directory" or re.fullmatch(r"-[a-zA-Z]*t", word):
+            named = next(words, None)
+        elif word.startswith("--target-directory="):
+            named = word.partition("=")[2]
+        elif re.fullmatch(r"-t.+", word):
+            named = word[2:]
+        elif word.startswith("-"):
+            onto = onto or word == "--no-target-directory" or bool(re.fullmatch(r"-[a-zA-Z]*T[a-zA-Z]*", word))
+        else:
+            plain.append(word)
+    return named, plain, onto
+
+
+def placed_by_name(command: str, cwd: str, root_real: str) -> str | None:
+    """Файл харнеса, который mv, cp, ln или install кладут в каталог под именем источника: разбор путей
+    видит один каталог, а на месте ссылки встаёт чужой файл. В каталог сторожей так не кладут ничего."""
+    for tokens in orders_write_guard.split_segments(command):
+        words, _ = orders_write_guard.split_redirects(tokens)
+        if words[:1] == ["cd"] and len(words) > 1:
+            cwd = orders_write_guard.absolute(words[1], cwd)
+        for at, word in enumerate(words):
+            if word == "-c" and at + 1 < len(words):
+                inner = placed_by_name(words[at + 1], cwd, root_real)
+                if inner:
+                    return inner
+            placer = os.path.basename(word)
+            if placer not in PLACERS:
+                continue
+            # У rsync -t — «сохранить время», а источник с косой чертой — содержимое каталога, а не он сам.
+            named, plain, onto = (None, [w for w in words[at + 1:] if not w.startswith("-")], False) \
+                if placer == "rsync" else destination(words[at + 1:])
+            sources, last = (plain, named) if named else (plain[:-1], (plain or ["/"])[-1])
+            folder = harness_folder(orders_write_guard.absolute(last, cwd), root_real)
+            if folder in GUARD_DIRS:
+                return f"{folder}/"
+            if folder and (CODE / folder).is_dir():
+                for source in sources:
+                    name = "." if onto or placer == "rsync" and source.endswith("/") else os.path.basename(source.rstrip("/"))
+                    if UNKNOWN_NAME.search(name) or name in (".", "..") or (CODE / folder / name).exists():
+                        return f"{folder}/{name}"
+    return None
 
 
 def committed(rel: str) -> bytes | None:
@@ -153,14 +250,18 @@ def main() -> int:
     try:
         payload = json.loads(sys.stdin.read())
         targets = write_targets(payload)
-        if not targets or is_host() or not (ROOT / layout_manifest.MANIFEST_NAME).is_file():
+        laid_out = (ROOT / layout_manifest.MANIFEST_NAME).is_file()
+        if not (targets or VERSIONS) or is_host() or not (laid_out or VERSIONS):
             return 0
         places = yaml_fast.load((ROOT / "harness" / "config" / "copy-layer.yaml")
                                 .read_text(encoding="utf-8"))["места"]
         root_real = os.path.realpath(ROOT)
-        laid = harness_files([p["маска"] for p in places if p.get("маска")])
+        laid = harness_files([p["маска"] for p in places if p.get("маска")]) if laid_out else set()
         laid.add(layout_manifest.MANIFEST_NAME)
         written = [rel for rel in (relative(t, root_real) for t in targets) if rel]
+        versioned = next(filter(None, (version_file(t, root_real) for t in targets)), None)
+        if VERSIONS and not versioned and payload["tool_name"] == "Bash":
+            versioned = placed_by_name(payload["tool_input"]["command"], str(payload.get("cwd") or os.getcwd()), root_real)
         hit = next((rel for rel in written if rel in laid or rel.startswith(SHELTERS)), None)
     except Exception as error:  # noqa: BLE001 — сбой хука не запрещает работу
         print(f"harness_files_guard: пропуск, хук не разобрал вход: {type(error).__name__}: {error}",
@@ -172,14 +273,16 @@ def main() -> int:
     if hit and hit.startswith(SHELTERS):
         print(SHELTER_DENY, file=sys.stderr)
         return 2
-    if hit:
-        restored, note = restore_door(payload, hit)
-        if restored:
-            return 0
-        print(DENY.format(rel=hit, nearest=nearest_place(hit, places),
-                          places="; ".join(p["место"] for p in places)) + note, file=sys.stderr)
-        return 2
-    return 0
+    if not hit and not versioned:
+        return 0
+    # Файл папки версии к коммиту не возвращают: в истории ссылка, а папку сверяет переключатель.
+    restored, note = restore_door(payload, hit) if hit else (False, "")
+    if restored:
+        return 0
+    rel, (origin, fate) = (hit, LAID) if hit else (versioned, VERSIONED)
+    print(DENY.format(rel=rel, origin=origin, fate=fate, nearest=nearest_place(rel, places),
+                      places="; ".join(p["место"] for p in places)) + note, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

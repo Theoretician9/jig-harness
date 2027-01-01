@@ -41,6 +41,7 @@ import events      # noqa: E402
 import process_library  # noqa: E402
 import process_load  # noqa: E402
 import process_state  # noqa: E402
+from roots import project_root  # noqa: E402
 
 SRC = "scripts/process-dispatcher.py"
 STARTED = time.monotonic()
@@ -585,7 +586,7 @@ def selftest() -> int:
 # ───────────────────────── вход ─────────────────────────
 
 def parse(argv: list):
-    root = config.корень_дерева(__file__)
+    root = project_root(config.корень_дерева(__file__))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--замер", dest="collect", action="store_true")

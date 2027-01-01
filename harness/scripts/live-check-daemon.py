@@ -39,10 +39,14 @@ import time
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
 КОРЕНЬ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_REPO")
-                      or pathlib.Path(__file__).resolve().parent.parent)
-СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE")
-                         or КОРЕНЬ / "harness" / "config" / "live-check-state.yaml")
+                      or project_root(pathlib.Path(__file__).resolve().parent.parent))
+СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE") or live_config.own_place(
+    КОРЕНЬ / "harness" / "config" / "live-check-state.yaml"))
 КЛАССЫ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_CLASSES")
                       or КОРЕНЬ / "harness" / "config" / "live-check-classes.yaml")
 def _каталог_задачи() -> pathlib.Path:

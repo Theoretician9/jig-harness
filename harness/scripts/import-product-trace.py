@@ -54,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from cards import write_map  # noqa: E402
 from config import из_файла, конфиг, корень_дерева, путь_harness_conf  # noqa: E402
 from neighbor import модуль  # noqa: E402
+from roots import project_root  # noqa: E402
 
 exporter = модуль("export-map-to-product")
 
@@ -506,7 +507,7 @@ def main() -> int:
         print("в harness.conf пуст PRODUCT_REPO — где след, неизвестно; "
               "задайте ключ или позовите с --trace <путь>", file=sys.stderr)
         return 1
-    map_path = Path(args.map or Path(settings.get("PROJECT_DIR") or корень_дерева(__file__)) / "dev-map.yaml")
+    map_path = Path(args.map or Path(settings.get("PROJECT_DIR") or project_root(корень_дерева(__file__))) / "dev-map.yaml")
     archive = Path(args.archive or map_path.parent / "docs" / "dev-map-archive.yaml")
     lock = Path(args.lock or Path(settings["LOG_DIR"]) / "locks"
                 / (settings.get("SERVICE_LOCKS_SUBDIR") or "services") / "dev-map.lock")

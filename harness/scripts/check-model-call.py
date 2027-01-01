@@ -34,8 +34,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from config import корень_дерева  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = корень_дерева(__file__)
+КОРЕНЬ = project_root(корень_дерева(__file__))
 # Где ищем первым правилом: ТОЛЬКО файлы оболочки. В bash строка и есть команда, а в Python
 # слова «claude -p» живут в текстах проб, в пояснениях и в самих гейтах,
 # которые этот зов ищут, — первый прогон 13.09.2026 дал 14 находок, и все до

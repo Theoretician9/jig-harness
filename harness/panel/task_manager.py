@@ -53,6 +53,7 @@ UNNAMED_WORK = "Работа не названа"
 NOT_LIVING = "Осталось от закончивших помощников"
 SECOND_FILE, SECOND_VIEWER = "second-server-load.json", "second-server-load.viewer"      # имена — в second_server_load.py
 SECOND_EVERY_S, SECOND_STALE_S = 5, 15
+SECOND_MINUTE_S = 180       # без зрителя замер приходит раз в минуту: открытый экран начинает с последнего такого
 
 
 class NoSecond(Exception):
@@ -348,16 +349,16 @@ def _list_view(shots: list, helpers: list | None, cores: int) -> dict:
 def _second_shots() -> list:
     """Привезённые замеры без разрывов; свежего нет — NoSecond с причиной и временем последнего."""
     folder = settings.состояние_дир()
-    (folder / SECOND_VIEWER).touch()
+    state.mark(folder / SECOND_VIEWER)
     try:
         data = json.loads((folder / SECOND_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise NoSecond("Второй сервер ещё не измерен: первый замер приходит за минуту") from None
     shots = data["замеры"]
-    if not shots or abs(time.time() - shots[-1]["в"]) > SECOND_STALE_S:
+    if not shots or abs(time.time() - shots[-1]["в"]) > (SECOND_STALE_S if data["беда"] else SECOND_MINUTE_S):
         when = f". Последний замер — {datetime.datetime.fromtimestamp(shots[-1]['в']):%d.%m в %H:%M:%S}" if shots else ""
         raise NoSecond((data["беда"] or "Свежего замера второго сервера нет") + when)
-    start = max((i for i in range(1, len(shots)) if shots[i]["в"] - shots[i - 1]["в"] > SECOND_STALE_S), default=0)
+    start = max((i for i in range(1, len(shots)) if shots[i]["в"] - shots[i - 1]["в"] > SECOND_MINUTE_S), default=0)
     return shots[start:]
 
 

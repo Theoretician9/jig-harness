@@ -153,6 +153,7 @@
   - harness/scripts/lib/updater_modes.py
   - harness/scripts/lib/updater_outcome.py
   - harness/scripts/lib/updater_own_commits.py
+  - harness/scripts/lib/release_dir.py
   - harness/scripts/lib/updater_preflight.py
   - harness/scripts/lib/updater_reds.py
   - harness/scripts/lib/updater_report.py

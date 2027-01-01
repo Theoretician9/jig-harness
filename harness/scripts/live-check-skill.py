@@ -33,10 +33,14 @@ import sys
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
 КОРЕНЬ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_REPO")
-                      or pathlib.Path(__file__).resolve().parent.parent)
-СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE")
-                         or КОРЕНЬ / "harness" / "config" / "live-check-state.yaml")
+                      or project_root(pathlib.Path(__file__).resolve().parent.parent))
+СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE") or live_config.own_place(
+    КОРЕНЬ / "harness" / "config" / "live-check-state.yaml"))
 АРТЕФАКТЫ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_SKILL_ARTIFACTS")
                          or КОРЕНЬ / "harness" / "config" / "skill-artifacts.yaml")
 КАРТА = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_MAP")

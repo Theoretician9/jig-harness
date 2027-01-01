@@ -8,6 +8,7 @@
 import datetime as dt
 import urllib.parse
 
+import agents_view
 import letters
 import overview
 import process_state
@@ -236,7 +237,7 @@ def _processes(rest: list, params: dict) -> tuple:
 # ── вход модуля ──────────────────────────────────────────────────────────────
 
 ROOTS = {"karta": _board, "pamyat": _memory, "ustrojstvo": _harness, "processy": _processes, "perepiska": letters.answer,
-         "task-manager": task_manager.answer, "tokens": token_spend.answer}
+         "task-manager": task_manager.answer, "tokens": token_spend.answer, "agenty": agents_view.answer}
 
 
 def find(path: str):

@@ -168,9 +168,12 @@ fi
 # project» (публичная 0.9.1) + роль агента харнеса на установке с другим именем (тот же признак, что у раскладки); любая иная
 # заполненная личность своя. Ошибка чтения — молчим (fail-open).
 if [ -n "$project_dir" ]; then
-  first_task=$(python3 - "$project_dir/harness/self/instance.yaml" "${PRODUCT_PATH:-}" "${PROJECT_NAME:-}" <<'PY' 2>/dev/null
+  first_task=$(python3 - "$project_dir/harness/self/instance.yaml" "${PRODUCT_PATH:-}" "${PROJECT_NAME:-}" \
+    "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib" <<'PY' 2>/dev/null
 import sys, yaml
-path, product, name = sys.argv[1], sys.argv[2].strip(), sys.argv[3].strip()
+sys.path.insert(0, sys.argv[4])
+import live_config
+path, product, name = live_config.own_place(sys.argv[1]), sys.argv[2].strip(), sys.argv[3].strip()
 try:
     data = yaml.load(open(path, encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
 except OSError:

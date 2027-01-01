@@ -47,6 +47,18 @@ lock_clean() { # $1=сборка $2=пакет $3=паспорт $4=что су�
     else say "замок 6б · в $4 следов установки нет"; fi
 }
 
+# Папка версии (RELEASE_DIR=1) ставится у копий без root: служба или правило sudoers с ней не доедут.
+# Судит индекс сборки против прошлого выпуска; прошлого нет — сравнивать не с чем.
+lock_release_rights() { # $1=сборка (индекс собран) → 0 годится, 1 отказ
+    local vyvod old new
+    [ "${RELEASE_DIR:-0}" = 1 ] || return 0
+    old=$(release_commit "$1") || { say "замок 6д · прошлого выпуска нет — службы и права не сверяются"; return 0; }
+    new=$(git -C "$1" write-tree) || { say "ОТКАЗ: индекс сборки не читается — службы и права не сверены"; return 1; }
+    vyvod=$(python3 -I "$SCRIPTS_REAL/lib/release_rights.py" "$1" "$old" "$new" 2>&1) || {
+        say "${vyvod:-ОТКАЗ: службы и права выпуска не сверены}"; return 1; }
+    say "замок 6д · $vyvod"
+}
+
 release_version_write() { # $1=сборка $2=пакет → RELEASE_VERSION
     local otvet
     otvet=$(python3 -I "$SCRIPTS_REAL/version.py" --оформить --пакет "$2" --сборка "$1" \

@@ -638,10 +638,11 @@ for OBLAST in "${PORYADOK[@]}"; do
     # Путь конфига передаётся ДОВОДОМ, а не через окружение: PROJECT_DIR —
     # переменная оболочки, в окружение python она не уезжает, и первый живой
     # прогон 12.09.2026 упал на KeyError, оставив вопрос области пустым.
-    VOPROS="$(python3 - "$OBLAST" "${REVIZIA_CONF:-$PROJECT_DIR/harness/config/audit.yaml}" <<'PY'
-import sys, yaml
-from pathlib import Path
-данные = yaml.safe_load(Path(sys.argv[2]).read_text(encoding="utf-8")) or {}
+    VOPROS="$(python3 - "$OBLAST" "${REVIZIA_CONF:-$PROJECT_DIR/harness/config/audit.yaml}" "$SCRIPTS/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[3])
+import live_config
+данные = live_config.load("audit", sys.argv[2])
 область = next((о for о in данные.get("области") or [] if о.get("имя") == sys.argv[1]), {})
 print(область.get("вопрос", ""))
 PY

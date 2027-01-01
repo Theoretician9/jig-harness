@@ -33,8 +33,9 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import demon_parts  # noqa: E402
+from roots import project_root  # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "signals.yaml"
 # Где ищем судей: код харнеса. Продукт и чужие деревья не наше дело.
 ОБХОД = ("scripts", "harness/demons", "harness/hooks", "harness/panel")

@@ -183,10 +183,12 @@ def card_cases(tmp: Path) -> None:
     spec.loader.exec_module(card)
     card.publish_accounts = lambda: None
     card.own_state_dir = lambda: tmp
-    card.Collector = lambda: SimpleNamespace(flow=None, snap=lambda _period: None)
+    card.Collector = lambda: SimpleNamespace(flow=None, launches={}, snap=lambda _period: None)
+    card.agents_index.turn = lambda *_: None                 # указатель агентов пошёл бы в живой каталог панели
     panel = tmp / "panel"
     panel.mkdir()
     card.panel_dir = lambda: panel
+    card.second_server_load.start_if_due = lambda: None      # настоящий второй сервер проба не спрашивает
     os.environ["LIVE_MAP_DEADLINE_S"], ring = "2", load_history.Ring
     try:
         for _ in range(2):

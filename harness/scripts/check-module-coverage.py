@@ -34,8 +34,10 @@ import argparse
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 import architecture                                     # noqa: E402
 import harness_modes                                    # noqa: E402
 

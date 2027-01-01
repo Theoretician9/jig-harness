@@ -56,13 +56,15 @@ import yaml
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(СКРИПТЫ / "lib"))
 import config as _конфиг  # noqa: E402
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
 
 КОРЕНЬ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_REPO")
-                      or _конфиг.корень_дерева(__file__))
+                      or project_root(_конфиг.корень_дерева(__file__)))
 КЛАССЫ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_CLASSES")
                       or КОРЕНЬ / "harness" / "config" / "live-check-classes.yaml")
-СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE")
-                         or КОРЕНЬ / "harness" / "config" / "live-check-state.yaml")
+СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE") or live_config.own_place(
+    КОРЕНЬ / "harness" / "config" / "live-check-state.yaml"))
 МУТАЦИИ = pathlib.Path(os.environ.get("HARNESS_PROBE_MUTATIONS")
                        or КОРЕНЬ / "harness" / "config" / "probe-mutations.yaml")
 # Нейтральное умолчание вне репозитория: в след уходит весь вывод пробы.

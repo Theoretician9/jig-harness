@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import config                                            # noqa: E402
 import events                                            # noqa: E402
 import launch_plan_lib as plan                           # noqa: E402
+from roots import project_root  # noqa: E402
 
 # Имя журнала стоит литералом и в emit(): ворота G2 узнают писателя по нему.
 JOURNAL = "заявки-на-файлы"
@@ -101,7 +102,7 @@ WRITE_MARK = re.compile(r"\.write_text\(|\.write_bytes\(|\.write\(|\bopen\([^)]*
 @functools.lru_cache(maxsize=None)
 def setting(name: str) -> str:
     """Ключ установленного harness.conf, иначе — конфига дерева."""
-    tree_conf = config.корень_дерева(__file__) / "harness" / "config" / "harness.conf"
+    tree_conf = project_root(config.корень_дерева(__file__)) / "harness" / "config" / "harness.conf"
     return (config.из_файла(config.путь_harness_conf()).get(name)
             or config.из_файла(str(tree_conf)).get(name) or "")
 
@@ -183,7 +184,7 @@ def script_targets(command: str) -> list:
     bodies = [heredoc_bodies(command)] + [
         tokens[i + 1] for i in range(1, len(tokens) - 1) if tokens[i] == "-c"
         and any(os.path.basename(t).startswith("python") for t in tokens[max(0, i - 4):i])]
-    root = str(config.корень_дерева(__file__))
+    root = str(project_root(config.корень_дерева(__file__)))
     return [os.path.join(root, rel) for rel in setting(EXCLUSIVE_KEY).split()
             if any(rel in body and WRITE_MARK.search(body) for body in bodies)]
 
@@ -229,7 +230,7 @@ def targets(payload: dict) -> list:
     else:
         return []
     cwd = str(payload.get("cwd") or os.getcwd())
-    roots = [str(config.корень_дерева(__file__)), str(config.katalog_paketa())]
+    roots = [str(project_root(config.корень_дерева(__file__))), str(config.katalog_paketa())]
     paths = [os.path.normpath(os.path.join(cwd, p)) for p in raw if p]
     return [p for p in dict.fromkeys(paths)
             if any(p.startswith(root.rstrip("/") + "/") for root in roots)]
@@ -372,7 +373,7 @@ def warn_live_trees(paths: list, payload: dict) -> str:
 
 @functools.lru_cache(maxsize=1)
 def tree_roots() -> tuple:
-    return config.корень_дерева(__file__), config.katalog_paketa()
+    return project_root(config.корень_дерева(__file__)), config.katalog_paketa()
 
 
 def tree_rel(path: str) -> str | None:

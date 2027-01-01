@@ -44,7 +44,7 @@ def build_stand(tmp: Path) -> Path:
     shutil.copy(GATE, tmp / "scripts" / "check-harness-clean.py")
     shutil.copy(HERE / "compare-with-package.py", tmp / "scripts" / "compare-with-package.py")
     # Сверка с пакетом грузит их при импорте: без любого гейт не узнаёт список файлов харнеса.
-    for name in ("config.py", "git_env.py", "demon_parts.py"):
+    for name in ("config.py", "git_env.py", "demon_parts.py", "roots.py"):
         shutil.copy(HERE / "lib" / name, tmp / "scripts" / "lib" / name)
     (tmp / HARNESS_FILE).write_text(
         'PAGE = "<html><body></body></html>"\n'

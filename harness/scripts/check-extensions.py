@@ -24,7 +24,10 @@ from pathlib import Path
 
 import yaml
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "extensions.yaml"
 ГДЕ_ИНСТРУКЦИИ = ["harness/skills", "harness/skills-src", "UNIFIED", "docs", "CLAUDE.md"]
 

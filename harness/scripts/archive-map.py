@@ -37,8 +37,9 @@ import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cards as карточки                            # noqa: E402
 import hackathon                                    # noqa: E402
+from roots import project_root                      # noqa: E402
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 КАРТА = КОРЕНЬ / "dev-map.yaml"
 АРХИВ = КОРЕНЬ / "docs" / "dev-map-archive.yaml"
 ЗАКРЫТЫЕ = ("done", "принято")

@@ -47,6 +47,7 @@ import config as конф                                    # noqa: E402
 import cards as карточки_общие                           # noqa: E402
 import paper_versions                                    # noqa: E402
 import parallel_tasks                                    # noqa: E402
+import live_config                                       # noqa: E402
 import yaml_fast                                         # noqa: E402
 
 # Тело прибора — части lib/work_queue_<имя>.py; исполняются здесь, в пространстве имён этого модуля,

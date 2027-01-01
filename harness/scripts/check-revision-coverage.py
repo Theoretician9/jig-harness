@@ -34,8 +34,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 from config import katalog_paketa  # noqa: E402
 
 НАСТРОЙКИ = Path("harness") / "config" / "audit.yaml"
@@ -46,8 +49,7 @@ from config import katalog_paketa  # noqa: E402
 def конфиг(путь: Path) -> dict | None:
     """Данные ревизии. None — прочитать не удалось (это не «нарушений нет»)."""
     try:
-        import yaml
-        return yaml.safe_load(путь.read_text(encoding="utf-8")) or {}
+        return live_config.load("audit", путь)
     except (OSError, ImportError):
         return None
     except Exception:                       # noqa: BLE001 — битый YAML

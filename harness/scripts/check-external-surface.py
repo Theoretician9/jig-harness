@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                    # noqa: E402
+from roots import project_root  # noqa: E402
 
 СЛУШАЕТ = "0A"                      # TCP_LISTEN в /proc/net/tcp
 НЕ_ПРИМЕНИМО = 77                   # третье состояние гейта (обкатка, §3.2)
@@ -751,7 +752,7 @@ def селфтест() -> int:
 def главная(аргументы: list[str]) -> int:
     if аргументы[:1] == ["--selftest"]:
         return селфтест()
-    корень_проекта = str(Path(__file__).resolve().parent.parent)
+    корень_проекта = str(project_root(Path(__file__).resolve().parent.parent))
     корень_proc = Path("/proc")
     if "--корень-proc" in аргументы:
         корень_proc = Path(аргументы[аргументы.index("--корень-proc") + 1])

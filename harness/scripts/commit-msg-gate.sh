@@ -10,5 +10,7 @@
 # Ненулевой код возврата отменяет коммит.
 set -euo pipefail
 
+# На папке версии код стоит за ссылкой: дерево, чей коммит судится, называет хук (roots.py).
+export HARNESS_CALLED_TREE="$PWD"
 # Путь по РЕАЛЬНОМУ файлу: хук подключён симлинком из .git/hooks.
 exec python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/check-pipeline.py" --commit-msg "$1"

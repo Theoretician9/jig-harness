@@ -15,6 +15,7 @@ import atexit
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -212,3 +213,47 @@ def run_parts(parts) -> tuple[int, int]:
         part_bad, part_total = answer or (1, 0)
         bad, total = bad + part_bad, total + part_total
     return bad, total
+
+
+def check_slow_git() -> tuple[int, int]:
+    """(неудач, путей). Под нагрузкой git status отвечает дольше 5 с: свой закоммиченный сценарий, который знает
+    путь секретов, остаётся своим, а не чтением секрета. Срок суда с запасом, как у прочих случаев."""
+    here = pathlib.Path(__file__).resolve().parent
+    call = {"tool_name": "Bash", "agent_id": "a-proba", "tool_input": {"command": "python3 scripts/remote-run.py готов"}}
+    with tempfile.TemporaryDirectory(prefix="slow-git-") as folder:
+        stub = pathlib.Path(folder, "git")
+        stub.write_text(f'#!/bin/sh\ncase "$*" in *status*) sleep 6 ;; esac\nexec {shutil.which("git")} "$@"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        done = run(["python3", str(here / "guard_entry.py"), str(here / "guard_bash.py"), "100"], json.dumps(call),
+                   {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}"})
+    ok = done.returncode == 40
+    print(f"  {'ок ' if ok else 'ПЛОХО'} git молчит 6 с, свой сценарий пропущен (код входа {done.returncode}): {'' if ok else done.stderr[:300]!r}")
+    return int(not ok), 1
+
+
+def check_failed_git() -> tuple[int, int]:
+    """(неудач, путей). git не ответил до срока суда или упал на status: незакоммиченный сценарий, который знает
+    каталог секретов, — отказ, а не пропуск: пустой ответ упавшего git не значит «файл не изменён»."""
+    here, bad = pathlib.Path(__file__).resolve().parent, 0
+    call = {"tool_name": "Bash", "tool_input": {"command": "python3 scripts/own.py"}}
+    cases = (("git молчит дольше срока суда", "*rev-parse*) exec sleep 100", "12", "не успел рассудить"),
+             ("git status упал", "*status*) exit 128", "100", "Чтение файла секрета"))
+    with tempfile.TemporaryDirectory(prefix="slow-git-") as folder:
+        tree, stub, passport = (pathlib.Path(folder, name) for name in ("tree", "git", "install.conf"))
+        (tree / "scripts").mkdir(parents=True)
+        own = tree / "scripts/own.py"
+        own.write_text("print(1)\n", encoding="utf-8")
+        for step in (["init", "-q"], ["add", "-A"], ["-c", "user.name=p", "-c", "user.email=p@localhost", "commit", "-qm", "p"]):
+            subprocess.run(["git", "-C", str(tree), *step], check=True, capture_output=True)
+        own.write_text(f"print(open('{folder}/klyuchi/k').read())\n", encoding="utf-8")
+        passport.write_text(f'LOG_DIR="{folder}/log"\nSECRETS_DIR="{folder}/klyuchi"\nPROJECT_DIR="{tree}"\n', encoding="utf-8")
+        env = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "HARNESS_INSTALL_CONF": str(passport), "HARNESS_GUARD_NOLOG": "1"}
+        for name, answer, limit, word in cases:
+            stub.write_text(f'#!/bin/sh\ncase "$*" in {answer} ;; esac\nexec {shutil.which("git")} "$@"\n', encoding="utf-8")
+            stub.chmod(0o755)
+            done = subprocess.run(["python3", str(here / "guard_entry.py"), str(here / "guard_bash.py"), limit], cwd=tree,
+                                  input=json.dumps(call), env=env, capture_output=True, text=True, timeout=200)
+            ok = done.returncode == 42 and word in done.stderr
+            bad += not ok
+            print(f"  {'ок ' if ok else 'ПЛОХО'} {name}: чтение секрета не пропущено (код входа {done.returncode}): {'' if ok else done.stderr[:300]!r}")
+    return bad, len(cases)

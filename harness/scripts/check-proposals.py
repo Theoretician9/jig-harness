@@ -26,6 +26,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 from config import log_dir, конфиг, корень_дерева, путь_harness_conf  # noqa: E402 — один парсер конфига на все гейты
+from roots import project_root  # noqa: E402
 
 СРОК = 14
 
@@ -229,7 +230,7 @@ def гейт(строки: list) -> int:
     """
     # Корень — от своего файла, а не PROJECT_DIR: в прогоне по снимку гейт
     # судит снимок.
-    корень = корень_дерева(__file__)
+    корень = project_root(корень_дерева(__file__))
     ушли = ушедшие(строки, корень)
     if ушли:
         from collections import Counter
@@ -274,13 +275,13 @@ def main() -> int:
     if a.selftest:
         return самотест()
     if a.сироты:
-        корень = корень_дерева(__file__)
+        корень = project_root(корень_дерева(__file__))
         for имя in сироты(корень):
             print(имя)
         return 0
     строки = читать()
     if a.закрыть_исчезнувшие:
-        корень = корень_дерева(__file__)
+        корень = project_root(корень_дерева(__file__))
         пропали = исчезнувшие(строки, корень)
         for d in пропали:
             d["статус"] = "закрыто"

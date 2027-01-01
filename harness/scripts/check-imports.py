@@ -18,8 +18,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from roots import project_root  # noqa: E402
+
+КОРЕНЬ = project_root(Path(__file__).resolve().parent.parent)
 from config import product_dir          # noqa: E402  (после правки sys.path)
 
 # Корни импорта: откуда python видит модули. Каталог продукта — ДАННЫЕ

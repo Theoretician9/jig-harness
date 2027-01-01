@@ -37,7 +37,7 @@ def _read(path: Path) -> dict:
 RUN = re.compile(r"[A-Za-z0-9_+=-]{28,}")
 DATED, PIECE, SOLID = re.compile(r"\d{4}-\d\d-\d\d"), re.compile(r"[-_+=]"), 20
 KNOWN = re.compile(rf"(?<![A-Za-z0-9])(?:{events.KNOWN_KEY})[\w.-]{{8,}}")
-PRIVATE = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}-----|\Z)", re.S)
+PRIVATE = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]{0,40}-----|\Z)", re.S)
 # Пароль — обычное слово, его выдаёт только соседнее.
 NAMED = re.compile(r"(парол\w{0,3}|passw(?:or)?d|pwd|secret|token|токен|api[_-]?key|bearer|[?&]t)([\"'`*]{0,2}(?:\s{0,3}[:=]\s{0,3}|\s{1,3})[\"'`*]{0,2})(\S{6,})", re.I)
 PATH = re.compile(r"[\w.@+~/-]+")
@@ -68,7 +68,8 @@ def _path(found: re.Match) -> str:
     return "(файл)" if SECRET_PATH.search(found[0]) else found[0]
 
 
-def _cover(text: str, clean) -> str:
+def cover(text: str, clean) -> str:
+    """Общая маска чужого текста: письма здесь, ленты помощников — scripts/lib/agents_mask.py. clean — overview.cleaner()."""
     text = SITE.sub("(адрес)", clean(PRIVATE.sub("(ключ)", text)))
     return RUN.sub(_opaque, NAMED.sub(_named, KNOWN.sub("(ключ)", PATH.sub(_path, text))))
 
@@ -77,7 +78,7 @@ def _masked(row: dict, clean, mark: int) -> dict:
     """Письмо под маской. Готовое служит, пока письмо и набор закрываемых имён прежние: поиск проходит тысячи писем."""
     key = (mark, hash((row["тема"], row["текст"], row["ответ"])))
     if _clean.get(row["id"], (None,))[0] != key:
-        _clean[row["id"]] = (key, {name: _cover(row[name], clean) for name in ("тема", "текст", "ответ")})
+        _clean[row["id"]] = (key, {name: cover(row[name], clean) for name in ("тема", "текст", "ответ")})
     return {**row, **_clean[row["id"]][1]}
 
 

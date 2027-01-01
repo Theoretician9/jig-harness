@@ -203,6 +203,8 @@ LAID_ORDERS = LAID / "память" / "ORDERS.md"
 LAID_ORDERS.write_text("# ORDERS.md\n", encoding="utf-8")
 LAID_HOOK = LAID / "scripts" / "hooks" / "orders_write_guard.py"
 shutil.copy(HOOK, LAID_HOOK)
+(LAID / "scripts" / "lib").mkdir()
+shutil.copy(Path(__file__).resolve().parents[1] / "lib" / "roots.py", LAID / "scripts" / "lib")
 laid_env = {k: v for k, v in os.environ.items() if k not in ("ORDERS_GUARD_ROOT", "HARNESS_DEMON")}
 laid_env.update({"CLAUDE_PROJECT_DIR": str(ELSEWHERE), "HARNESS_DEMON": "checks-stream",
                  "PYTHONDONTWRITEBYTECODE": "1"})

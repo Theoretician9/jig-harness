@@ -7,7 +7,8 @@
 довод, и в вывод сессии значение не попадает. Верят только хранилищу этой установки:
 проекту, его рабочим деревьям и пакету (own_repository). Механизм — файл (а) закоммиченный и неизменённый или (б)
 положенный раскладкой пакета без коммита: его blob есть в теле .layout-manifest и в
-дереве коммита из её шапки, а коммит достижим из HEAD отдельного хранилища пакета.
+дереве коммита из её шапки, а коммит достижим из HEAD отдельного хранилища пакета, или (в)
+файл стоящей папки версии (.harness/current), побайтно тот, что в подписанном выпуске её имени.
 Без (б) канал и выкат копии стоят всё окно ворот обновления.
 
 Это барьер от случайности и от прямолинейного обхода, а не изоляция: команда,
@@ -25,6 +26,7 @@ import os
 import re
 import shlex
 import subprocess
+from pathlib import Path
 from typing import Callable
 
 DENIAL = ("Чтение файла секрета (SECRETS_DIR) из сессии запрещено: значение утекает в запросы "
@@ -205,10 +207,15 @@ def product_dir(name, top: str) -> str:
     return path if path.startswith(top + "/") else ""
 
 
+# Под нагрузкой git отвечает дольше 5 с, и свой закоммиченный сценарий получал отказ «чтение секрета».
+# Общий срок держит сам сторож: выйдет он — отказ скажет правду и попросит повторить.
+GIT_PATIENCE_SEC = 60
+
+
 def is_mechanism(script: str, secrets: str, cwd: str, project_dir: str, package_dir: Callable[[], str],
                  own_dirs: Callable[[], tuple] = tuple) -> bool:
     """Файл под scripts/, harness/ или каталогом продукта (own_dirs) хранилища этой установки, не в секретах:
-    (а) закоммиченный и неизменённый или (б) положенный раскладкой пакета."""
+    (а) закоммиченный и неизменённый, (б) положенный раскладкой пакета или (в) из стоящей папки версии."""
     path = os.path.realpath(script if os.path.isabs(script) else os.path.join(cwd, script))
     if inside(path, secrets) or not os.path.isfile(path):
         return False
@@ -216,7 +223,7 @@ def is_mechanism(script: str, secrets: str, cwd: str, project_dir: str, package_
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", "-C", os.path.dirname(path), *args], env=env,
-                              capture_output=True, text=True, timeout=5)
+                              capture_output=True, text=True, timeout=GIT_PATIENCE_SEC)
 
     try:
         answer = git("rev-parse", "--show-toplevel", "--absolute-git-dir").stdout.splitlines()
@@ -225,15 +232,30 @@ def is_mechanism(script: str, secrets: str, cwd: str, project_dir: str, package_
         top, git_dir = map(os.path.realpath, answer)
         if not own_repository(top, git_dir, project_dir, package_dir):
             return False
+        if path.startswith(os.path.join(top, ".harness", "versions") + "/"):
+            return from_standing_version(path, top)
         # Каталоги слоя читаются, только когда своих не хватило: это лишний разбор YAML на команду.
         if (not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/") for d in ("scripts", "harness"))
                 and not any(d and path.startswith(d + "/") for d in (product_dir(n, top) for n in own_dirs()))):
             return False
-        if (git("ls-files", "--error-unmatch", "--", path).returncode == 0
-                and not git("status", "--porcelain", "--", path).stdout.strip()):
-            return True
+        # «H» — без флагов: у skip-worktree и assume-unchanged git status правки не видит.
+        if git("ls-files", "-v", "--", path).stdout.startswith("H "):
+            status = git("status", "--porcelain", "--", path)
+            if status.returncode == 0 and not status.stdout.strip():    # упавший git молчит, как и чистый
+                return True
         return laid_by_package(path, top, package_dir)
     except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def from_standing_version(path: str, top: str) -> bool:
+    """(в): git проекта папку .harness не видит, порукой её файлу подпись выпуска."""
+    import release_inventory  # здесь: стенды типовой копии кладут этот модуль без соседей
+    import release_links
+    try:
+        version = release_links.current_version(Path(top))
+        return bool(version) and release_inventory.is_signed_file(release_links.version_path(Path(top), version), path)
+    except (release_links.ReleaseRefused, release_inventory.Broken):
         return False
 
 

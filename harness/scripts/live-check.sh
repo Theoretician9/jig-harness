@@ -19,7 +19,9 @@
 # Чем доказано: scripts/test_live_check_sh.sh (больной случай первым — упавший
 # механизм отдаёт 7, и обёртка обязана вернуть 7).
 set -uo pipefail
-cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
+# shellcheck source=lib/roots.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/roots.sh"
+cd "$(project_root "$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")")" || exit 1
 
 # Каталог следа — из окружения, иначе проба писала бы в рабочую задачу.
 # Умолчание нейтральное: id карточки ЭТОЙ установки в коде был её следом, а

@@ -54,6 +54,10 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
 def _корень_следов() -> pathlib.Path:
     """Корень следов — у общего загрузчика: умолчание внутри репозитория
     отдавало весь вывод произвольной команды гиту."""
@@ -63,13 +67,13 @@ def _корень_следов() -> pathlib.Path:
 
 
 КОРЕНЬ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_REPO")
-                      or pathlib.Path(__file__).resolve().parent.parent)
+                      or project_root(pathlib.Path(__file__).resolve().parent.parent))
 РЕЕСТР = pathlib.Path(os.environ.get("HARNESS_MECHANISMS")
                       or КОРЕНЬ / "harness" / "config" / "mechanisms.yaml")
 КЛАССЫ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_CLASSES")
                       or КОРЕНЬ / "harness" / "config" / "live-check-classes.yaml")
-СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE")
-                         or КОРЕНЬ / "harness" / "config" / "live-check-state.yaml")
+СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE") or live_config.own_place(
+    КОРЕНЬ / "harness" / "config" / "live-check-state.yaml"))
 КОМАНДЫ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_COMMANDS")
                        or КОРЕНЬ / "harness" / "config" / "live-check-commands.yaml")
 # Умолчание каталога следов НЕЙТРАЛЬНОЕ: id карточки этой установки в коде был

@@ -52,10 +52,12 @@ FALLBACK="haiku"
 
 таблица() {
     [ -r "$MODELS_CONF" ] || { echo "таблицы нет: $MODELS_CONF"; return 0; }
-    MODELS_CONF="$MODELS_CONF" python3 - <<'PY'
-import os, sys, yaml
+    MODELS_CONF="$MODELS_CONF" LIB_DIR="$HERE/lib" python3 - <<'PY'
+import os, sys
+sys.path.insert(0, os.environ["LIB_DIR"])
+import live_config
 try:
-    d = yaml.safe_load(open(os.environ["MODELS_CONF"], encoding="utf-8")) or {}
+    d = live_config.load("models", os.environ["MODELS_CONF"])
 except Exception as e:
     # Битый YAML — внятная строка, а не трейсбек на тридцать строк: эту команду
     # зовёт владелец и демон без вида работы (находка ревью кода 12.09.2026).
@@ -73,10 +75,12 @@ PY
 для_вида() {  # вид работы → имя модели
     local kind="${1:-}" handle="${DEMON_MODEL:-}" model="" rc=0
     if [ -r "$MODELS_CONF" ]; then
-        model=$(MODELS_CONF="$MODELS_CONF" VID="$kind" CARD="${2:-}" TRIAL="${MODEL_SONNET_TRIAL:-0}" HOOKS_DIR="$HERE/hooks" LOG_DIR="${LOG_DIR:-}" python3 - <<'PY'
-import os, sys, yaml
+        model=$(MODELS_CONF="$MODELS_CONF" VID="$kind" CARD="${2:-}" TRIAL="${MODEL_SONNET_TRIAL:-0}" HOOKS_DIR="$HERE/hooks" LIB_DIR="$HERE/lib" LOG_DIR="${LOG_DIR:-}" python3 - <<'PY'
+import os, sys
+sys.path.insert(0, os.environ["LIB_DIR"])
+import live_config
 try:
-    d = yaml.safe_load(open(os.environ["MODELS_CONF"], encoding="utf-8")) or {}
+    d = live_config.load("models", os.environ["MODELS_CONF"])
 except Exception:
     raise SystemExit
 вид = os.environ.get("VID", "")

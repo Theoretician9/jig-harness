@@ -40,7 +40,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import broken_yaml  # noqa: E402
 import config  # noqa: E402
+import live_config  # noqa: E402
 from token_estimate import tokens  # noqa: E402
+from roots import project_root  # noqa: E402
 
 OK, REFUSED, DEGRADED = 0, 1, 3
 SELF_PREFIX = "harness/self/"
@@ -73,7 +75,7 @@ def source_path(spec: dict, etalon: Path, tree: Path, etalon_present: bool) -> P
     if spec.get("слой") == 1 and etalon_present:
         # Эталон хранит harness/self/<x> как <эталон>/<x>.
         return etalon / rel.removeprefix(SELF_PREFIX)
-    return tree / rel
+    return live_config.own_place(tree / rel)
 
 
 # Значение-блок (| или >) после «ключ:» или «- »: его строки — данные целиком.
@@ -269,7 +271,7 @@ def main(argv: list) -> int:
     elif not args.cls or not args.out:
         parser.error("нужны --класс и --в")
     etalon = Path(os.environ.get("SELF_ETALON_DIR") or DEFAULT_ETALON)
-    tree = Path(os.environ.get("SELF_TREE_DIR") or HERE.parent)
+    tree = Path(os.environ.get("SELF_TREE_DIR") or project_root(HERE.parent))
     policy_path = Path(os.environ.get("LAUNCH_POLICY") or tree / "harness" / "config" / "launch-policy.yaml")
     try:
         if args.cards:

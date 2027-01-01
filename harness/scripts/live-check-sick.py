@@ -53,12 +53,16 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import live_config  # noqa: E402
+from roots import project_root  # noqa: E402
+
 КОРЕНЬ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_REPO")
-                      or pathlib.Path(__file__).resolve().parent.parent)
+                      or project_root(pathlib.Path(__file__).resolve().parent.parent))
 СЛУЧАИ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_SICK_CASES")
                       or КОРЕНЬ / "harness" / "config" / "live-check-sick-cases.yaml")
-СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE")
-                         or КОРЕНЬ / "harness" / "config" / "live-check-state.yaml")
+СОСТОЯНИЕ = pathlib.Path(os.environ.get("HARNESS_LIVE_CHECK_STATE") or live_config.own_place(
+    КОРЕНЬ / "harness" / "config" / "live-check-state.yaml"))
 def _корень_следов() -> pathlib.Path:
     """Корень следов — у общего загрузчика: умолчание внутри репозитория
     отдавало весь вывод произвольной команды гиту."""
