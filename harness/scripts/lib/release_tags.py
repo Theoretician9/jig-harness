@@ -86,6 +86,16 @@ def tags_newest_first(build: Path | str) -> list[str]:
     return sorted(numbers, key=numbers.get, reverse=True)
 
 
+def local_tag_commits(build: Path | str) -> dict[str, str]:
+    """{местный тег vX.Y.Z: коммит} одним вызовом git: страница плана спрашивает часто, удалённый ей не нужен."""
+    if not build:  # как у created_tags: пустой путь — чужой репозиторий
+        return {}
+    # У тега с подписью свой объект: сборку называет тот, на который он указывает.
+    form = "--format=%(refname:lstrip=2) %(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)"
+    rows = (line.split() for line in _git(build, "for-each-ref", form, "refs/tags/v*").stdout.splitlines())
+    return {name: sha for name, sha in rows if RELEASE_TAG.fullmatch(name)}
+
+
 def created_tags(build: Path | str) -> list[tuple[str, datetime]]:
     """Все теги сборки с временем создания, по времени: для отчёта «что вышло с прошлого среза»."""
     if not build:  # `git -C ""` молча берёт текущий каталог — чужой репозиторий

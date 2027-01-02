@@ -13,11 +13,25 @@ def _layout_group(manifest, path: str) -> str:
     return "scripts"
 
 
+def _live_code() -> set:
+    """Файлы, без которых хуки и службы проекта не работают."""
+    import copy_alive
+    try:
+        return copy_alive.code_closure(Path(КОРЕНЬ))[1]
+    except (OSError, LookupError, ValueError, subprocess.SubprocessError) as trouble:
+        print(f"[обновление] код хуков не разобран: {trouble}")
+        return set()
+
+
 def _held_judged(held: list, reds: dict, select) -> dict:
     """Удержанный файл → новые красные, которые его судят; прочих удержанных в ответе нет."""
-    if not held or not set(select(held)) & set(reds):
+    machine = {name: reds[name] for name in machine_sections() if name in reds}
+    # Судья машины выбору по файлам не виден: его предмет — код хуков и служб, его и спрашиваем.
+    live_code = _live_code() if held and machine else set()
+    if not held or not (set(select(held)) & set(reds) or live_code & set(held)):
         return {}
-    judged = {path: {name: reds[name] for name in select([path]) if name in reds} for path in held}
+    judged = {path: {**{name: reds[name] for name in select([path]) if name in reds},
+                     **(machine if path in live_code else {})} for path in held}
     return {path: names for path, names in judged.items() if names}
 
 

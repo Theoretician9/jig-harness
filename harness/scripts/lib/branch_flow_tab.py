@@ -66,11 +66,13 @@ class FlowTab:
         except (OSError, ValueError):
             state = {}
         train = load_table(CONF / "release-train.yaml")
+        own = config.конфиг(config.путь_harness_conf())
         self.flow = branch_flow.Flow(
             events.log_dir(), config.конфиг()["PROJECT_DIR"], state, load_table(os.environ.get("LIVE_MAP_FLOW_WORDS") or CONF / "live-map-flow.yaml"),
             branch_flow.make_scrub(private), release_wait_min=int(train.get("ждёт_очередь_мин") or 0),
             release_on=release_on, own_deploys=own_deploys,
-            plan=branch_flow_plan.load(Path(config.конфиг()["PROJECT_DIR"])))
+            plan=branch_flow_plan.load(Path(config.конфиг()["PROJECT_DIR"])),
+            letters=(os.path.expanduser(own.get("EVOLUTION_DIR") or ""), own.get("PUBLIC_BUILD_DIR") or ""))
         self.asks_path = folder / branch_flow.ASKS
         self.plain_path = folder / branch_flow.PLAIN
         self.plain_seen, self.asks = None, None

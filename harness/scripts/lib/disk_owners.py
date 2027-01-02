@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
+import copy_layer  # noqa: E402
 import docker_road  # noqa: E402
 
 STATE = "disk-owners.json"
@@ -46,6 +47,13 @@ HISTORY_STEP = HOUR / 2
 WINDOWS = ((6, 3), (24, 20), (168, 20))
 QUERY_LIMIT_S = 60
 DOCKER_HOME = "/var/lib/docker/"
+CONTAINERD_HOME = "/var/lib/containerd"
+# Приставка не даёт словам копии совпасть с хозяином, чьё место опись вправе предложить удалить.
+PROJECT_OWNER = "проект: "
+# Сколько копий каждого рода держит уборка: её число — в настройках, опись лишь не берёт меньше своего запаса.
+COPY_KEYS = {"ночные": "BACKUP_KEEP_DAYS", "перед выкатом": "BACKUP_PRE_DEPLOY_KEEP", "перед обновлением": "BACKUP_UPDATE_KEEP"}
+# Без ключа уборка держит своё умолчание (backup.sh, шаг 8в disk-cleanup.sh); ночные без ключа она не убирает.
+CLEANER_DEFAULT = {"перед выкатом": 2, "перед обновлением": 2}
 
 
 class Unproven(Exception):
@@ -82,9 +90,23 @@ def report_of(log: Path) -> dict | None:
 
 
 def load_rules() -> dict:
-    import yaml  # поздний импорт: дверь удаления грузит модуль и там, где опись не нужна
-    tree = config.корень_дерева() / "harness" / "config" / "tmp-sweep.yaml"
-    return yaml.safe_load(tree.read_text(encoding="utf-8"))[SECTION]
+    data = copy_layer.load_registry("tmp-sweep")
+    return {**data[SECTION], "свои_места": own_places(data)}
+
+
+def own_places(data: dict) -> dict:
+    """{путь: хозяин} каталогов, которые копия назвала своими в слое."""
+    return {os.path.normpath(row["путь"]): f"{PROJECT_OWNER}{row['чьё']}" for row in data.get("свои_места") or []
+            if str(row.get("путь", "")).startswith("/") and row.get("чьё")}
+
+
+def copies_kept(rules: dict, settings: dict) -> tuple[dict, dict]:
+    """({род: сколько новейших не трогает кнопка}, {род: сколько останется после уборки}) — обещать можно только второе."""
+    cleaned = {}
+    for kind, key in COPY_KEYS.items():
+        said = settings.get(key) or ""
+        cleaned[kind] = int(said) if said.isdecimal() and int(said) else CLEANER_DEFAULT.get(kind, rules["копий_оставить"][kind])
+    return {kind: max(number, rules["копий_оставить"][kind]) for kind, number in cleaned.items()}, cleaned
 
 
 def inside(path: str, root: str) -> bool:
@@ -118,6 +140,7 @@ class Owners:
         # Последними: названное копией кэшем не перекрывает ни базу, ни продукт, ни копии.
         for owner, key in NAMED_BY_COPY.items():
             self.rules += [(owner, self._pattern(place)) for place in words(settings.get(key)) if place.startswith("/")]
+        self.rules += [(owner, self._pattern(place)) for place, owner in rules["свои_места"].items()]
 
     @staticmethod
     def _pattern(place: str) -> re.Pattern:
@@ -144,15 +167,45 @@ def docker_lines(*args: str) -> list[str]:
     return done.stdout.splitlines()
 
 
+def containerd_root() -> str:
+    for prefix in dict.fromkeys(((), _root_prefix())):
+        _code, text = _output(prefix, ("containerd", "config", "dump"), QUERY_LIMIT_S)
+        found = re.search(rb"""^root\s*=\s*['"](/[^'"]+)['"]""", text, re.M)
+        if found:
+            return os.fsdecode(found[1])
+    raise Unproven("containerd не назвал свой каталог")
+
+
+def docker_stores() -> list[str]:
+    """Каталоги, где docker держит образы, слои и тома, — с его слов; при хранилище containerd образы лежат у того."""
+    row = next(iter(docker_lines("info", "--format", "{{.DockerRootDir}}\t{{json .DriverStatus}}")), "")
+    root, _, status = row.partition("\t")
+    if not root.startswith("/"):
+        raise Unproven("docker не назвал свой каталог")
+    return [root, containerd_root()] if "io.containerd.snapshotter" in status else [root]
+
+
+def docker_places() -> dict:
+    """Настройки `$DOCKER_ROOT` и `$CONTAINERD_ROOT` для подписей описи. Docker молчит — обычные места: подпись
+    ничего не открывает, а без неё десятки гигабайт ушли бы в «не знаю»."""
+    try:
+        stores = docker_stores()
+    except Unproven:
+        stores = [DOCKER_HOME.rstrip("/"), CONTAINERD_HOME]
+    return dict(zip(("DOCKER_ROOT", "CONTAINERD_ROOT"), stores))
+
+
 def container_mounts() -> set[str]:
-    """Каталоги машины, подключённые к контейнерам, и к остановленным тоже."""
+    """Каталоги машины, подключённые к контейнерам, и к остановленным тоже, и хранилища самого docker."""
     if not shutil.which("docker"):
         if os.path.exists(DOCKER_HOME):
             raise Unproven("docker есть, а команды docker не найти")
         return set()
     ids = docker_lines("ps", "-aq")
     rows = docker_lines("inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}", *ids) if ids else []
-    return {row.strip() for row in rows} - {"", "/"}
+    places = {row.strip() for row in rows} - {"", "/"} | set(docker_stores())
+    # Место занимает то, на что ведёт ссылка: советуется всегда настоящий путь.
+    return places | {os.path.realpath(place) for place in places}
 
 
 def _output(prefix: tuple, argv: tuple, limit: float) -> tuple[int, bytes]:

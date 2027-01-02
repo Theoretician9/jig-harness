@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import branch_flow_plan as bp  # noqa: E402
+from stand import git_with  # noqa: E402
 
 ROOT = Path(os.environ.get("BRANCH_PLAN_ROOT") or HERE.parent)
 paths = failures = 0
@@ -40,7 +41,7 @@ def spec_stages(text: str) -> list:
     for part in re.split(r"^### ", section, flags=re.M)[1:]:
         head = part.splitlines()[0]
         named = re.match(r"(?:Этап (\d+)\. )?(.+?) \((.+?)\)", head)
-        if not named:
+        if not named or named[2].startswith("Дорожка "):      # дорожка идёт рядом с этапами: своего срока и шагов у неё нет
             continue
         cells = [[c.strip() for c in line.strip("|").split("|")] for line in part.splitlines() if line.startswith("| ")]
         steps = {row[0]: bp.seal(row) for row in cells if re.fullmatch(r"[А-Я]\d+[а-я]?", row[0])}
@@ -65,6 +66,8 @@ def case_spec(plan: dict) -> None:
     seals = {step: mark for row in spec for step, mark in row[3].items()}
     stale = [step for step, words in plan["шаги"].items() if words["печать"] != seals.get(step)]
     check(not stale, "строка шага в спеке прежняя; сменилась — перечитать слова и обновить печать", {s: seals.get(s) for s in stale})
+    after = plan.get("после_разбора") or {}
+    check(set(after.values()) <= set(plan["шаги"]), "карточка после разбора стоит в шаге, который есть в плане", set(after.values()) - set(plan["шаги"]))
     text = (ROOT / plan["спека"]).read_text(encoding="utf-8")
     was = next(i["файлы"]["было"] for i in stages[0]["пункты"] if i.get("файлы"))
     check(f"было {was}" in text, "сколько больших файлов было — из спеки", was)
@@ -185,12 +188,14 @@ def case_states() -> None:
     places = {task: "пишется" for task in tasks[40:50]} | {task: "слита" for task in tasks[50:65]}
     cards["hr.t70"]["blocked"] = "ждёт ответа владельца"
     cards["hr.t71"]["blocked"] = "ждёт слияния worktree-agent-ab0988155aaba3895"
+    cards["hr.t72"]["blocked"] = "отложено владельцем 26.12: «когда дойдём»"
     first = shown_line(data, cards, places)["сейчас"]
     step = first["шаги"][0]
-    check(step.get("доли") == {"сделано": 40, "делается": 10, "ждёт": 17, "не начата": 33}, "сотня задач: доли сходятся", step.get("доли"))
+    check(step.get("доли") == {"сделано": 40, "делается": 10, "ждёт": 18, "не начата": 32}, "сотня задач: доли сходятся", step.get("доли"))
     empty = shown_line(*line_stand({}))["потом"][1]["шаги"][0]
     check(empty.get("доли") == {"сделано": 0, "делается": 0, "ждёт": 0, "не начата": 0}, "пустая пачка: доли нулевые", empty.get("доли"))
     waits = {row["id"]: (row.get("состояние"), row.get("ждёт")) for row in step["задачи"]}
+    check(waits["hr.t72"] == ("ждёт", "владельца: отложил 26.12: «когда дойдём»"), "отложенное владельцем читается после слова «Ждёт»", waits["hr.t72"])
     check(len(waits) == 60 and waits["hr.t50"] == ("ждёт", "проверки на работающей системе"), "ждущая задача говорит, чего ждёт", waits.get("hr.t50"))
     check((waits["hr.t70"][1], waits["hr.t71"][1]) == ("ответа владельца", None),
           "причина из карточки — словами, служебная не показана", (waits["hr.t70"], waits["hr.t71"]))
@@ -204,6 +209,95 @@ def case_states() -> None:
     check(len(done) == 39 and done[-2:] == [f"{bp.NEW_LETTER}: 2", f"{bp.NO_NAME}: 1"], "сделанные без названия — одной строкой с числом", done[-3:])
 
 
+def case_progress() -> None:
+    """Процент видит сделанные шаги открытой карточки, «осталось» — только закрытые целиком."""
+    data, cards = line_stand({"hr.a": "done"})
+    data["этапы"] = [{**data["этапы"][0], "шаги": ["Ш1", "Ш2", "Ш3"]}]
+    step = lambda done, label="Шаг": {"label": label, "done": done}  # noqa: E731
+    cards["hr.b"]["checklist"] = [step(True), step(False), step(True, "Коммит 7f4bf35b9c: спека"), step(True, "Коммиты 63c3f974df, 6c2b1ae13b: кэш"),
+                                 step(True, "Владелец 13.09: «что это такое?»")]
+    now = shown_line(data, cards)["сейчас"]
+    check((now.get("процент"), now.get("частью"), now["осталось"], now["сделано"]) == (50, 1, 2, 1),
+          "половина шагов одной карточки из трёх — 50 %, остаток прежний, запись о коммите шагом не считается", now)
+    row = next(row for step_row in now["шаги"] for row in step_row["задачи"] if row["id"] == "hr.b")
+    check(row.get("шаги") == {"сделано": 1, "всего": 2, "список": [{"имя": "Шаг", "сделан": True, "без_названия": False}, {"имя": "Шаг", "сделан": False, "без_названия": False}]},
+          "у задачи видны её шаги поимённо", row)
+    cards["hr.b"]["checklist"] = [step(False)]
+    now = shown_line(data, cards)["сейчас"]
+    check((now["процент"], now["частью"]) == (33, 0), "ни одного шага не сделано — частью сделанных нет", now)
+
+    cards["hr.b"].pop("checklist")
+    now = shown_line(data, cards)["сейчас"]
+    check((now["процент"], now["частью"]) == (33, 0), "карточка без шагов — доли нет", now)
+    empty = bp.Plan({**data, "этапы": [{**data["этапы"][0], "шаги": []}]}).view({}, {}, {}, lambda task, card: (task, None, None), 0.0)
+    check((empty["сейчас"]["процент"], empty["сейчас"]["осталось"]) == (0, 0), "пустой план — ноль, а не готово", empty["сейчас"])
+
+    words = {"что": "Шаг", "даёт": "польза", "готово": "сделан"}
+    day = data["начало"]
+    data = {"начало": day, "шаг_карточки": {}, "шаги": {"Ш1": words}, "этапы": [{"номер": 0, "имя": "Нулевая", "срок": day, "пункты": [
+        {"номер": 1, "имя": "Письма", "срок": day, "карточки": ["hr.b", "hr.c"], "счёт_писем": True},
+        {"номер": 2, "имя": "Код", "срок": day, "карточки": ["hr.a"], "файлы": {"было": 4}, "большие": [("a.py", 3000), ("b.py", 1300)]}]}]}
+    cards["hr.b"]["checklist"], cards["hr.a"] = [step(True), step(False)], {"status": "wip", "checklist": [step(True)]}
+    now = bp.Plan(data).view(cards, {}, {}, lambda task, card: (task, None, None), 0.0, {"пришло": 7})["сейчас"]
+    letters, code = now["пункты"]
+    check((letters["процент"], code["процент"], code["частью"], now["процент"], now["частью"]) == (25, 50, 0, 41, 1),
+          "веха складывает закрытое и доли пунктов, пункт про файлы — только файлы", (now["процент"], letters["процент"], code["процент"]))
+    check((letters["письма"], code["письма"]) == ({"пришло": 7}, None), "счёт писем — только у своего пункта", letters["письма"])
+
+
+class FakeGit:
+    """Git проекта: master из трёх коммитов, в выпуске первые два."""
+    history = {"master": ["a" * 40, "b" * 40, "c" * 40], "b" * 40: ["a" * 40, "b" * 40]}
+    passes = 0
+
+    def git(self, *args):
+        FakeGit.passes += 1
+        return self.history[args[-1]]
+
+    def commits(self, *args):
+        return [{"sha": "a" * 40, "задачи": ["hr.evo-by-label"], "тема": "Правка"}, {"sha": "c" * 40, "задачи": ["hr.evo-by-label"], "тема": "Карта: запись"}]
+
+
+def case_letters() -> None:
+    """Пришло, сделано, доехало, осталось: доехавшим названо только то, чьи коммиты есть в стоящем выпуске."""
+    with tempfile.TemporaryDirectory(prefix="test-branch-flow-") as tmp:
+        trains = Path(tmp) / "trains"
+        trains.write_text('{"event": "train.day", "data": {"решение": "выпуск", "тег": "v1.0.0", "срез_проекта": "%s"}}\nобрыв\n' % ("b" * 40), encoding="utf-8")
+        build = Path(tmp) / "build"
+        git = git_with(config=("user.name=p", "user.email=p@p", "tag.gpgSign=false", "commit.gpgSign=false"))
+        build.mkdir()
+        git(build, "init", "-q")
+        git(build, "commit", "-q", "--allow-empty", "-m", "v1.0.0")
+        git(build, "tag", "-a", "v1.0.0", "-m", "подписан")     # свой объект тега: сборку называет коммит под ним
+        stands = git(build, "rev-parse", "HEAD")[:7]
+        letters = bp.Letters(FakeGit(), "сеть", str(build), trains)
+        reports = ["находки/Alpha/2026-12-30-update-1111111-report-050000-ok.md", f"находки/Alpha/2026-12-31-update-{stands}-report-050000-ok.md",
+                   "находки/Alpha/2027-01-01-update-3333333-report-050000-rollback.md", "находки/Beta/2026-12-31-update-1111111-report-050000-ok.md"]
+        letters.read = lambda folder, *args: reports
+        source = "evolution:находки/{}/2026-12-30-x.md@1".format
+        cards = {"hr.evo-in": {"status": "test", "источник": source("Alpha"), "summary": f"Исправлено: {'b' * 9}"},
+                 "hr.evo-later": {"status": "test", "источник": source("Alpha"), "summary": f"Исправлено: {'a' * 9}, {'c' * 9}"},
+                 "hr.evo-by-label": {"status": "done", "источник": "evolution:почта/Host/2026-12-30-Alpha-x.md@1"},
+                 "hr.evo-old-server": {"status": "test", "источник": source("Beta"), "summary": "a" * 9},
+                 "hr.evo-answer": {"status": "test", "источник": source("Alpha"), "summary": "Отвечено письмом, 123456789"},
+                 "hr.evo-closed": {"status": "беклог", "источник": source("Alpha")},
+                 "hr.evo-open": {"status": "wip", "источник": source("Beta"), "summary": "a" * 9},
+                 "hr.evo-unknown": {"status": "завис", "источник": source("Beta")},
+                 # Gamma об удачной установке не писал: имя известно только по каталогу его находок.
+                 "hr.evo-no-report": {"status": "test", "источник": "evolution:почта/Host/2026-12-30-Gamma-x.md@1", "summary": "a" * 9},
+                 "hr.evo-gamma": {"status": "беклог", "источник": source("Gamma")},
+                 "hr.own": {"status": "plan", "источник": "session"}}
+        kept = {}
+        seen = letters.counts(cards, "tip", kept)
+        check(seen == {"пришло": 10, "сделано": 6, "без_кода": 1, "без_правки": 2, "доехало": 2, "осталось": 2,
+                       "ждут_обновления": [{"сервер": "Alpha", "правок": 1}, {"сервер": "Beta", "правок": 1}, {"сервер": "Gamma", "правок": 1}]},
+              "числа по письмам: доехало лишь то, что в стоящем выпуске", seen)
+        before = FakeGit.passes
+        check(letters.counts(cards, "tip", kept) == seen and FakeGit.passes == before, "ничего не сменилось — git не обходится", FakeGit.passes)
+        letters.counts(cards, "new tip", kept)
+        check(FakeGit.passes > before, "master сменился — счёт заново", FakeGit.passes)
+
+
 def case_mutations(plan: dict) -> None:
     """Сверка ловит перестановку шагов, подмену критерия и срока: судим своим же судом на испорченной копии спеки."""
     global paths, failures
@@ -214,7 +308,7 @@ def case_mutations(plan: dict) -> None:
     swapped[second], swapped[third] = lines[third], lines[second]
     spoiled = {"перестановка шагов": "\n".join(swapped), "подмена критерия шага": text.replace("дольше 360 мин", "дольше 60 мин"),
                "подмена условия пункта": text.replace("11 дефектов в master, копиям отвечено", "5 дефектов в master"),
-               "сдвиг срока этапа": text.replace("(сутки 1–4, 32 ветки)", "(сутки 1–6, 32 ветки)")}
+               "сдвиг срока этапа": text.replace("(сутки 1–12, 32 ветки)", "(сутки 1–6, 32 ветки)")}
     for name, broken in spoiled.items():
         with tempfile.TemporaryDirectory(prefix="test-branch-flow-") as tmp:
             target = Path(tmp) / plan["спека"]
@@ -238,6 +332,8 @@ def main() -> int:
     case_count()
     case_line()
     case_states()
+    case_progress()
+    case_letters()
     print(f"ПЛАН НА КАРТЕ: путей {paths}, неудач {failures}")
     return 1 if failures else 0
 

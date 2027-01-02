@@ -213,15 +213,18 @@ gates_dev_skipped_line() {
         "${#GATES_DEV_SKIPPED[@]}" "${names%, }"
 }
 
-# Копия с папкой версии: её харнес побайтно тот, что прошёл ворота до выпуска, и пробы харнеса здесь
-# не идут — только проверки её проекта (gates-project.yaml). Список не прочитан или пуст — идут все:
-# «красных 0» без единой проверки хуже лишних проб.
+# Код харнеса прошёл ворота до выпуска и у копии только для чтения: пробы харнеса у неё не идут ни в
+# обновлении, ни ночью, ни в --всё — только проверки её проекта и машины (gates-project.yaml). Правку
+# файла харнеса копией называет «обновление встало». Список не прочитан или пуст — идут все: «красных 0»
+# без единой проверки хуже лишних проб. GATES_COPY ставит gates.sh по
+# ключу HARNESS_DEV_GATES; GATES_JUDGE_ALL=1 — строитель судит раскладку копии на стенде.
 declare -A GATES_PROJECT=()     # имя проверки → 1; пусто — отбора нет
 GATES_PROJECT_OWN=()            # свои проверки копии: имя, команда, имя, команда…
 GATES_INTERNAL_SKIPPED=0
 _gates_load_project() {
-    [ "${HARNESS_DEV_GATES:-0}" != 1 ] && [ -e "$GATES_ROOT/.harness/current" ] || return 0
+    [ "${GATES_COPY:-}" = 1 ] && [ "${GATES_JUDGE_ALL:-0}" != 1 ] || return 0
     local name command rows="$GATES_ROOT/harness/config/gates-project.yaml"
+    [ -f "$rows" ] || return 0      # копия старше списка
     while IFS= read -r -d '' name && IFS= read -r -d '' command; do
         GATES_PROJECT[$name]=1
         [ -z "$command" ] || GATES_PROJECT_OWN+=("$name" "$command")
@@ -238,7 +241,7 @@ gates_run_project_own() {
 }
 gates_internal_skipped_line() {
     [ "$GATES_INTERNAL_SKIPPED" -gt 0 ] || return 0
-    printf '  не идут: пробы самого харнеса (%d) — папка версии проверена до выпуска, gates-project.yaml\n' \
+    printf '  не идут: пробы самого харнеса (%d) — харнес проверен до выпуска, gates-project.yaml\n' \
         "$GATES_INTERNAL_SKIPPED"
 }
 

@@ -139,6 +139,23 @@ def stand_cases() -> None:
         check("БОЛЬНОЙ: мёртвый файл назван путём и словом «мёртвый»",
               finding(out, "harness/config/old-gates.sh", "мёртвый"), out.strip()[:300])
 
+    # Имя — часть чужого имени или файл другого каталога: этот файл никто не зовёт.
+    for call in ("very-old-gates.sh", "old-gates.sh.bak", "fixtures/old-gates.sh"):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg, prj = healthy_stand(Path(tmp))
+            write(pkg / "harness/config/old-gates.sh", "#!/usr/bin/env bash\necho old\n")
+            write(pkg / "harness/scripts/names.sh", f'bash "$HERE/{call}"\n')
+            rc, out = run_gate(pkg, prj)
+            check(f"БОЛЬНОЙ: код зовёт «{call}» — файл config/old-gates.sh мёртвый",
+                  rc == 1 and finding(out, "harness/config/old-gates.sh", "мёртвый"), f"rc {rc}: {out.strip()[:300]}")
+    for call in ("$HERE/config/old-gates.sh", "${CONF_DIR}/old-gates.sh", "$CONF/old-gates.sh", "old-gates.sh"):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg, prj = healthy_stand(Path(tmp))
+            write(pkg / "harness/config/old-gates.sh", "#!/usr/bin/env bash\necho old\n")
+            write(pkg / "harness/scripts/names.sh", f'bash "{call}"\n')
+            rc, out = run_gate(pkg, prj)
+            check(f"здоровый: код зовёт «{call}» — файл живой", rc == 0, f"rc {rc}: {out.strip()[:300]}")
+
     # Тот же файл, но упомянут только в документе: документ ничего не зовёт.
     with tempfile.TemporaryDirectory() as tmp:
         pkg, prj = healthy_stand(Path(tmp))

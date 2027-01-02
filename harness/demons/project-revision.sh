@@ -21,10 +21,15 @@
 #     он живёт минутами и унёс бы лок прогона с собой;
 #   * переносятся только новые карточки: удалённое и переписанное остаётся в копии;
 #   * секреты проверяются до переноса, по временному индексу с разбором и картой;
+#   * негодная находка названа и снята одна, остальные вносятся; круг, отвергнутый целиком, лежит
+#     в $LOG_DIR/revizia/отложено-* и пробуется снова каждым кругом, без модели. Каталог
+#     закрыт, только когда внесена каждая его находка; до тех пор тревога не снимается;
+#   * потолок находок — на запуск: свой круг первым, отложенному — остаток;
 #   * непереписанное в карту переживает круг: очередь областей пуста только после записи,
 #     и до неё следующий круг сначала дописывает прошлое, а курсоры стоят на месте.
 #
-# Запуск: cron первого числа в 09:00; `--сейчас` — по кнопке панели.
+# Запуск: cron первого числа в 09:00; `--сейчас` — по кнопке панели;
+# `--отложенные` — только внести отложенные находки прежних кругов, модель не зовётся.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
@@ -108,6 +113,8 @@ model_umolchaniya() {
 }
 
 promt_oblasti() {  # $1 = область, $2 = вопрос, $3 = список файлов, $4 = дата, $5 = документ
+    local v_id
+    v_id=$(python3 "$SCRIPTS/lib/cards.py" --в-id "$1")
     cat <<PROMPT
 Ты ревизор проекта. Твоя область — «$1».
 
@@ -124,7 +131,7 @@ $3
 Что сделать с находками: добавить карточки в $KOPIYA (копия карты,
 в живую их перенесёт код), в направление «$ACTIVE_LINE», не больше трёх штук. Форма карточки:
 
-      - id: hr.ревизия-$1-<короткое-имя-латиницей>
+      - id: hr.ревизия-$v_id-<короткое-имя-латиницей>
         status: plan
         owner_testable: false
         источник: ревизия:$1:<файл>:<заголовок строчными без пунктуации>
@@ -184,26 +191,40 @@ alert_task() {  # $@ = доводы писателя тревог; его мож
 # Кладётся разница, а не копия карты: каталог никто не чистит. Зовётся без лока карты.
 otlozhit() {  # $1 = причина для владельца, $2 = подробность для карточки
     local kuda
+    PRICHINA="$1 — остаются отложенными"
+    [ -z "$POVTOR" ] || return 0
+    PRICHINA="$1 — карта не тронута, эти файлы прочту заново"
     kuda=$(mktemp -d "$LOG_DIR/revizia/отложено-$(date +%F)-XXXXXX") || return 1
     diff "$DO" "$KOPIYA" > "$kuda/находки.diff"
     mv -- "$CHERNOVIK" "$kuda/"
+    mv -- "$OCHERED" "$kuda/очередь.tsv"
+    touch "$kuda/очередь.tsv"
     : > "$OCHERED"
-    OTLOZHENO=1
-    PRICHINA="$1 — карта не тронута, эти файлы прочту заново"
     say "находки отложены в $kuda: $2"
     alert_task --key project-revision:findings-rejected \
         --title "Ревизия: находки в карту не вставить" --text "$1. $2. Находки и разбор: $kuda"
 }
 
+pole_itoga() {  # $1 = число из ITOG
+    python3 -c 'import json, sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$ITOG" "$1"
+}
+
+otlozhennye() {  # каталоги с невнесёнными находками, по одному в строке
+    local katalog
+    for katalog in "$LOG_DIR"/revizia/отложено-*/; do
+        [ ! -s "$katalog/находки.diff" ] || printf '%s\n' "${katalog%/}"
+    done
+}
+
+snyat_trevogu() {  # тревога стоит, пока лежит хоть один каталог
+    [ -n "$(otlozhennye)" ] || alert_task --resolve project-revision:findings-rejected
+}
+
 # Находки рабочей копии — в свежую карту, разбор — в проект, затем курсоры. 0 — всё записано;
 # 1 — находки ждут следующего круга, 2 — отложены или отменены; причина для владельца — PRICHINA. ITOG — разбор находок, SNYATO — снято старых.
 perenesti() {
-    local rc=0 oblast poslednij starye otkaz_vstavki
+    local rc=0 oblast poslednij starye otkaz_vstavki negodnaya ostatok
     DOK=$(cat "$RAZBOR_KUDA")
-    if ! python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))' "$KOPIYA" 2>/dev/null; then
-        otlozhit "записи помощника не читаются" "рабочая копия карты — не YAML"
-        return 2
-    fi
     if ! sekretov_net "$CHERNOVIK" "$KOPIYA"; then
         : > "$KOPIYA"; : > "$CHERNOVIK"; : > "$OCHERED"
         PRICHINA="в находках строка, похожая на секрет — запись отменена"
@@ -216,7 +237,8 @@ perenesti() {
     fi
     ITOG=$(python3 "$SCRIPTS/revision-findings.py" --до "$DO" --после "$KOPIYA" \
             --карта "$DEVMAP" --линия "$ACTIVE_LINE" --валидатор "$PROJECT_DIR/scripts/pre-commit-gate.sh" \
-            --максимум "$MAKSIMUM_NAHODOK" --максимум-знаков "$MAKSIMUM_ZNAKOV_KARTOCHKI" 2>"$T/perenos.err") || rc=$?
+            --максимум "$(( MAKSIMUM_NAHODOK - VNESENO ))" --максимум-знаков "$MAKSIMUM_ZNAKOV_KARTOCHKI" \
+            --остаток "$T/ostatok.diff" 2>"$T/perenos.err") || rc=$?
     if [ "$rc" != 0 ]; then
         exec 7>&-
         otkaz_vstavki="код $rc: $(tail -1 "$T/perenos.err")"
@@ -229,6 +251,12 @@ perenesti() {
         otlozhit "находки в карту не вставляются" "$otkaz_vstavki"
         return 2
     fi
+    # Место заняли находки прошлого круга, дописанные этим же запуском: остаток своих ждёт, а не пропадает.
+    if [ -z "$POVTOR" ] && [ "$VNESENO" != 0 ] && [ "$(pole_itoga не_внесено)" != 0 ]; then
+        ostatok=$(mktemp -d "$LOG_DIR/revizia/отложено-$(date +%F)-XXXXXX") && cp -- "$T/ostatok.diff" "$ostatok/находки.diff"
+    fi
+    VNESENO=$(( VNESENO + $(pole_itoga новых) ))
+    while IFS= read -r negodnaya; do say "$negodnaya"; done < "$T/perenos.err"
     # Находки, которые никто не взял за срок, уходят в архив — под тем же локом.
     SNYATO=0
     starye=$(python3 "$SCRIPTS/revision-findings.py" --устаревшие "$DEVMAP" --срок "$SROK_NAHODKI_SUTOK")
@@ -249,8 +277,50 @@ perenesti() {
         [ -z "$poslednij" ] || porcii "$oblast" --продвинуть "$poslednij" >/dev/null
     done < "$OCHERED"
     : > "$OCHERED"
-    # Отложенное этим же кругом карточку держит: его ещё никто не разобрал.
-    [ -n "$OTLOZHENO" ] || alert_task --resolve project-revision:findings-rejected
+    snyat_trevogu
+}
+
+# Отложенные находки прежних кругов — в карту, без модели: причина отказа могла уйти с обновлением.
+# Каталог, где внесена каждая находка, переименован и больше не берётся; прочие ждут следующего раза.
+vnesti_otlozhennye() {
+    local POVTOR=1 DO="$T/otl-do.yaml" KOPIYA="$T/otl-karta.yaml" CHERNOVIK="$T/otl-razbor.md" ITOG SNYATO DOK PRICHINA
+    local OCHERED="$T/otl-ochered.tsv" RAZBOR_KUDA="$T/otl-kuda.txt" katalog imya rc bylo="$VNESENO" zhdut
+    : > "$DO"
+    while IFS= read -r katalog; do
+        [ -n "$katalog" ] && [ "$VNESENO" -lt "$MAKSIMUM_NAHODOK" ] || continue
+        imya="${katalog##*/отложено-}"
+        rc=0 PRICHINA="находок в разности не видно"
+        python3 "$SCRIPTS/revision-findings.py" --из-разности "$katalog/находки.diff" > "$KOPIYA"
+        cat "$katalog/разбор.md" > "$CHERNOVIK" 2>/dev/null || : > "$CHERNOVIK"
+        # Курсор назад не идёт: после откладывания области читали дальше — очередь устарела.
+        # Круг, отложенный до появления очереди, курсоров не двигает: что он дочитал, не записано.
+        : > "$OCHERED"
+        [ ! -s "$katalog/очередь.tsv" ] || [ "$LOG_DIR/revizia/курсор.json" -nt "$katalog/очередь.tsv" ] \
+            || cat "$katalog/очередь.tsv" > "$OCHERED"
+        printf 'docs/ревизии/%s.md' "${imya:0:10}" > "$RAZBOR_KUDA"
+        if [ -s "$KOPIYA" ]; then perenesti || rc=$?; else rc=2; fi
+        if [ "$rc" != 0 ]; then
+            say "отложенные находки $imya не внесены: $PRICHINA"
+        elif [ ! -s "$T/ostatok.diff" ]; then
+            mv -- "$katalog" "$LOG_DIR/revizia/внесено-$imya"
+            say "внесены отложенные находки $imya: $ITOG"
+        else
+            # Ждёт только невнесённое: внесённую находку закроют и унесут в архив, и отсюда она вернулась бы.
+            cp -- "$T/ostatok.diff" "$katalog/находки.новые" && mv -- "$katalog/находки.новые" "$katalog/находки.diff"
+            # Разбор и курсоры уже в деле: второй раз каталогу нужны только находки.
+            [ ! -e "$katalog/разбор.md" ] || mv -- "$katalog/разбор.md" "$katalog/внесено-разбор.md"
+            [ ! -e "$katalog/очередь.tsv" ] || mv -- "$katalog/очередь.tsv" "$katalog/внесено-очередь.tsv"
+            say "отложенные находки $imya внесены не все, каталог ждёт: $ITOG"
+        fi
+    done < <(otlozhennye)
+    zhdut=$(otlozhennye | wc -l)
+    if [ "$zhdut" != 0 ]; then
+        alert_task --key project-revision:findings-rejected --title "Ревизия: отложенные находки ждут" \
+            --text "Каталогов $zhdut: $LOG_DIR/revizia/отложено-*. Причины — в project-revision.log. Разобранный руками переименуй в разобрано-…"
+    fi
+    snyat_trevogu
+    [ "$VNESENO" = "$bylo" ] && [ "$zhdut" = 0 ] || OTLOZHENNOE="Из отложенного: внесено $(( VNESENO - bylo )), ждёт каталогов $zhdut"
+    [ -z "$OTLOZHENNOE" ] || say "$OTLOZHENNOE"
 }
 
 # ── самотест: подставной claude, восемь путей ───────────────────────────────
@@ -528,7 +598,7 @@ if [ "${1:-}" = "--список" ]; then
     exit $?
 fi
 
-if [ "$REVIZIA_ENABLED" != "1" ]; then
+if [ "$REVIZIA_ENABLED" != "1" ] && [ "${1:-}" != "--отложенные" ]; then
     say "ревизия выключена данными (REVIZIA_ENABLED=$REVIZIA_ENABLED)"
     if [ -n "$SEJCHAS" ]; then
         # Кнопка нажата, а ревизия выключена: молчать нельзя — владелец не
@@ -546,7 +616,7 @@ fi
 [ -n "$ACTIVE_LINE" ] || ACTIVE_LINE="harness"
 
 UMOLCHANIE="$(model_umolchaniya)"
-if [ -z "$REVIZIA_MODEL" ] || [ "$REVIZIA_MODEL" = "$UMOLCHANIE" ]; then
+if [ "${1:-}" != "--отложенные" ] && { [ -z "$REVIZIA_MODEL" ] || [ "$REVIZIA_MODEL" = "$UMOLCHANIE" ]; }; then
     # Молчаливое умолчание таблицы уже случалось: опечатка в имени вида дала
     # haiku вместо opus, и никто не заметил (ревью спеки, I-15).
     say "ОТКАЗ: REVIZIA_MODEL=«$REVIZIA_MODEL» — это умолчание таблицы, ревизия так не идёт"
@@ -570,7 +640,9 @@ DATA="$(date +%F)"
 DO="$LOG_DIR/revizia/до.yaml"
 KOPIYA="$RABOTA/dev-map.yaml"
 CHERNOVIK="$RABOTA/разбор.md"
-OTLOZHENO=""
+POVTOR=""
+VNESENO=0       # находок в карте за этот запуск: потолок один на всё
+OTLOZHENNOE=""   # строка отчёта об отложенном
 RAZBOR_KUDA="$LOG_DIR/revizia/разбор-куда.txt"   # документ того круга, чей разбор в черновике
 OCHERED="$LOG_DIR/revizia/не-записано.tsv"   # «область<TAB>последний прочитанный путь»
 T=$(mktemp -d)
@@ -584,6 +656,10 @@ if [ -s "$OCHERED" ]; then
         2) say "$PRICHINA" ;;
         *) otkaz "$PRICHINA" ;;
     esac
+fi
+if [ "${1:-}" = "--отложенные" ]; then
+    vnesti_otlozhennye
+    exit 0
 fi
 DOK="docs/ревизии/$DATA.md"
 printf '%s' "$DOK" > "$RAZBOR_KUDA"
@@ -682,6 +758,7 @@ porcii --сдвиг-дальше >/dev/null 2>&1 || true
 
 # ── перенос: новые карточки копии — в свежую карту, под локом ───────────────
 perenesti || otkaz "$PRICHINA"
+vnesti_otlozhennye
 
 # Строка по КАЖДОЙ области: прочитано знаков, находок — или почему не читалась.
 # Счёт находок берётся из разбора, исход — из файла круга: область без находок
@@ -711,7 +788,7 @@ import json, sys
 # Снятое правилами — работа агента, выброшенная кодом. Молча выброшенная
 # неотличима от несделанной: живой прогон 12.09.2026 потерял так шесть
 # находок при отчёте «новых 6».
-причины = [(н, и[к]) for н, к in (("длинных", "длинные"), ("без ключа", "без_ключа"),
+причины = [(н, и[к]) for н, к in (("длинных", "длинные"), ("без ключа", "без_ключа"), ("негодных", "негодные"),
                                   ("сверх потолка", "сверх_потолка")) if и[к]]
 снято = sum(len(в) for _, в in причины)
 разбор = (f"не прошло правил: {снято} (" +
@@ -731,7 +808,8 @@ GLAVNOE=$(printf '%s' "$CHISLA" | tail -n +2)
 # ── отчёт владельцу: итог и числа, без разбора своих действий ───────────────
 SOOBSHENIE="Ревизия проекта $DATA: находок $NOVYH, повторов $DUBLEJ, снято старых $SNYATO.
 $PO_OBLASTYAM${NE_PROSHLO:+
-$NE_PROSHLO — их текст в разборе}
+$NE_PROSHLO — их текст в разборе}${OTLOZHENNOE:+
+$OTLOZHENNOE}
 $GLAVNOE
 Разбор: $DOK"
 # Кнопку нажал владелец — итог ему ответом; по расписанию находки уже лежат карточками.

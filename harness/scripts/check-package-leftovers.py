@@ -77,6 +77,12 @@ def layer_registries(config_dir: Path) -> set[str]:
     return {f"{entry['имя']}.yaml" for entry in entries}
 
 
+def names_config(name: str) -> re.Pattern:
+    """Зов файла конфига: имя целиком, не хвост чужого («old-rules.yaml» не зовёт «rules.yaml»);
+    каталог перед именем назван словом — только config: «fixtures/rules.yaml» — другой файл."""
+    return re.compile(rf"(?<![\w./-])(?:[^\s\"'`]*(?:config|[}})\]]|\$\w+)/)?{re.escape(name)}(?![\w-]|\.\w)")
+
+
 def dead_file_findings(package: Path) -> list[str]:
     config_dir = package / "harness" / "config"
     called_by_stem = layer_registries(config_dir)
@@ -84,7 +90,8 @@ def dead_file_findings(package: Path) -> list[str]:
     lines = list(code_lines(package))
     return [f"{path.relative_to(package)}: мёртвый — ни одна строка кода пакета не зовёт его по имени"
             for path in candidates
-            if not any(other != path and path.name in line for other, line in lines)]
+            if not any(path.name in line and other != path and names_config(path.name).search(line)
+                       for other, line in lines)]
 
 
 def main() -> int:

@@ -145,7 +145,8 @@ class MapRefused(SystemExit):
 
 
 class MapInvalid(MapRefused):
-    """Готовую карту отверг валидатор; текст — его строка с причиной."""
+    """Готовую карту отверг валидатор; текст — его строка с причиной, reasons — все строки причин."""
+    reasons: tuple = ()
 
 
 class MapChanged(MapRefused):
@@ -188,6 +189,12 @@ def parse_map(text: str) -> dict:
     """Разбор карты C-загрузчиком: карта ~2 МБ, а разборов под замком карты 5–6
     на запись; safe_load стоит ~13 с на разбор, CSafeLoader ~2,4 с."""
     return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+
+
+def card_id(text: str) -> str:
+    """id, который прочтёт каждый читатель карты: они ищут его до первого пробела. Пробел и прочие
+    негодные знаки — дефис; буквы любые, точка и подчёркивание остаются."""
+    return re.sub(r"[^\w.-]+", "-", text).strip("-")
 
 
 def task_ids(data: dict) -> set:
@@ -308,7 +315,10 @@ def validate_map(text: str, gate) -> None:
         done = subprocess.run(["bash", str(gate), "--devmap-only", str(candidate)], capture_output=True, text=True)
     if done.returncode:
         lines = (done.stdout + done.stderr).strip().splitlines() or [f"код {done.returncode}"]
-        raise MapInvalid(next((line for line in lines if "✗" in line), lines[-1]))
+        reasons = tuple(line for line in lines if "✗" in line) or (lines[-1],)
+        error = MapInvalid(reasons[0])
+        error.reasons = reasons
+        raise error
 
 
 def write_cards_locked(map_path, line_id, cards, *, recheck=None, lock_wait_sec=None,
@@ -905,6 +915,9 @@ def главная(argv: list[str]) -> int:
         первая = текст[:начало].count("\n") + 1
         последняя = первая + тело.rstrip("\n").count("\n")
         print(f"{первая} {последняя}")
+        return 0
+    if "--в-id" in argv:
+        print(card_id(argv[argv.index("--в-id") + 1]))
         return 0
     if "--записать-карту" in argv:
         write_map(argv[argv.index("--записать-карту") + 1], sys.stdin.buffer.read())

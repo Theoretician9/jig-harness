@@ -22,6 +22,7 @@ TRANSPORT_CODE=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
+source "$HERE/lib/tg_door_stand.sh"
 
 unset HARNESS_SENDER HARNESS_REFUSAL_FALLBACK HARNESS_CHANNEL_MUTE
 STAND=$(mktemp -d)
@@ -29,11 +30,7 @@ trap 'rm -rf "$STAND"' EXIT
 
 STAND_PROJECT="$STAND/proekt"
 mkdir -p "$STAND_PROJECT/scripts/lib" "$STAND/zhurnal" "$STAND/bin"
-for f in tg_send.sh check-channel-messages.py language-level.py; do
-    cp "$HERE/$f" "$STAND_PROJECT/scripts/"
-done
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
-   "$STAND_PROJECT/scripts/lib/" 2>/dev/null || true
+tg_door_stand_copy "$STAND_PROJECT/scripts"
 
 mkdir -p "$STAND_PROJECT/harness/config"
 cp "$HERE/../harness/config/consent-ask-signs.yaml" "$STAND_PROJECT/harness/config/"
@@ -47,40 +44,17 @@ if "--час-сброса" in sys.argv:
 sys.exit(0 if holds and "--лимит-держится" in sys.argv else 1)
 PY
 
-{
-    printf 'TG_CHAT_ID="100500"\n'                       # не-секрет: выдуманный чат стенда
-    printf 'TG_TOKEN_FILE="%s"\n' "$STAND/klyuch"        # не-секрет: путь, а не значение
-    printf 'PROJECT_DIR="%s"\n' "$STAND_PROJECT"
-    printf 'LOG_DIR="%s"\n' "$STAND/zhurnal"
-    printf 'SECRETS_DIR="%s"\n' "$STAND"
-    printf 'TMUX_SESSION="proba-dveri"\n'
-    printf 'AGENT_START_CMD="true"\n'
-} > "$STAND/install.conf"
+tg_door_stand_passport "$STAND/install.conf" 100500 "$STAND_PROJECT" "$STAND/klyuch" "$STAND/zhurnal" proba-dveri \
+    "SECRETS_DIR=\"$STAND\""
 : > "$STAND/harness.conf"
-python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" "$STAND/klyuch"
-
-# Подставной curl: STAND_CURL_MODE=down — связи нет (код 7, как у curl), иначе ok:true.
-# Читает stdin до конца, как настоящий `curl -K -`: дверь пишет в него адрес под
-# pipefail, и заглушка, вышедшая до записи, роняла её printf в EPIPE — код 1 под нагрузкой.
-cat > "$STAND/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-cat > /dev/null
-printf 'vyzvan\n' >> "$STAND_CURL_LOG"
-for arg in "$@"; do case "$arg" in text=*) printf '%s\n' "${arg#text=}" >> "$STAND_TEXT_LOG" ;; esac; done
-if [ "${STAND_CURL_MODE:-ok}" = down ]; then
-    echo "curl: (7) Failed to connect to api.telegram.org port 443" >&2; exit 7
-fi
-printf '{"ok":true,"result":{"message_id":1}}'
-CURL
-chmod +x "$STAND/bin/curl"
+tg_door_stand_key "$STAND/klyuch"
+tg_door_stand_curl "$STAND/bin"
 
 LOG="$STAND/zhurnal"
 CURL_LOG="$LOG/curl.log"
 TEXT_LOG="$LOG/curl-text.log"
 QUEUE="$LOG/панель-недоставленное.jsonl"
 OUTPUT="$STAND/vyvod.txt"
-
-lines_in() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 
 send() {  # $1 = держится ли лимит (0/1), $2 = режим curl, дальше доводы двери; печатает код
     local limit="$1" mode="$2" rc=0; shift 2

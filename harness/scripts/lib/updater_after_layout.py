@@ -31,6 +31,10 @@ def _разложить_и_проверить(разложить, перезап
         главные = главные_проверки()
         _этап(проверить, "после")
         красные_после = проверить(только=check_set_s()) if главные is not None else проверить()
+        if красные_после is None and главные is not None:   # срыв по сроку под нагрузкой — повтор, а не откат
+            красные_после = проверить(только=check_set_s())
+        if красные_после is None and главные is not None:
+            красные_после = judge_without_gates()
         if красные_после is None:
             return None, {}, {}
         if flakes is not None:
@@ -39,6 +43,9 @@ def _разложить_и_проверить(разложить, перезап
         новые, прочие = {}, {}
         for имя in sorted(красные_после - красные_до):
             (новые if главные is None or имя in главные else прочие)[имя] = причины.get(имя, [])
+        сомнения = machine_doubts()
+        if сомнения:
+            прочие[ATTENTION] = [*прочие.get(ATTENTION, []), *сомнения]
         return красные_после, новые, прочие
 
     try:
@@ -83,7 +90,8 @@ def select_tail(files: list) -> list:
     if готово.returncode != 0:
         строки = [с.strip() for с in готово.stderr.splitlines() if с.strip()]
         raise LookupError(f"select-checks.py вернул {готово.returncode}: {строки[-1] if строки else 'вывода нет'}")
-    return [имя for имя in готово.stdout.strip().split("|") if имя]
+    own = copy_checks()
+    return [имя for имя in готово.stdout.strip().split("|") if имя and (own is None or имя in own)]
 
 
 NIGHT_CHECKS, WEEKLY_CHECKS = "nightly-gates", "weekly-gates"
@@ -165,8 +173,8 @@ def _tell_shift(words: str) -> None:
 
 
 def _unknown_reds_words(tail: dict) -> str:
-    """Красные без основы: ни «прежними», ни «новыми» их назвать нечем."""
-    return f"красных {tail['красных']}, были ли они раньше — неизвестно"
+    """Красные без основы. Код харнеса у копии не судится, так что и находка — о её собственном."""
+    return f"красных {tail['красных']}, судят данные и машину копии"
 
 
 def tail_unfinished(tail: dict) -> bool:

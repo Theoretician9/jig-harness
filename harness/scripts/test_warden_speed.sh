@@ -253,6 +253,21 @@ age speed.over 61
 pass
 case_check "6: окно прошло — второй совет" "2" "$(speed_texts)"
 
+# ── 6а. смена ответила «не беру» ────────────────────────────────────────────
+echo "── 6а. отказ с причиной → молчание, счёт неотвеченных снят ──"
+fresh; judge 'недобор\t2\thr.x hr.y' "$SHOWN_MED"
+pass
+case_check "6а: пинок называет дверь отказа" "да" \
+    "$(grep -q -- '--не-беру' "$T/sent.txt" 2>/dev/null && echo да || echo нет)"
+fresh; judge 'отказ\tсмена не берёт до 09:00 — утром выкат' "$SHOWN_MED"
+echo 2 > "$T/log/speed.unanswered"; echo hr.x > "$T/log/speed.offered"
+pass
+case_check "6а: текста нет, карточки нет" "0 0" "$(all_texts) $(escalations)"
+case_check "6а: причина в журнале сторожа" "да" "$(said 'смена не берёт до 09:00 — утром выкат')"
+case_check "6а: счёт неотвеченных и память предложенного сняты" "нет нет" \
+    "$([ -f "$T/log/speed.unanswered" ] && echo да || echo нет) $([ -f "$T/log/speed.offered" ] && echo да || echo нет)"
+case_check "6а: прежняя карточка погашена" "1" "$(count '--resolve session-warden:speed-unanswered' "$T/alert.log")"
+
 # ── 7. эскалация: три пинка без прибавки → одно слово владельцу ────────────
 echo "── 7. эскалация ──"
 fresh; judge 'недобор\t2\thr.x hr.y' 'Режим «быстрый»: 5 задач одновременно — по режиму обычный, ступень от нагрузки. Сейчас могу 5.\nВ работе 3, могу взять ещё 2.\n'

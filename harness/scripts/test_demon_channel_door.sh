@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Проба: демоны гигиены и уборки диска говорят с владельцем через дверь канала
+# Проба: демоны гигиены, уборки диска и ревизии памяти говорят с владельцем через дверь канала
 # и НЕ обходят её на отказе.
 #
 # Почему. Отказ двери (сторож канала отклонил длинный текст кодом 1) — не
 # повод уходить прямым curl мимо неё. Код 1 у двери — и отказ по правилам, и
 # сбой транспорта; звонящий их не различает, поэтому обход на отказе делает
 # правила канала пустыми.
-# Прямой путь законен только там, где двери нет физически.
+# Прямой путь законен только там, где двери нет физически, и он один на всех:
+# channel_send_direct (его самого судит test_channel_callers_code4.sh).
 #
-# Судится ТЕКСТ обёртки tg_send() из живого файла демона; пути берутся из
-# окружения (HARNESS_SERVER_HYGIENE, HARNESS_DISK_CLEANUP), иначе испорченная
+# Судится ТЕКСТ обёртки из живого файла демона; пути берутся из окружения
+# (HARNESS_SERVER_HYGIENE, HARNESS_DISK_CLEANUP, HARNESS_MEMORY_REVISION; сторож
+# сессий — в test_warden_channel_door.sh), иначе испорченная
 # копия мутации до пробы не доходит ([[probe-loads-the-live-mechanism]]).
 # Уборка диска целиком не запускается: на стенде она чистила бы docker машины.
 # Гигиена гоняется целиком из копии — её проверка на стенде заглушка.
@@ -23,9 +25,13 @@ source "$HERE/lib/selftest_cases.sh"
 
 HYGIENE="${HARNESS_SERVER_HYGIENE:-$HERE/../harness/demons/server-hygiene.sh}"
 DISK="${HARNESS_DISK_CLEANUP:-$HERE/../harness/demons/disk-cleanup.sh}"
+REVISION="${HARNESS_MEMORY_REVISION:-$HERE/../harness/demons/memory-revision.sh}"
 STAND=$(mktemp -d)
 trap 'rm -rf "$STAND"' EXIT
-mkdir -p "$STAND/proekt/scripts" "$STAND/bin"
+# Обёртка ищет библиотеку от своего файла, поэтому лежит там же, где демон в дереве.
+WRAPPERS="$STAND/obyortki/harness/demons"
+mkdir -p "$STAND/proekt/scripts" "$STAND/bin" "$WRAPPERS" "$STAND/obyortki/scripts"
+ln -s "$HERE/lib" "$STAND/obyortki/scripts/lib"
 
 CURL_LOG="$STAND/curl.log"
 CHAT_STENDA=100500          # не-секрет: выдуманный номер чата стенда
@@ -51,45 +57,47 @@ exit "${DOOR_CODE:-0}"
 DOOR_EOF
 chmod +x "$STAND/proekt/scripts/tg_send.sh"
 
-call_wrapper() {  # $1 = файл обёртки, $2 = код двери; печатает «0|отказ;вызовов curl»
+call_wrapper() {  # $1 = файл обёртки, $2 = код двери, $3 = функция; печатает «0|отказ;вызовов curl»
     local rc=0 calls
     : > "$CURL_LOG"
     # LOG_DIR задан: без него ветка отказа (вложение в $LOG_DIR) падала на
     # unbound, и «отказ, curl 0» выходил из падения, а не из кода обёртки.
     LOG_DIR="$STAND" DOOR_CODE="$2" PROJECT_DIR="$STAND/proekt" TG_CHAT_ID="$CHAT_STENDA" \
-    TG_TOKEN_FILE="$STAND/klyuch" STAND_CURL_LOG="$CURL_LOG" \
-    PATH="$STAND/bin:$PATH" \
-        bash -c 'set -euo pipefail; say() { :; }; source "$1"; tg_send "весть стенда"' \
-            _ "$1" >/dev/null 2>&1 || rc=$?
+    TG_TOKEN_FILE="$STAND/klyuch" STAND_CURL_LOG="$CURL_LOG" HARNESS_CHANNEL_MUTE="" \
+    TG_API_BASE="http://127.0.0.1:9" \
+    FINDINGS="находка" SUMMARY="• находка стенда" PATH="$STAND/bin:$PATH" \
+        bash -c 'set -euo pipefail; say() { :; }; source "$1"; "$2" "весть стенда"' \
+            _ "$1" "$3" >/dev/null 2>&1 || rc=$?
     calls=$(wc -l < "$CURL_LOG" 2>/dev/null || echo 0)
     [ "$rc" = 0 ] || rc=отказ
     printf '%s;%s\n' "$rc" "${calls// /}"
 }
 
-judge_demon() {  # $1 = имя для отчёта, $2 = файл демона
-    local name="$1" demon="$2" wrapper="$STAND/$1.wrapper.sh"
+judge_demon() {  # $1 = имя для отчёта, $2 = файл демона, $3 = функция-обёртка
+    local name="$1" demon="$2" fn="$3" wrapper="$WRAPPERS/$1.wrapper.sh"
     echo "── $name ──"
-    sed -n '/^tg_send() {/,/^}$/p' "$demon" > "$wrapper"
+    sed -n "/^$fn() {/,/^}\$/p" "$demon" > "$wrapper"
     if ! grep -q 'scripts/tg_send.sh' "$wrapper"; then
         # Красный от ОТСУТСТВИЯ механизма: отправка не собрана в одну обёртку.
-        case_check "$name: отправка собрана в обёртку tg_send() и зовёт дверь" "да" "нет"
+        case_check "$name: отправка собрана в обёртку $fn() и зовёт дверь" "да" "нет"
         return 0
     fi
-    case_check "$name: отправка собрана в обёртку tg_send() и зовёт дверь" "да" "да"
-    case_check "$name: дверь доставила (код 0) — curl не зовём" "0;0" "$(call_wrapper "$wrapper" 0)"
+    case_check "$name: отправка собрана в обёртку $fn() и зовёт дверь" "да" "да"
+    case_check "$name: дверь доставила (код 0) — curl не зовём" "0;0" "$(call_wrapper "$wrapper" 0 "$fn")"
     case_check "$name: дверь ОТКАЗАЛА (код 1) — curl не зовём, обёртка отвечает недоставкой" \
-        "отказ;0" "$(call_wrapper "$wrapper" 1)"
+        "отказ;0" "$(call_wrapper "$wrapper" 1 "$fn")"
     chmod -x "$STAND/proekt/scripts/tg_send.sh"
-    case_check "$name: двери нет (не исполняется) — запасной curl зовём" "0;1" "$(call_wrapper "$wrapper" 0)"
+    case_check "$name: двери нет (не исполняется) — запасной curl зовём" "0;1" "$(call_wrapper "$wrapper" 0 "$fn")"
     chmod +x "$STAND/proekt/scripts/tg_send.sh"
-    # Второй прямой путь в другом месте файла обходил бы и эту пробу, и дверь.
-    case_check "$name: адрес Bot API в файле только внутри обёртки" \
-        "$(grep -c 'api\.telegram\.org' "$demon")" "$(grep -c 'api\.telegram\.org' "$wrapper")"
+    # Своя копия отправки разошлась бы с общей и обходила бы эту пробу.
+    case_check "$name: своего адреса Bot API в файле нет" 0 \
+        "$(grep -cE 'api\.telegram\.org|/sendMessage' "$demon")"
 }
 
 echo "── БОЛЬНОЙ СЛУЧАЙ: отказ двери уходил прямым curl ──"
-judge_demon server-hygiene "$HYGIENE"
-judge_demon disk-cleanup "$DISK"
+judge_demon server-hygiene "$HYGIENE" tg_send
+judge_demon disk-cleanup "$DISK" tg_send
+judge_demon memory-revision "$REVISION" tg_deliver
 
 # ── Отчёт гигиены длиннее потолка двери: уходит ВЛОЖЕНИЕМ через ту же дверь ──
 # Отчёт гигиены — неограниченный вывод проверки: две строки на каждый

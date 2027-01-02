@@ -78,6 +78,13 @@
 # читают десятки проверок и тянут каждое слияние, что их задело.
 читатели_потолок: 7
 
+# Данные, чьё имя стоит в тексте самой пробы (select-checks.py, правило 11), — в очереди, хакатоне и поезде.
+# Потолок: читателей реестра больше — правило молчит, и судью называет `входы_проб:`. По 100 слияниям до 01.01
+# потолок 15 даёт хакатону +7 % проверок, 30 — +59 %; имя реестра в модуле, который проба зовёт, — +220 %.
+# Тяжёлую пробу реестр берёт, если медиана её замеров не больше `тяжёлая_до_с`. Образцы правят редко: их
+# каталог берёт каждую пробу, которая его называет.
+данные_по_имени: { реестры: harness/config, потолок: 15, тяжёлая_до_с: 120, образцы: scripts/fixtures }
+
 # Файлы ключей (строки КЛЮЧ=значение): их читают сотни проверок, и правило «читает файл» отказывало
 # по потолку — правку порога не судил никто. По диапазону git читатели сужаются до тех, чей текст
 # называет изменённый ключ; правка одних комментариев не выбирает ничего; ключ, который по имени
@@ -112,6 +119,7 @@
   - "ворота: автовходы кэша"
   - "след доставки (проба)"
   - "скорость: судья"
+  - "ворота копии: проверки проекта"
 
 # Входы самих правил выбора и запуска проверок (merge-queue.py, узкий повтор после сдвига
 # master): сдвиг, задевший любой из них, судится полным кругом — новая проверка в gates.sh, новый
@@ -283,6 +291,18 @@
   # Судит, что у каждого журнала реестра есть образец строки. Читателей у реестра больше потолка: новый
   # журнал без образца дважды за трое суток краснел только в воротах очереди.
   scripts/test_events_lib.py: [harness/config/journals.yaml]
+  # Реестры, которые называют больше проверок, чем `потолок:` в `данные_по_имени:`, — их судьи поимённо.
+  scripts/check-probe-mutations.py: [harness/config/probe-mutations.yaml]
+  scripts/pipeline.py: [harness/config/pipeline.yaml]
+  scripts/check-tests-first.py: [harness/config/pipeline.yaml]
+  scripts/build-public.py: [harness/config/public-build.yaml]
+  scripts/check-job-and-mark.py: [harness/config/system-jobs.yaml]
+  scripts/check-switches.py: [harness/config/system-jobs.yaml]
+  # Читателя переключателей судит check-switches.py, его зовёт эта проверка; сама она реестра не называет.
+  scripts/check-promise-carriers.py: [harness/config/switches.yaml]
+  scripts/check-process-library.py: [harness/config/process-library.yaml, harness/config/process-library.json]
+  scripts/invariant-coverage.py: [harness/config/invariants.yaml]
+  scripts/select-checks.py: [harness/config/release-train.yaml]
   # Проба читает из runner.yaml, что судит только эта машина. Читателей у него больше потолка, и без
   # строки правка списка до пробы не доходила: красную видел только поезд.
   scripts/test_remote_run.py: [harness/config/runner.yaml]
@@ -325,7 +345,7 @@
   # строк срок в harness.conf при паспорте 10 в mechanisms.yaml дошёл до поезда (25.12). harness.conf —
   # образец, его же сверка кладёт рядом с живым; process-library.yaml сверка не читает.
   scripts/build-watch-periods.py: [harness/config/mechanisms.yaml, harness/config/system-jobs.yaml, harness/config/harness.conf]
-  scripts/check-registry.py: [harness/config/mechanisms.yaml]
+  scripts/check-registry.py: [harness/config/mechanisms.yaml, harness/config/system-jobs.yaml]
 
 # Те же входы, но только для очереди слияния (`--прямые` и обычный выбор): выбор поезда ими не растёт. Собственные
 # пробы трёх узлов: путь к ним собран в Python сегментами, и ни одно правило его не видит. Без четырёх

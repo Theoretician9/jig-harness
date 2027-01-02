@@ -198,17 +198,20 @@ def case_judge_lost_source() -> None:
 
 def case_judge_real_gates() -> None:
     fg_stand()
-    # Ворота настоящие, из главных — одна быстрая: без этого суд мог бы не идти нигде, и пробы с подменой молчали бы.
+    # Ворота и набор главных настоящие: стенд без расписания и служб обязан пройти суд и отдать папку версии.
     def real() -> list:
         seen = []
 
         def gates(stand, names, limit):
-            seen.append(real_gates(stand, frozenset({"очередь канала"}), limit))
+            seen.append(real_gates(stand, names, limit))
             return seen[-1]
         real_gates = release_dir.run_gates
         result, said, _, _, _ = judged_update(lambda _: False, gates=gates)
+        folder = STAND_PROJECT / release_dir.FOLDER / "versions"
         return st.installed(result, said) + (
-            [] if seen and re.search(r"^=== итог: зелёных 1, красных 0", seen[0], re.M) else [f"ворота стенда: {seen[:1]}"[-600:]])
+            [] if seen and re.search(r"^=== итог: зелёных [1-9]\d*, красных 0", seen[0], re.M) else [f"ворота стенда: {seen[:1]}"[-900:]]) + (
+            [f"суд не прошёл: {result['проверка до постановки']}"] if result.get("проверка до постановки") else []) + (
+            [] if folder.is_dir() and any(folder.iterdir()) else ["папка версии не выложена"])
     st.run_case("П7 настоящие ворота идут на стенде выпуска", real)
 
 

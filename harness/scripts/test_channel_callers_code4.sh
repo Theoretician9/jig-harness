@@ -7,6 +7,8 @@
 #   * scripts/lib/channel_send.sh — код 4: одно событие channel.rules_refused
 #     с замечанием сторожа канала причиной; коды 0, 1 и 3 событий не пишут;
 #     документ по коду 4 уходит вложением, по коду 1 — нет;
+#   * channel_send_direct (двери нет физически) — адрес из TG_API_BASE, срез длинного
+#     по знакам с пометкой, вид решает чат или капот, заглушённый канал молчит, событие;
 #   * product-health.sh целиком на стенде (мёртвый адрес здоровья): код 4 —
 #     вложение, второй прогон дверь не зовёт; код 4 и для вложения — состояние
 #     запомнено, повтора нет; код 1 — состояние не запомнено (повтор честен);
@@ -111,6 +113,82 @@ d=$(lib_stand doc44 4 4)
 case_check "Б5: отказ и текста, и вложения — код 4" 4 \
     "$(lib_run "$d" channel_send_doc demon/x.sh "$d/doc.md" "подпись" "документ")"
 case_check "Б5: каждый отказ — своё событие" 2 "$(lines "$d/log/$JOURNAL_NAME")"
+
+# ── запасной путь ───────────────────────────────────────────────────────────
+mkdir -p "$T/bin"
+cat > "$T/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+cat >> "$STAND/curl-url"
+printf '%s\n' "$@" >> "$STAND/curl-argv"
+for arg; do case "$arg" in text=*) printf '%s' "${arg#text=}" > "$STAND/curl-text" ;; esac; done
+echo x >> "$STAND/curl-calls"
+cat "$STAND/curl-answer"
+CURL
+chmod +x "$T/bin/curl"
+direct_stand() {  # $1 = имя, $2 = ответ API → каталог
+    local d="$T/direct-$1"
+    mkdir -p "$d/log"
+    echo "probe-token" > "$d/token"
+    printf '%s' "$2" > "$d/curl-answer"
+    printf '%s' "$d"
+}
+direct_run() {  # $1 = каталог, $2 = глушение, остальное — доводы channel_send_direct; печатает код
+    local d="$1" mute="$2"; shift 2
+    env -i PATH="$T/bin:$PATH" HOME="$d" STAND="$d" PROJECT_DIR="$d" LOG_DIR="$d/log" LC_ALL=C \
+        TG_CHAT_ID=1 TG_TOKEN_FILE="$d/token" TG_API_BASE="http://127.0.0.1:9" HARNESS_CHANNEL_MUTE="$mute" \
+        bash -c 'set -euo pipefail; source "$1"; shift; rc=0; channel_send_direct "$@" || rc=$?; echo $rc' \
+        _ "$LIB" "$@" 2>/dev/null | tail -1
+}
+OK='{"ok":true,"result":{"message_id":1}}'
+DIRECT_JOURNAL="канал-прямой-путь.jsonl"
+
+d=$(direct_stand ok "$OK")
+case_check "Д1: авария — код 0" 0 "$(direct_run "$d" "" demon/x.sh "весть" --вид авария)"
+case_check "Д1: адрес — из TG_API_BASE" 'url = "http://127.0.0.1:9/botprobe-token/sendMessage"' "$(cat "$d/curl-url" 2>/dev/null)"
+case_check "Д1: событие — исход, отправитель, вид и знаки" "channel.direct_send ok demon/x.sh авария 5" \
+    "$(event_field "$d/log/$DIRECT_JOURNAL" '"\(.event) \(.outcome) \(.src) \(.data.kind) \(.data.chars)"')"
+
+d=$(direct_stand long "$OK")
+LONG=$(python3 -c 'print("я" * 5000)')
+case_check "Д2: длинный текст при локали C — код 0" 0 "$(direct_run "$d" "" demon/x.sh "$LONG")"
+case_check "Д2: срез по знакам, не длиннее потолка Telegram, с пометкой" "3900 True True" \
+    "$(python3 -c 'import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+print(t.count("я", 0, 3900), len(t) <= 4096, "обрезано: знаков было 5000" in t)' "$d/curl-text" 2>&1 | tail -1)"
+
+d=$(direct_stand refused '{"ok":false}')
+case_check "Д3: Telegram не подтвердил — код 1" 1 "$(direct_run "$d" "" demon/x.sh "весть")"
+case_check "Д3: событие с исходом error" error "$(event_field "$d/log/$DIRECT_JOURNAL" .outcome)"
+
+d=$(direct_stand mute "$OK")
+case_check "Д4: канал заглушён — код 3" 3 "$(direct_run "$d" "идёт установка" demon/x.sh "весть")"
+case_check "Д4: канал заглушён — запроса нет" 0 "$(lines "$d/curl-calls")"
+
+d=$(direct_stand hood "$OK")
+case_check "Д5: служебное — код 0" 0 "$(direct_run "$d" "" demon/x.sh "весть" --не-досылать --вид служебное)"
+case_check "Д5: служебное — строка под капотом, запроса нет" "1 0" "$(lines "$d/log/under-hood.jsonl") $(lines "$d/curl-calls")"
+case_check "Д6: служебное с карточкой — в чат: карточку завести некому" "0" \
+    "$(direct_run "$d" "" demon/x.sh "весть" --task x:y --вид служебное)"
+case_check "Д6: запрос к Bot API был" 1 "$(lines "$d/curl-calls")"
+
+# Каталог вместо файла ключа: «не читается» и для root, которому права не помеха.
+d=$(direct_stand unreadable "$OK"); rm "$d/token"; mkdir "$d/token"
+case_check "Д7: ключ не читается — код 1, запроса без ключа нет" "1 0" \
+    "$(direct_run "$d" "" demon/x.sh "весть") $(lines "$d/curl-calls")"
+
+# Раскладка неполна: рядом нет ни events.sh, ни config.py, ни channel_kinds.py; зов без «||» под set -e.
+d=$(direct_stand alone "$OK"); mkdir "$d/lib"; cp "$LIB" "$d/lib/channel_send.sh"
+out=$(env -i PATH="$T/bin:$PATH" HOME="$d" STAND="$d" PROJECT_DIR="$d" LOG_DIR="$d/log" TG_CHAT_ID=1 TG_TOKEN_FILE="$d/token" \
+    TG_API_BASE="http://127.0.0.1:9" bash -c 'set -euo pipefail; source "$1"; channel_send_direct demon/x.sh "весть"; echo дошёл' \
+    _ "$d/lib/channel_send.sh" 2>/dev/null)
+case_check "Д8: соседей библиотеки нет — авария ушла, демон жив" "1 дошёл" "$(lines "$d/curl-calls") $out"
+
+for answer in '{"ok":false,"error_code":429,"parameters":{"retry_after":5}}' '<html>500 Internal Server Error</html>' ''; do
+    d=$(direct_stand "net-${#answer}" "$answer")
+    case_check "Д9: ответ «${answer:0:30}» — код 1, событие error" "1 error" \
+        "$(direct_run "$d" "" demon/x.sh "весть") $(event_field "$d/log/$DIRECT_JOURNAL" .outcome)"
+    case_check "Д9: ключа нет ни в журналах, ни в доводах" 0 "$(cat "$d/log"/* "$d/curl-argv" | grep -c probe-token)"
+done
 
 # ── product-health целиком ──────────────────────────────────────────────────
 ph_stand() {  # $1 = имя, $2 = код текста, $3 = код вложения → каталог

@@ -18,6 +18,7 @@
 #     и считает его в DCHK_PASSED; итог passed — только если зелёны все шаги;
 #   красный (failed) и неотработавший (error) шаг не запоминаются;
 #   другой ключ или изменённые dir/cmd/env шага — шаг гонится заново;
+#   STACK_CHECK_ENV — переменные машины: идут в env каждого шага, старше env шага, входят в хэш шага;
 #   строка «@@dchk full» в журнале зелёного набора без шагов из памяти — день UTC в
 #     last-full-<набор>; следующим прогонам он идёт шагам в DCHK_LAST_FULL, в хэш шага не входит.
 #
@@ -114,7 +115,7 @@ run_case() {
         HARNESS_LOG_DIR="$st" HARNESS_TASK=- FAKE_STATE="$st" \
         STACK_CHECK_MIN_FREE_MB=1024 DEPLOY_CHECK_MEMINFO="$T/meminfo" \
         DEPLOY_CHECK_STALL_POLL_SEC=1 DEPLOY_CHECK_CEILING_MIN_SEC="$floor" PROBA_UID="${PROBA_UID:-}" \
-        STACK_CHECK_RETRY_FAILED="${RETRY:-}" TMPDIR="$st" DEPLOY_CHECK_FULL_DIR="${FULL_DIR:-}" \
+        STACK_CHECK_RETRY_FAILED="${RETRY:-}" STACK_CHECK_ENV="${MACHINE_ENV:-}" TMPDIR="$st" DEPLOY_CHECK_FULL_DIR="${FULL_DIR:-}" \
         timeout -k 2 900 bash -c "$DRIVER" memo-proba "$LIB" "$3" "$2" > "$st/out" 2>&1 &
     sid=$!
     SIDS+=("$sid")
@@ -340,6 +341,32 @@ api_env() {
 }
 case_check "м7: день в env шага" '["b","2026-01-01"]' "$(api_env 2026-01-01)"
 case_check "м7: дня нет — env прежний" '["b",null]' "$(api_env "")"
+
+# Почему: полный набор включает машина, а не ветка; зелёное без переменной за такой прогон не сойдёт.
+echo "── н. STACK_CHECK_ENV доходит до каждого шага и входит в память"
+passed_env() { grep '^exec ' "$T/$1/docker.log" | grep -oE -- '-e (SUITE|KEEP)=[^ ]*' | tr '\n' ' ' | sed 's/ $//'; }
+J=$( { step 1 "" '{"SUITE":"fast","KEEP":"1"}'; step 2; } | suite)
+run_case n1 "$K1" "$J"
+case_check "н: ключ пуст — env шага прежний" "1 2/-e SUITE=fast -e KEEP=1" "$CALLS/$(passed_env n1)"
+: > "$T/n1/docker.log"
+MACHINE_ENV="SUITE=full=a,b" run_case n1 "$K1" "$J"
+case_check "н: тот же код с переменной — шаги идут заново, она старше env шага" \
+    "1 2/-e SUITE=full=a,b -e KEEP=1 -e SUITE=full=a,b" "$CALLS/$(passed_env n1)"
+env_ok() { bash -c 'say() { printf "%s\n" "$*"; }; source "$1"; STACK_CHECK_ENV=$2; dchk_env_ok' _ "$LIB" "$1" 2>&1; echo "код $?"; }
+case_check "н: годные слова — без отказа" "код 0" "$(env_ok "A=1 B_2=")"
+for bad in "BARE" "1A=x" "DCHK_WORKERS=9"; do
+    out=$(env_ok "$bad")
+    case_check "н: «$bad» — отказ с именем ключа" "да да" "$(has "$out" "код 1") $(has "$out" STACK_CHECK_ENV)"
+done
+case_check "н: значение в отказ не печатается" нет "$(has "$(env_ok "1A=значение-стенда")" значение-стенда)"
+git init -q "$T/repo"
+printf 'suites: []\n' > "$T/repo/checks.yaml"
+git -C "$T/repo" add -A
+git -C "$T/repo" -c user.email=p@p -c user.name=проба commit -qm стенд
+file_sha() { PRODUCT_REPO="$T/repo" STACK_CHECKS_FILE=checks.yaml STACK_CHECK_ENV="$1" bash -c 'say() { :; }; source "$1"; dchk_file_sha HEAD' _ "$LIB" 2>/dev/null; }
+case_check "н: хэш записки без ключа — 64 знака" 64 "$(file_sha "" | tr -d '\n' | wc -c)"
+case_check "н: записка прогона без переменной не подходит прогону с ней" "другой" \
+    "$([ "$(file_sha "")" = "$(file_sha SUITE=full)" ] && echo тот же || echo другой)"
 
 echo "DOOR-CHECKS-MEMO: случаев $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]

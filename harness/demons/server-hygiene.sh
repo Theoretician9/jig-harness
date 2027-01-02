@@ -65,16 +65,9 @@ tg_send() {  # $1 = текст, $2 $3 = --task <ключ задачи модел
         say "tg_send.sh отказал — сообщение не доставлено"
         return 1
     fi
-    if [ -z "${TG_CHAT_ID:-}" ] || [ ! -s "${TG_TOKEN_FILE:-/nonexistent}" ]; then
-        say "КАНАЛ НЕ НАСТРОЕН — нарушения гигиены владельцу НЕ ушли"
-        return 1
-    fi
-    local token; token=$(cat "$TG_TOKEN_FILE")
-    # URL с токеном — через stdin (curl -K -), не в argv: argv виден любому в ps.
-    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" \
-        | curl -s -m 20 -K - \
-            -d chat_id="$TG_CHAT_ID" --data-urlencode "text=$text" \
-        | jq -e '.ok == true' >/dev/null
+    # shellcheck source=../../scripts/lib/channel_send.sh
+    source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/channel_send.sh"
+    channel_send_direct "$HARNESS_SENDER" "$text" "$@"
 }
 
 CHECK="$(cd "$(dirname "$0")" && pwd)/server_hygiene_check.py"

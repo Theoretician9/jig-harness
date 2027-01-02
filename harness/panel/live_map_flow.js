@@ -131,7 +131,7 @@
 
   function bar(ui, row) {
     const fill = make(ui, 'i', '');
-    fill.setAttribute('style', `width:${total(row) ? Math.floor(100 * row['сделано'] / total(row)) : 0}%`);
+    fill.setAttribute('style', `width:${row['процент']}%`);
     return make(ui, 'div', 'bar', fill);
   }
 
@@ -143,7 +143,7 @@
   function task(ui, row) {
     return make(ui, 'li', '', make(ui, 'p', '', row['имя']),
       row['зачем'] ? make(ui, 'p', 'soft', row['зачем']) : null,
-      make(ui, 'p', `where-now ${placeTone(row['ранг'])}`, row['где'][0].toUpperCase() + row['где'].slice(1)),
+      make(ui, 'p', `where-now ${placeTone(row['ранг'])}`, row['где'][0].toUpperCase() + row['где'].slice(1) + (row['шаги'] ? `, шагов ${row['шаги']['сделано']} из ${row['шаги']['всего']}` : '')),
       row['пометка'] ? make(ui, 'p', 'soft', row['пометка'][0].toUpperCase() + row['пометка'].slice(1)) : null);
   }
 
@@ -164,7 +164,7 @@
   function point(ui, row) {
     const look = `point ${row['просрочен'] ? 'bad' : row['статус'] === 'делается' ? 'work' : ''}`;
     const top = [make(ui, 'p', 'name', row['имя']),
-      make(ui, 'p', 'left', `Осталось ${row['осталось']} из ${total(row)}${row['файлы'] ? ` ${row['чего']}` : ''}`)];
+      make(ui, 'p', 'left', `Осталось ${row['осталось']} из ${total(row)}${row['файлы'] ? ` ${row['чего']}` : ''}${row['частью'] ? `, частью сделано ${row['частью']}` : ''}`)];
     const rest = pointDetails(ui, row);
     if (!ui.narrow) return make(ui, 'div', look, ...top, bar(ui, row), due(ui, row), ...rest);
     return make(ui, 'div', look, ...top, due(ui, row),
@@ -176,6 +176,7 @@
     const files = row['файлы'];
     const late = row['позже'];
     return [
+      row['письма'] ? make(ui, 'p', 'text', `Писем на карте ${row['письма']['пришло']}: сделано ${row['письма']['сделано']}, закрыто без правки ${row['письма']['без_правки']}, осталось ${row['письма']['осталось']}. До серверов доехало ${row['письма']['доехало']}`) : null,
       row['откуда'] ? make(ui, 'p', 'soft', row['откуда']) : null,
       doneText(row) ? make(ui, 'p', 'soft', doneText(row)) : null,
       row['даёт'] ? make(ui, 'p', 'soft', row['даёт']) : null,

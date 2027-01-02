@@ -12,7 +12,8 @@
 # Части: стенд (поддельный /proc; pid выше pid_max, чтобы даже мутант не мог
 # попасть сигналом в живой процесс), CLI на стенде, проводка в session-warden,
 # живой случай (свой http.server на своём порту, осиротевший через setsid и
-# двойной fork; убийца ограничен своим pid, чужие кандидаты только называются).
+# двойной fork; слушает петлю, а наружу смотрит только в таблице сокетов пробы:
+# настоящий порт наружу поднял бы тревогу сторожа продукта; убийца ограничен своим pid, чужие кандидаты только называются).
 #
 # Двери мутаций: SHIFT_PORT_SUBJECT=<копия прибора>,
 #                SHIFT_PORT_WARDEN=<копия session-warden.sh>.
@@ -40,10 +41,10 @@ cleanup() {
 trap cleanup EXIT
 
 # Свой порт: свободный, выданный ядром ([[a-probe-takes-its-own-port]]).
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1])')
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 # setsid + фон внутри короткоживущего bash: сервер остаётся без родителя —
 # ровно то, что оставляет ушедшая смена.
-setsid bash -c 'python3 -m http.server "$1" --bind 0.0.0.0 --directory "$2" >/dev/null 2>&1 < /dev/null & echo $! > "$3"' \
+setsid bash -c 'python3 -m http.server "$1" --bind 127.0.0.1 --directory "$2" >/dev/null 2>&1 < /dev/null & echo $! > "$3"' \
     _ "$PORT" "$WORK/www" "$WORK/srv.pid" < /dev/null
 SRV_PID=$(cat "$WORK/srv.pid" 2>/dev/null)
 up=0
@@ -393,21 +394,36 @@ def _case_12():
         print(f"        вызовов {len(calls)}, rotation_queue_rescue на верхнем уровне: {len(rescue)}")
 
 
+def outward_proc(port):
+    """Живой /proc ссылками, но слушатель port в таблице сокетов стоит на 0.0.0.0, а не на петле."""
+    root = Path(work) / "outward-proc"
+    root.mkdir()
+    for entry in Path("/proc").iterdir():
+        if entry.name != "net":
+            (root / entry.name).symlink_to(entry)
+    (root / "net").mkdir()
+    table = Path("/proc/net/tcp").read_text(encoding="utf-8")
+    (root / "net" / "tcp").write_text(table.replace(f" 0100007F:{port:04X} 00000000:0000 0A ",
+                                                    f" 00000000:{port:04X} 00000000:0000 0A "), encoding="utf-8")
+    return root
+
+
 @case
 def _case_13():
-    print(f"── живой случай: свой http.server pid {live_pid} на 0.0.0.0:{live_port}")
+    print(f"── живой случай: свой http.server pid {live_pid}, порт {live_port}")
     real_root = str(Path(subject).resolve().parent.parent)
     if live_pid is None:
         check(False, "живой случай: свой http.server не поднялся — проба не судит")
     else:
-        ppid = surface.родитель(Path("/proc"), live_pid)
-        orphan, _ = surface.сирота(Path("/proc"), live_pid)
+        proc = outward_proc(live_port)
+        ppid = surface.родитель(proc, live_pid)
+        orphan, _ = surface.сирота(proc, live_pid)
         print(f"  инфо: PPid своего сервера {ppid}, сирота: {orphan}")
-        bad, foreign, _ = surface.находки(Path("/proc"), None, real_root, {})
+        bad, foreign, _ = surface.находки(proc, None, real_root, {})
         check(not has(bad, f"pid {live_pid}")
               and has(foreign, "свежий слушатель смены", f"pid {live_pid}"),
               f"БОЛЬНОЙ Н2 вживую: при пороге по умолчанию свой сервер — «свежий», не беда")
-        bad, _, _ = surface.находки(Path("/proc"), None, real_root, {}, 0)
+        bad, _, _ = surface.находки(proc, None, real_root, {}, 0)
         check(has(bad, "мусор смены", f"pid {live_pid}", f"порт {live_port}"),
               f"вживую при пороге 0: свой сервер — «мусор смены» с pid {live_pid}")
         refused = []
@@ -422,7 +438,7 @@ def _case_13():
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            count = surface.убрать_мусор_смены(Path("/proc"), real_root, {}, убийца=own_only,
+            count = surface.убрать_мусор_смены(proc, real_root, {}, убийца=own_only,
                                               мин_возраст_мин=0, не_трогать=[], ждать_сек=5.0)
         if refused:
             print(f"  инфо: в кандидатах чужие pid {refused} — названы, не тронуты")

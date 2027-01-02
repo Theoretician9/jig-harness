@@ -73,8 +73,6 @@ def accident_sign(raw: dict, cfg: dict) -> tuple[bool, str]:
         reasons.append(f"свободной памяти {num(raw['free'], 1)} %")
     if raw["swap"] > conf_float("SWAP_MAX_PCT", 85):
         reasons.append(f"своп {num(raw['swap'], 1)} %")
-    if raw["disk"] > cfg["диска_выше_pct"]:
-        reasons.append(f"диск {num(raw['disk'], 1)} %")
     return bool(reasons), ", ".join(reasons)
 
 
@@ -151,6 +149,15 @@ def decide(prev: dict | None, now: float, data: dict, snap: dict, meas: dict, fa
         block["файлы"], ceilings["файлы"] = rec, rec["потолок"]
     elif cand_rec:
         cand["файлы"] = {**cand_rec, "причина": f"{files_count} заявок на файлы за 30 мин"}
+
+    disk_cfg, disk = cfg["диск"], meas["raw"]["disk"]
+    rec, _, _, _ = track(before.get("диск"), cand_before.get("диск"), disk > disk_cfg["занято_выше_pct"],
+                         disk_cfg, now, {"замер": {"диск_pct": meas["state"]["диск_pct"]}})
+    if rec:
+        rec["потолок"] = work_count
+        rec["причина"] = (f"диск занят на {num(disk, 1)} %, порог {num(disk_cfg['занято_выше_pct'])}, "
+                          f"новых задач нет — потолок {work_count}")
+        block["диск"], ceilings["диск"] = rec, work_count
 
     # Авария раньше лестницы: её снятие ставит шаг_ts, и подъём идёт по ступеням, не прыжком.
     acc_cfg = cfg["авария"]

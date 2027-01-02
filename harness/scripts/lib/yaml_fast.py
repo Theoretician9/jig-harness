@@ -20,6 +20,24 @@ def load(source):
     return yaml.load(source, Loader=LOADER)
 
 
+class UniqueKeysLoader(LOADER):
+    """Повтор ключа — отказ: YAML молча берёт последнюю запись, и первая перестаёт действовать."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _value in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(None, None, f"ключ «{key}» записан дважды", key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+def load_unique(source):
+    """Как load, но ключ, записанный дважды, — yaml.YAMLError с именем ключа и строкой."""
+    return yaml.load(source, Loader=UniqueKeysLoader)
+
+
 class ComposeLoader(LOADER):
     """Метки docker compose: !reset снимает значение, !override оставляет его как есть."""
 

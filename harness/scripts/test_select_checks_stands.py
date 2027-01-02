@@ -71,6 +71,8 @@ GATES = """\
 проверка "обход раскладкой" python3 scripts/test_scan_copy.py
 проверка "обход стенда" python3 scripts/test_scan_stand.py
 проверка "обход без расширения" python3 scripts/test_scan_any.py
+проверка "функцией библиотеки" bash scripts/test_library.sh
+проверка "библиотека без вызова" bash scripts/test_library_idle.sh
 """
 STAND = {
     "scripts/gates.sh": GATES,
@@ -126,6 +128,11 @@ STAND = {
                                  'for path in [*(HERE / "hooks").glob("*.py")]:\n    shutil.copy(path, STAND)\n',
     "scripts/test_scan_stand.py": 'T = Path(tempfile.mkdtemp())\nfound = list((T / "scripts/hooks").glob("*.py"))\n',
     "scripts/test_scan_any.py": 'found = list((Path(__file__).parent / "hooks").glob("*"))   # не "*.py"\n',
+    # Список стенда — в функции библиотеки, добавка пробы — доводом её вызова.
+    "scripts/lib/put.sh": 'put() {\n    local file\n    for file in other.sh "${@:2}"; do\n'
+                          '        cp "$HERE/$file" "$1/" || exit 1\n    done\n}\n',
+    "scripts/test_library.sh": 'source "$HERE/lib/put.sh"\nput "$T" \\\n    judge.py\n',
+    "scripts/test_library_idle.sh": 'source "$HERE/lib/put.sh"\necho "put judge.py"\n',
     "scripts/hooks/scanned.py": "A = 1\n",
     "harness/demons/tool.sh": "true\n",
     "scripts/judge.py": "A = 1\n",
@@ -139,7 +146,7 @@ STAND = {
 PUTS_JUDGE = ["цикл", "путём", "переменной", "питон-цикл", "питон-функция", "питон-текстом",
               "список импортом", "список модуля", "список через третий",
               "свой текст в тройных кавычках", "список рядом с текстом", "битый модуль списка",
-              "модули-тёзки в стороне", "имя из двух модулей"]
+              "модули-тёзки в стороне", "имя из двух модулей", "функцией библиотеки"]
 FAR_TWIN = ["тёзка-дальний", "питон-подкаталог"]
 ALL = [line.split('"')[1] for line in GATES.splitlines()]
 
@@ -226,7 +233,7 @@ def main() -> int:
               direct("scripts/judge.py", "import neighbor\nimport json\nA = 2\n"))
         check("4 БОЛЬНОЙ: новый импорт у импорта положенного файла", (PUTS_JUDGE, []),
               direct("scripts/lib/neighbor.py", "from deeper import x\n"))
-        check("5 новый source положенного сценария", (["цикл", "путём", "питон-цикл"], []),
+        check("5 новый source положенного сценария", (["цикл", "путём", "питон-цикл", "функцией библиотеки"], []),
               direct("scripts/other.sh", 'source "$HERE/lib/voice.sh"\n'))
         check("6 тёзка рядом с пробой", ["тёзка-близкий"], direct("scripts/twin.py", "import deeper\n")[0])
         check("7 тёзка в подкаталоге", FAR_TWIN, direct("scripts/lib/twin.py", "import deeper\n")[0])

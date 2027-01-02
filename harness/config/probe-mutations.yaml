@@ -1857,7 +1857,7 @@
     подмена: HARNESS_SERVER_HYGIENE
     мутация:
     - 's@say "tg_send.sh отказал — сообщение не доставлено"@say x; fi; if false; then@'
-    - 's@^    if \[ -z "${TG_CHAT_ID:-}" \] || \[ ! -s "${TG_TOKEN_FILE:-/nonexistent}" \]; then@    if true; then@'
+    - 's@^    channel_send_direct .*$@    return 1@'
     - 's@^        "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \\$@        false \\@'
     - 's@^        printf .%s\\n. "$text" > "$doc"$@        : > "$doc"@'
     - 's@--caption "Гигиена сервера: отчёт во вложении" --вид авария && return 0@--caption "Гигиена сервера: отчёт во вложении" --вид авария; return 1@'
@@ -1887,10 +1887,12 @@
     - 's@^    return (мёртвые("pryamoj_api", lambda т: bool(ПРЯМОЙ_API.search(т))),@    return ([], [])\n    return (мёртвые("pryamoj_api", lambda т: bool(ПРЯМОЙ_API.search(т))),@'
     - 's@ or not признак(тексты\[имя\])@@'
     - 's@lambda т: КЛЮЧ_ЛИМИТА in т@lambda т: True@'
+    - 's@ and not проба.search(имя) and ПРЯМОЙ_API@ and ПРЯМОЙ_API@'
     мутация_случай:
     - заявленный прямой путь без прямого пути и файл вне гита не названы
     - судится только присутствие в гите, а не признак в тексте
     - заявленное право говорить при лимите без ключа не названо
+    - адрес Bot API в пробе назван прямым путём
   scripts/stall-in-log.py:
     # Возврат помощника через SendMessage (04.11): отклонённый хуком возврат не
     # поднимает помощника, а уведомление после возврата снимает его с «идёт».
@@ -1924,7 +1926,7 @@
     мутация:
     - 's@\[ "$rc" = 3 \] &&@[ "$rc" = 33 ] \&\&@'
     - 's@say "tg_send.sh отказал — сообщение не доставлено"@say x; fi; if false; then@'
-    - 's@^    if \[ -z "${TG_CHAT_ID:-}" \] || \[ ! -s "${TG_TOKEN_FILE:-/nonexistent}" \]; then@    if true; then@'
+    - 's@^    channel_send_direct .*$@    return 1@'
     - 's@^if \[ -n "${LOCK_RECREATED:-}" \]; then@: api.telegram.org\nif [ -n "${LOCK_RECREATED:-}" ]; then@'
     - 's#^        "$PROJECT_DIR/scripts/tg_send.sh" "$@" --file "$doc" \\$#        false "$@" \\#'
     - 's@^        printf .%s\\n. "$text" > "$doc"$@        : > "$doc"@'
@@ -2620,6 +2622,10 @@
     - 's/if days and all(days) else None/if any(days) else None/'
     - 's/found\[row\["состояние"\]\] += row.get("штук", 1)/found[row["состояние"]] = 1/'
     - 's/ and not CODE_WORDS.search(said):/:/'
+    - 's/ for name, done in steps if not COMMIT_NOTE.match(name)\]/ for name, done in steps]/'
+    - 's/int(100 \* (view\["сделано"\] + parts)/int(100 * view["сделано"]/'
+    - 's/if not shas <= shipped.get(/if shas and not shipped.get(/'
+    - 's/        if kept.get("ключ") != key:/        if True:/'
     мутация_случай:
     - 'сделанное, но не проверенное — отдельным числом'
     - 'осталось и сделано по статусам, срок прошёл — просрочен'
@@ -2629,6 +2635,10 @@
     - 'у одной задачи дня нет — веха закрыта без даты'
     - 'сотня задач: доли сходятся'
     - 'причина из карточки — словами, служебная не показана'
+    - 'запись о коммите шагом не считается'
+    - 'половина шагов одной карточки из трёх — 50 %'
+    - 'числа по письмам: доехало лишь то, что в стоящем выпуске'
+    - 'ничего не сменилось — git не обходится'
   harness/panel/test_live_map_flow_js.js:
     механизм: harness/panel/live_map_flow.js
     доказательство: node harness/panel/test_live_map_flow_js.js
@@ -3403,9 +3413,11 @@
     мутация:
     - 's/ DEPLOY_HEALTH_ONCE_SEC STACK_NOT_DEPLOYED / DEPLOY_HEALTH_ONCE_SEC /'
     - 's/ STACK_SCAN_POLICY DEPLOY_HEALTH_ONCE_SEC / STACK_SCAN_POLICY /'
+    - 's/ STACK_CHECK_CPU_SHARES STACK_CHECK_ENV / STACK_CHECK_CPU_SHARES /'
     мутация_случай:
     - 'Д-1 STACK_NOT_DEPLOYED из окружения не исключение: план отказал'
     - 'Д-2 DEPLOY_HEALTH_ONCE_SEC из окружения не читается: план составлен'
+    - 'Ш каждый ключ STACK_* частей двери есть в загрузке deploy.sh и в шаблоне'
   scripts/test_deploy_liveness.sh#gates:
     # Ворота зовут пробу живости и служб выката.
     механизм: scripts/gates.sh
@@ -4451,6 +4463,9 @@
     - 's/"1500")), прополка.потолок())/"1500")), 10**9)/'
     - 's/с_находками = cards.insert_cards(живая, /с_находками = cards.insert_cards(до, /'
     - 's/ if ид not in было and ид in сейчас\]/ if False]/'
+    - 's/^        clean = cards.card_id(\(.*\))$/        clean = \1/'
+    - 's/^            if not ещё:$/            if True:/'
+    - 's/ or card in taken:$/:/'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: пропавший id назван, хотя карточек стало больше'
     - 'сверх потолка 3 — лишние вычеркнуты поимённо'
@@ -4458,6 +4473,9 @@
     - 'summary 504: в карте не длиннее потолка 500 из harness.conf'
     - 'перенос: новая находка легла одна'
     - 'перенос: находка соседа и занятый id — дубли'
+    - 'БОЛЬНОЙ СЛУЧАЙ: область из двух слов — внесены все находки, в id дефис'
+    - 'БОЛЬНОЙ СЛУЧАЙ: негодная находка (без обязательного поля) остальных не губит и названа'
+    - 'БОЛЬНОЙ СЛУЧАЙ: две новые с одним чистым id внесены обе'
   # Агент работает с копией карты, лок — только на перенос (С13, часть G).
   scripts/test_agent_map_copy.py#строитель:
     механизм: harness/demons/check-builder.sh
@@ -5055,9 +5073,10 @@
     - 's@^    second = stand.deploy()$@    second = first@'
     - 's@return \[f"{TOY_LINE}журнал выката: {line.strip()}" for line in journal@return [f"{TOY_LINE}{line.strip()}" for line in journal@'
     - 's@name=f"{TOY_NAME}-{os.getpid()}-{os.urandom(4).hex()}"@name=TOY_NAME@'
-    - 's@^    signal.signal(signal.SIGTERM, lambda \*_: sys.exit(143)).*$@    pass@'
+    - 's@^        signal.signal(signal.SIGTERM, lambda \*_: stop_on_term(stand.name, stand.env))$@        pass@'
     - 's@ and pid_dead(int(m.group(1)))@@'
     - 's@^            reap_dead_stands(stand.env)$@            pass@'
+    - 's@^    /bin/sh "$2" ps -aq --filter .*$@    :@'
     мутация_случай:
     - 'compose project по умолчанию (имя каталога) — у образца нет `-p`, его службы встали бы рядом с чужими'
     - 'стенд берёт python3 машины — ворота выката судили бы согласие по /etc/harness и просили бы кнопку у владельца'
@@ -5069,6 +5088,7 @@
     - 'без обработчика SIGTERM — finally не идёт, `docker compose down` не зовётся, стенд остаётся живым на машине'
     - 'уборка остатков сносит и живые чужие стенды — параллельный прогон теряет службу и образы посреди выката'
     - 'старт стенда не убирает остатки мёртвых стендов — оборванный SIGKILL стенд живёт на машине до руки'
+    - 'стенд, добитый SIGKILL сразу после SIGTERM, оставляет контейнер с портом до следующего стенда'
   # install-new.py: доустановка не открывает двери согласия владельца.
   scripts/test_sample_product.py#install:
     механизм: scripts/install-new.py
@@ -5110,7 +5130,7 @@
     - 's@"полный": len(row) <= 4 or not row\[4\]@"полный": len(row) <= 4@'
     - 's@full = sum(1 for call in calls if call\["полный"\])@full = 0@'
     - 's@ \&\& \[ -z "\${TYPICAL_GATES_CALL:-}" \]; then$@; then@'
-    - 's@{\*\*self.env, "TYPICAL_GATES_CALL": "1"}@self.env@'
+    - 's@{\*\*self.env, "TYPICAL_GATES_CALL": "1", "GATES_JUDGE_ALL": "1"}@self.env@'
     - 's@sent\[0\] if sent else None@sent[-1] if sent else None@'
     - 's@ and row\[1\].startswith(SENT_TEXT)\]@]@'
     - 's@"хвост": sent is not None and float(row\[2\]) > sent@"хвост": False@'
@@ -7541,6 +7561,7 @@
     - 's@        if not needed.is_dir():@        if False:@'
     - 's@print(f"чисто: записей памяти {records}, файлов конфига {files}")@print("")@'
     - 's@for p in (args.package / "harness" / "config").iterdir() if p.is_file())@for p in (args.package / "harness" / "config").iterdir())@'
+    - 's@ and names_config(path.name).search(line)$@@'
     мутация_случай:
     - 'запись-заглушка вместо полной записи проходит гейт остатков'
     - 'файл пакета, названный только в комментарии кода, считается живым'
@@ -7560,6 +7581,7 @@
     - 'БОЛЬНОЙ VG-09: пакета нет — отказ без трассировки, путь назван, rc не 0'
     - 'зелёный исход печатает пустую строку — приговора нет'
     - 'в числе файлов конфига считаются и каталоги'
+    - 'БОЛЬНОЙ: код зовёт «very-old-gates.sh» — файл config/old-gates.sh мёртвый'
   scripts/test_memory_to_package.py:
     механизм: scripts/memory-to-package.py
     доказательство: python3 scripts/test_memory_to_package.py
@@ -7587,6 +7609,7 @@
     - 's@^            if function not in known:$@            if False:@'
     - 's/ or DOOR_AS_ARGUMENT.search(line))$/)/'
     - 's@^                if values <= hidden:$@                if False:@'
+    - 's@^        _данные(ДАННЫЕ)$@        pass@'
     мутация_случай:
     - 'main() не зовёт судью мёртвых заявок — гейт зелен на мёртвой строке храповика'
     - 'мёртвые заявки найдены, но приговор «чисто» печатается и rc 0'
@@ -7596,6 +7619,7 @@
     - 'БОЛЬНОЙ дерево: обёртка master-gates не названа в данных'
     - 'БОЛЬНОЙ дерево: вид снят у итога «панель наружу» (дверь доводом bash -c)'
     - 'БОЛЬНОЙ дерево: в harness/demons/limit-watch.sh значение VEST_KIND=авария стало служебным'
+    - 'БОЛЬНОЙ: ключ записан дважды — main() rc 2, ключ назван'
   scripts/test_sample_config_keys.py:
     механизм: scripts/check-sample-config-keys.py
     доказательство: python3 scripts/test_sample_config_keys.py
@@ -8160,6 +8184,26 @@
     мутация_случай:
     - 'уборка, упавшая до решения, молчит о полном диске (A26)'
     - 'закрытая при полном диске карточка не заводится снова (A26)'
+  scripts/test_disk_owners.py#места:
+    механизм: [scripts/disk-owners.py, scripts/lib/disk_owners.py]
+    доказательство: python3 scripts/test_disk_owners.py --случай O30,O31,O32,O33,O34,O35,O36
+    подмена: из-копии
+    мутация:
+    - 's@ - {"", "/"} | set(docker_stores())$@ - {"", "/"}@'
+    - 's@^    return \[root, containerd_root()\] if .*$@    return [root]@'
+    - 's@^    return places | {os.path.realpath(place) for place in places}$@    return places@'
+    - 's@^            return "место проекта"$@            pass@'
+    - 's@^PROJECT_OWNER = "проект: "$@PROJECT_OWNER = ""@'
+    - 's@^    return {kind: max(number, rules\["копий_оставить"\]\[kind\]) for @    return {kind: number for @'
+    - 's@^            if head.startswith(b"\\x7fELF") and .*$@            if head.startswith(b"\\x7fELF"):@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: хранилища docker и containerd не советуются'
+    - 'БОЛЬНОЙ: хранилища docker и containerd не советуются'
+    - 'БОЛЬНОЙ: цель ссылки хранилища не советуется'
+    - 'БОЛЬНОЙ: названное копией и каталог вокруг него не советуются'
+    - 'БОЛЬНОЙ: названное копией и каталог вокруг него не советуются'
+    - 'BACKUP_KEEP_DAYS=3: кнопка не трогает 7 новейших и обещает 3'
+    - 'назван только ELF от 1 МБ с меткой Go в первых 4 КБ'
   scripts/test_disk_owners.py:
     # Опись советует удалять: каждая причина промолчать снимается по одной (И-1).
     механизм: scripts/disk-owners.py
@@ -11262,7 +11306,7 @@
     - 's@    if режим != "скачать":@    if True:@'
     - 's@        ok = пробный_звук()@        pass@'
     - 's@прогнать(путь, vad=False)@прогнать(путь, vad=True)@'
-    - 's@    код, ответ = прогнать(путь, vad=True)@    код, ответ = прогнать(путь, vad=False)@'
+    - 's@    код, ответ = прогнать(путь, vad=True, start=head@    код, ответ = прогнать(путь, vad=False, start=head@'
     - 's@^    if not os.path.isfile(os.path.join(путь, "model.bin")):$@    if False:@'
     мутация_случай:
     - 'БОЛЬНОЙ: модели нет в кэше — самотест это называет'
@@ -11271,6 +11315,35 @@
     - 'пробный звук идёт без VAD (тон не вырезается, кодировщик работает)'
     - 'голосовое идёт с VAD'
     - 'БОЛЬНОЙ: меньшая недокачана — фон докачивает'
+  scripts/test_speech_engine.py:
+    # Выбор модели, запасной whisper с места остановки, сверка sha256, тесный диск, сомнительные числа, резка встык.
+    механизм: [scripts/transcribe_voice.py, scripts/lib/speech_model.py, scripts/lib/speech_terms.py, scripts/lib/speech_chunks.py]
+    доказательство: python3 scripts/test_speech_engine.py
+    подмена: из-копии
+    мутация:
+    - 's@^    return setting("VOICE_ENGINE") == "gigaam"$@    return False@'
+    - 's@^    код, ответ = прогнать(путь, vad=True, start=head\["до"\])$@    код, ответ = прогнать(путь, vad=True, start=head["до"] * 0)@'
+    - 's@^        elif digest(path) != want:$@        elif False:@'
+    - 's@^        if digest(part) != want:$@        if False:@'
+    - 's@^    if tight := disk_problem(voice_dir):$@    if tight := "":@'
+    - 's@^DOUBTFUL = .*$@DOUBTFUL = re.compile("нет такого")@'
+    - 's@^    return \[(a, b) for a, b in zip(bounds, bounds\[1:\])$@    return [(a, b - 640) for a, b in zip(bounds, bounds[1:])@'
+    - 's@^    except Exception as error:  .*$@    except KeyError as error:@'
+    - 's@^        text, note = (speech_terms.fix(part\["текст"\], terms), "") if part\["текст"\] else reread(путь, part)$@        text, note = speech_terms.fix(part["текст"], terms), ""@'
+    - 's@^        except (OSError, UnicodeDecodeError) as error:$@        except OSError as error:@'
+    - 's@^    if spare_only or not with_recognizer():$@    if not with_recognizer():@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: включена GigaAM — расшифровала она, whisper не зван'
+    - 'БОЛЬНОЙ: срок GigaAM вышел — её часть цела, остаток с той же секунды взял whisper'
+    - 'БОЛЬНОЙ: sha256 не сошёлся — модель не запущена, whisper'
+    - 'БОЛЬНОЙ: скачан не тот файл — не положен, голосовые на whisper'
+    - 'БОЛЬНОЙ: свободно меньше 5 ГБ — не качаем, голосовые на whisper'
+    - 'БОЛЬНОЙ: число не правится, смене сказано сверить: «Рост 1 и 8 процента»'
+    - 'БОЛЬНОЙ: куски идут встык от начала до конца — ни один отсчёт не выпал'
+    - 'БОЛЬНОЙ: описи модели нет — расшифровал whisper, причина в пометке'
+    - 'БОЛЬНОЙ: пустой кусок с речью перечитал whisper, его текст на своём месте'
+    - 'БОЛЬНОЙ: словарь копии не читается — расшифровка цела, словарь пакета действует, смене сказано'
+    - 'БОЛЬНОЙ: перед голосовым берётся только whisper — GigaAM не качается'
   scripts/test_voice_worker.sh#predel:
     # voice-worker.sh: модель до расшифровки и вне предела, подъём предела при нехватке памяти, пол по замеру машины.
     механизм: scripts/voice-worker.sh
@@ -12274,6 +12347,13 @@
     - 's@^    printf ''%s\\n'' "$text" > "$doc"$@    : > "$doc"@'
     - 's@ --caption "$caption"@@'
     - 's@2>"$err" || rc=$?$@2>"$err" || :@'
+    - 's@${TG_API_BASE:-https://api.telegram.org}@https://api.telegram.org@'
+    - 's@^    local LC_ALL=C.UTF-8 .*$@    :@'
+    - 's@^    \[ "$chars" -le "$CHANNEL_DIRECT_MAX" \] || text="${text:0:CHANNEL_DIRECT_MAX}$@    true || text="@'
+    - 's@^    if \[ -n "${HARNESS_CHANNEL_MUTE:-}" \]; then$@    if false; then@'
+    - 's@--task|--задача) card=1 ;;@--task) ;;@'
+    - 's@== \*$.*капот@== *нет-такого@'
+    - 's@^        outcome=ok rc=0$@        rc=0@'
     мутация_случай:
     - 'Б1: одно событие отказа правил'
     - 'Б1: одно событие отказа правил'
@@ -12283,6 +12363,13 @@
     - 'Б3: в файле вложения — текст'
     - 'Б3: второй вызов — вложение с подписью и ключами'
     - 'Б1: код 4 — channel_send возвращает 4'
+    - 'Д1: адрес — из TG_API_BASE'
+    - 'Д2: срез по знакам, не длиннее потолка Telegram, с пометкой'
+    - 'Д2: срез по знакам, не длиннее потолка Telegram, с пометкой'
+    - 'Д4: канал заглушён — запроса нет'
+    - 'Д6: запрос к Bot API был'
+    - 'Д5: служебное — строка под капотом, запроса нет'
+    - 'Д1: событие — исход, отправитель, вид и знаки'
   scripts/test_tg_send_commit_trees.sh:
     # tg_send.sh: хеш «коммит …» сверяется с деревом харнеса, деревом PRODUCT_REPO
     # и деревом пакета (konf_katalog_paketa).
@@ -14060,14 +14147,30 @@
     - 's@    if binding is not None and data\["блокеры"\]\[binding\]\["говорить"\] != "да":@    if False:@'
     - 's@    return (announce, said) if delivered else (told, "ошибка отправки")@    return (announce, said)@'
     - 's@    window_s = conf_float("SPEED_MSG_WINDOW_MIN", data\["сообщения"\]\["не_чаще_мин"\]) \* 60@    window_s = data["сообщения"]["не_чаще_мин"] * 60@'
-    - 's@^    if stand := os.environ.get("SPEED_DISK_PCT"):$@    if stand := "":@'
     мутация_случай:
     - 'смены 3→5→2 внутри окна и 29-я минута — подавлены, по-прежнему одно'
     - 'сказано одно (про 3); возврат к нему — молчание и после окна'
     - 'ни одного сообщения'
     - 'сказано не тронуто (эфф 10)'
     - 'SPEED_MSG_WINDOW_MIN 5: на 5-й минуте итог'
-    - 'диск 95 % — авария, эффективный 1'
+  scripts/test_speed_disk.py:
+    механизм: [scripts/lib/speed_mode_decision.py, scripts/lib/speed_mode_machine.py, scripts/lib/speed_mode_reading.py]
+    доказательство: python3 scripts/test_speed_disk.py
+    подмена: из-копии
+    мутация:
+    - 's@^        rec\["потолок"\] = work_count$@        rec["потолок"] = 1@'
+    - 's@"ротация", "диск"):$@"ротация"):@'
+    - 's@^    if until is None or now >= until:$@    if until is None:@'
+    - 's@^             else "--до: срок дольше суток" if .*$@             else "" if True@'
+    - 's@^    if stand := os.environ.get("SPEED_DISK_PCT"):$@    if stand := "":@'
+    - 's@ and since <= now < until + DECLINE_GAP_S else now$@ and False else now@'
+    мутация_случай:
+    - 'диск 95 % — эффективный равен начатому, не 1 и не 0'
+    - 'диск 95 % — сторож молчит и называет диск с числом и порогом'
+    - 'срок вышел — просит снова'
+    - 'дольше суток — код 1, сторож просит дальше'
+    - 'диск 56 % — предела нет, взять просит'
+    - 'БОЛЬНОЙ: продление за сутки от первого отказа не принято'
   scripts/././test_speed_mode.py:
     # speed_mode.py --журнал (Ч3, 06.11): разбор ключа, окно --за, строка запуска. Ключ с «./»: у соседних
     # записей той же пробы пары мутаций и случаев не должны сбиваться.
@@ -15369,6 +15472,8 @@
     - 's@^        && \[\[ ! \$day > \$(date -u +%F) \]\]; then@        ; then@'
     - 's@ \&\& \[ "\$(date -ud "\$day" +%F 2>/dev/null)" = "\$day" \]@@'
     - 's@"\${DEPLOY_CHECK_FULL_DIR:-\$DCHK_LOG_ROOT}"@"$DCHK_LOG_ROOT"@'
+    - 's@^    \[ -z "\${STACK_CHECK_ENV:-}" \] || set -- .*$@    :@'
+    - 's@^    \[ -z "\${STACK_CHECK_ENV:-}" \] || sum=.*$@    :@'
     мутация_случай:
     - 'з) шаги берутся из памяти по одному у набора без independent_steps'
     - 'ж2) запись с чужим ключом засчитана'
@@ -15385,6 +15490,8 @@
     - 'м5) день из будущего подан шагам: полный прогон отложен навсегда'
     - 'м5) несуществующий день подан шагам'
     - 'м) общий каталог дня не читается'
+    - 'н) переменная машины до шагов не доходит'
+    - 'н) записка прогона без переменной засчитана прогону с ней'
   # С10-F: Части шага, соло-повтор, OOM и флейк части.
   scripts/test_door_checks_parts.sh:
     механизм: [scripts/lib/door_checks_api.sh, scripts/lib/door_checks_flaky.sh, scripts/lib/door_checks_parts.sh, scripts/lib/door_checks_run.sh]
@@ -16656,6 +16763,15 @@
     - 'Н5 ключ CLI --убрать-мусор-смены не распознан — «снял бы» на стенде не напечатано'
     - 'uid не сравнивается — старый сирота чужого uid становится мусором и целью'
     - 'Н1в метка SHIFT_LEFTOVER_KEEP не защищает — помеченный процесс снят'
+  # Игрушка типовой копии публикует порт на петле; дерево судится целиком из копии.
+  scripts/test_stand_local_port.py:
+    механизм: scripts/lib/typical_copy_settings.py
+    доказательство: python3 scripts/test_stand_local_port.py
+    подмена: из-копии
+    мутация:
+    - 's@127.0.0.1:{port}:8080@{port}:8080@'
+    мутация_случай:
+    - 'в дереве ни один стенд не открывает порт на всех адресах'
   scripts/test_shift_leftover_port.sh#session-warden:
     механизм: harness/demons/session-warden.sh
     доказательство: bash scripts/test_shift_leftover_port.sh
@@ -16939,12 +17055,15 @@
     - 's@^    if нумерована and агент_нумеровал:$@    if нумерована:@'
     - 's@for ч in re.split(r"(?<=\[.?!,\])\\s+", тело)@for ч in re.split(r"(?<=[.?!])\\s+", тело)@'
     - 's@^    if re.search(r"\\bне (?:тебе|для тебя|к тебе)\\b", тело.lower()):$@    if False:@'
-    - 's@^    if ПРОШЕДШЕЕ.search(тело.lower()):$@    if False:@'
+    - 's@^    if ПРОШЕДШЕЕ.search(тело.lower()) or @    if @'
     - 's@for с in слова\[:2\])@for с in слова[:1])@'
     - 's@^    if re.fullmatch(r"\[\\d\\s,.;и\]+", тело):$@    if False:@'
     - 's@^    if ПОРУЧЕНИЕ_СЛЕДОМ.search(тело.lower()):$@    if False:@'
     - 's@^    текст = гейт.without_forwarded(.*$@    pass@'
     - 's@(текст != полный and not_request(.*$@(текст != полный)@'
+    - 's@^    if НЕПОНИМАНИЕ.fullmatch(фраза):$@    if False:@'
+    - 's@^    if НЕПОНИМАНИЕ.fullmatch(фраза):$@    if НЕПОНИМАНИЕ.search(тело.lower()):@'
+    - 's@ or НАПОМИНАНИЕ.fullmatch(фраза):$@:@'
     мутация_случай:
     - 'модель отказала: ''Сколько задач в карте задач'' → нет'
     - 'модель отказала: ''Почисти карту задач'' → карточка'
@@ -16961,6 +17080,9 @@
     - 'модель отказала: ''Скажи, что с картой и закрой старые задачи'' → карточка'
     - 'модель отказала: пересланная весть 1798648445.359683422 → нет'
     - 'модель отказала: пересланная весть 1798648449.000000001 → карточка'
+    - 'модель отказала: пересланная весть 1798648451.000000001 → нет'
+    - 'модель отказала: пересланная весть 1798648454.000000001 → карточка'
+    - 'модель отказала: пересланная весть 1798648451.000000001 → нет'
   scripts/test_tg_send_price.py:
     # Цена обычного сообщения: карта не разбирается, а метка хакатона не теряется.
     механизм: scripts/tg_send.sh
@@ -19422,6 +19544,42 @@
     мутация_случай:
     - 'имя занято харнесом — красная с причиной, а не тишина'
     - 'слой не разобран — красная с причиной, а не тишина'
+  scripts/test_gates_project.py#copy:
+    механизм: scripts/lib/gates_check.sh
+    доказательство: python3 scripts/test_gates_project.py
+    подмена: из-копии
+    мутация:
+    - 's@^    \[ "${GATES_COPY:-}" = 1 \] && \[ "${GATES_JUDGE_ALL:-0}" != 1 \] || return 0$@    return 0@'
+    мутация_случай:
+    - 'копия: проба харнеса не идёт и сосчитана — отбор выключен'
+  scripts/test_copy_alive.py:
+    механизм: scripts/lib/copy_alive.py
+    доказательство: python3 scripts/test_copy_alive.py
+    подмена: из-копии
+    мутация:
+    - 's@^    red = \[f"файлов выпуска нет на месте: .*$@    red = []@'
+    - 's@^        return red + words$@        return red@'
+    - 's@^    return \[f"положено харнесом и не закоммичено: .*$@    return []@'
+    - 's@^    rebuilt = layout_manifest.built_files(project, set(edited))$@    rebuilt = {}@'
+    - 's@^        if (code == 2) == case\[0\]:$@        if True:@'
+    - 's@^        return \["в расписании нет ни одной строки харнеса"\]$@        return []@'
+    - 's@^        except copy_layer.LAYER_FAULTS as trouble:$@        except copy_layer.LAYER_FAULTS as trouble:\n            continue@'
+    - 's@^        waiting = {unit: start for unit, start in now.items() if not start or start != waiting\[unit\]}$@        waiting = {unit: start for unit, start in now.items() if not start}@'
+    - 's@^    old = \[line for line in red if line in before.get(argv\[0\], \[\])\]$@    old = []@'
+    - 's@^    cases = guard_cases(\[\*guarded_roots(conf), .*$@    cases = guard_cases(guarded_roots(conf))@'
+    - 's@^        if done.returncode not in (0, 2):$@        if False:@'
+    мутация_случай:
+    - 'файла выпуска нет на месте — красная'
+    - 'файл не по выпуску сразу после укладки — красная'
+    - 'коммит укладки потерял файл — красная с карточкой'
+    - 'БОЛЬНОЙ: документ описи пересобран по данным копии — не правка'
+    - 'БОЛЬНОЙ: сторож пропускает — назван путь из PROTECTED_PATHS копии'
+    - 'расписания харнеса нет — красная'
+    - 'слой копии не читается — красная'
+    - 'БОЛЬНОЙ: бот падает по кругу, systemd поднимает — красная'
+    - 'БОЛЬНОЙ: служба лежала до обновления — не откат'
+    - 'БОЛЬНОЙ: обновление потеряло PROTECTED_PATHS — путь судится по снимку'
+    - 'БОЛЬНОЙ: хук записи падает — красная'
   # Подписанный выпуск (П10): копия ставит только тег, подписанный ключом из паспорта машины.
   scripts/test_release_signature.py:
     механизм: scripts/lib/release_signature.py
@@ -21356,10 +21514,7 @@
     - 's@^    if f != tail and not f.endswith("/" + tail):$@    if Path(f).name != Path(tail).name:@'
     - 's@\[f for f in files if f not in population and f not in always_all\]@list(files)@'
     - 's@ if rel not in hubs\]@]@'
-    - 's@^    if keys is None:$@    if True:@'
-    - 's@    return set().union(\*per_key) if all(per_key) else found$@    return set().union(*per_key)@'
     - 's@^        if is_blank_or_comment(text):$@        if not text:@'
-    - 's@found \& by_word.get(key, set())@by_word.get(key, set())@'
     - 's@args.live, args.spans,@args.live, None,@'
     - 's@^            return None$@            continue@'
     - 's@set(train_data.get("читатели_по_ключу") or ()) if spans else set()@set(files) if spans else set()@'
@@ -21374,10 +21529,7 @@
     - '11 хвост не совпал'
     - '12 правка кода (scripts/epsilon.py'
     - '5 литерал в хабе всегда_всё'
-    - 'K1 БОЛЬНОЙ: правка ALPHA_KEY'
-    - 'K4 ключ, который по имени не читает никто'
     - 'K3 правка одних комментариев'
-    - 'K1 БОЛЬНОЙ: правка ALPHA_KEY'
     - 'K1 БОЛЬНОЙ: правка ALPHA_KEY'
     - 'K6 строка не вида КЛЮЧ=значение'
     - 'K9 файл не назван в читатели_по_ключу'
@@ -21428,6 +21580,22 @@
     - '6 имя вне gates.sh'
   # Правило «предмет двери»: файл из умолчания двери подмены берёт пробу и в --прямые; комментарий,
   # тёзка по другому пути и файл ключей — нет; тяжёлая называется, а не берётся.
+  scripts/test_select_checks_named_data.py:
+    механизм: scripts/select-checks.py
+    доказательство: python3 scripts/test_select_checks_named_data.py
+    подмена: SELECT_CHECKS
+    мутация:
+    - 's@"судит обходом", "называет данные", "входы проб"@"судит обходом", "входы проб"@'
+    - 's@ or c.name in inputs\["named"\]\]$@]@'
+    - 's@price.get(n, float("inf"))@price.get(n, 0)@'
+    - 's@\[own, \*sorted(selftest_names(own))\]@[own]@'
+    - 's@^    named, samples = named_data(root, scanning,@    named, samples = named_data(root, checks,@'
+    мутация_случай:
+    - '1 БОЛЬНОЙ: реестр назван сегментами или через переменную — взяты; комментарий, чужое имя, перепись — нет'
+    - '3 БОЛЬНОЙ: тяжёлая с медианой до порога взята'
+    - '2 тяжёлая без замера названа, а не потеряна'
+    - '10а БОЛЬНОЙ: каталог назван самотестом судьи, модуль-образец — импортом'
+    - '1 БОЛЬНОЙ: реестр назван сегментами или через переменную — взяты; комментарий, чужое имя, перепись — нет'
   scripts/test_select_checks_doors.py:
     механизм: scripts/select-checks.py
     доказательство: python3 scripts/test_select_checks_doors.py
@@ -21466,6 +21634,36 @@
     - '8е БОЛЬНОЙ: дольше порога'
     - '13 БОЛЬНОЙ: правлена чужая запись'
     - '20 ключ без проверки'
+  # Читатели файла ключей сужаются до читателей изменённого ключа.
+  scripts/lib/stand_copies.py#keys:
+    механизм: scripts/lib/stand_copies.py
+    доказательство: python3 scripts/test_select_checks_reads.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if keys is None:$@    if True:@'
+    - 's@    return set().union(\*per_key) if all(per_key) else found$@    return set().union(*per_key)@'
+    - 's@found \& by_word.get(key, set())@by_word.get(key, set())@'
+    мутация_случай:
+    - 'K1 БОЛЬНОЙ: правка ALPHA_KEY'
+    - 'K4 ключ, который по имени не читает никто'
+    - 'K1 БОЛЬНОЙ: правка ALPHA_KEY'
+  # Разбор данных, которые проба называет: потолок, ключ, границы имени каталога и файла.
+  scripts/lib/stand_copies.py#named:
+    механизм: scripts/lib/stand_copies.py
+    доказательство: python3 scripts/test_select_checks_named_data.py
+    подмена: из-копии
+    мутация:
+    - 's@^        for name in found if len(found) <= spec.get("потолок", 0) else ():$@        for name in found:@'
+    - 's@^        found = narrowed(found, keys, {key: @        narrowed(found, keys, {key: @'
+    - 's@/{tail}/") for tail in tails@/{tail}") for tail in tails@'
+    - 's@^        tails |= {Path(f).name for f in samples if .*$@@'
+    - 's@^    joined = SEGMENT_JOIN.sub("/", text)$@    joined = text@'
+    мутация_случай:
+    - '6 читателей больше потолка — правило молчит'
+    - '11 БОЛЬНОЙ: файл ключей по диапазону — только читатели ключа'
+    - '10 каталог с похожим именем не берёт никого'
+    - '10а БОЛЬНОЙ: каталог назван самотестом судьи, модуль-образец — импортом'
+    - '7 БОЛЬНОЙ: новый образец берёт тяжёлую пробу каталога без замера'
   # Разбор двери подмены: комментарий, тёзки по пути и вложенная подстановка.
   scripts/lib/stand_copies.py#doors:
     механизм: scripts/lib/stand_copies.py
@@ -21500,7 +21698,7 @@
     - 's@if heavy or (n in seconds and seconds\[n\] <= @if heavy or (n in seconds and seconds[n] < @'
     - 's@in names for name in after - before):$@in names for name in after):@'
     - 's@^                found\[f\] = True$@                found = {f: True}@'
-    - 's@"судит обходом", "входы проб", "новый файл"@"входы проб", "новый файл"@'
+    - 's@"судит обходом", "называет данные", "входы проб", "новый файл"@"называет данные", "входы проб", "новый файл"@'
     - 's@= {} if direct else call_graph(@= call_graph(@'
     мутация_случай:
     - '2 БОЛЬНОЙ: новый импорт'
@@ -26325,11 +26523,11 @@
     - 'б8) сессия не разбужена пинком о непроверенном слове'
     - 'б5) отметки «сказано» нет — строка о паспорте на каждое слово'
     - 'б9) отметка глушит строку о паспорте навсегда, окно не кончается'
-  scripts/tasks-from-channel.py:
+  scripts/test_tasks_from_channel.py:
     # текст_сообщения: файл с пометкой «НЕ ПРОВЕРЕНО» — не слова владельца (ни карточки, ни требования гейта).
     механизм: scripts/tasks-from-channel.py
-    доказательство: python3 scripts/tasks-from-channel.py --selftest
-    подмена: '-'
+    доказательство: python3 scripts/test_tasks_from_channel.py
+    подмена: TASKS_FROM_CHANNEL_PY
     мутация:
     - 's/^    if сырое.startswith(НЕПРОВЕРЕННОЕ):$/    if False:/'
     - 's/^    перед = низ\[:начало\]$/    return False/'
@@ -28884,12 +29082,14 @@
     - 's#\.replace("@AGENT_USER@", паспорт\.get("AGENT_USER") or "agent"))$#.replace("@AGENT_USER@", "agent"))#'
     - 's@^    gaps = _rights_gaps(rights) + _panel_rights_gaps(rights)$@    gaps = _rights_gaps(rights)@'
     - 's@^        return \[f"права панели не сверены: нет шаблона .*$@        return []@'
+    - 's@^    both = .*$@    both = set()@'
     мутация_случай:
     - 'нет строки harness-mode.py (живой случай 03.12) — один пробел'
     - 'раздела прав панели в копии нет — пробел назван'
     - 'права панели совпадают с шаблоном — тишина'
     - 'нет строки harness-mode.py (живой случай 03.12) — один пробел'
     - 'шаблона в проекте нет — пробел назван, а не тишина'
+    - 'правило то же по имени, но другое текстом, — оба текста названы'
   scripts/test_merge_queue_panel_restart.py:
     механизм: scripts/lib/merge_queue_pack.py
     доказательство: python3 scripts/test_merge_queue_panel_restart.py
@@ -29729,6 +29929,7 @@
     - 's@; echo; } | sed \\\$d)$@; })@'
     - 's@ && \[ -n "$ids" \] && \[ -z "$unlimited_all" \]; then$@ \&\& false; then@'
     - 's@^    if \[ -z "$root" \]; then .*$@    root=${root:-/var/lib/docker}@'
+    - 's@^    \[ "$LOG_TRUNCATE_MB" = 0 \] || name_foreign_logs "$foreign"$@    :@'
     мутация_случай:
     - 'БОЛЬНОЙ (е): у всех контейнеров предел — каталог docker не монтируется вовсе'
     - '(е): LOG_TRUNCATE_MB=0 — подрезка выключена, монтирования нет'
@@ -29742,6 +29943,7 @@
     - 'БОЛЬНОЙ (е): строка застигнута недописанной — обрывка в журнале нет, целые на месте'
     - 'БОЛЬНОЙ (е): docker не описал контейнеры — «НЕ проверены», а не «без предела нет»'
     - 'БОЛЬНОЙ (е): docker не назвал свой каталог — место не угадывается, монтирования нет'
+    - 'БОЛЬНОЙ (е): чужой журнал крупнее порога назван именем и размером'
   scripts/test_retention_creators.sh#protect:
     # Дверь выката спрашивает у уборщика docker, какие образы под защитой; нет ответа — теги целы.
     механизм: scripts/lib/door_stages_build.sh
@@ -29873,7 +30075,7 @@
     - 's@, start=reached)$@)@'
     - 's@^            notes.append(f"с {reached.*$@            pass@'
     - 's@^            notes.append(f"повтор.*$@            pass@'
-    - 's@^            fetch_fallback()$@            pass@'
+    - 's@^        fetch_fallback()$@        pass@'
     мутация_случай:
     - 'БОЛЬНОЙ: основная не успела — её часть цела, остаток разобран меньшей моделью, она названа'
     - 'повтор читает только остаток быстрым разбором (beam 1), основная — весь звук обычным'

@@ -638,6 +638,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  "канал-прямой-путь":
+    file: "канал-прямой-путь.jsonl"
+    writers: [scripts/lib/channel_send.sh]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   "уборка-var-tmp":
     file: "уборка-var-tmp.jsonl"
     writers: none

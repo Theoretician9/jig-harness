@@ -123,18 +123,28 @@ def card_texts(cfg: Settings, path: str, blob: str, accepted_by: str) -> tuple[s
 
 
 # Отчёт установки копии (update.py _report_install): имя «…-report-<время>-ok.md» и в блоке
-# YAML строка итога. «встало» — поставлено чисто: сообщение, а не работа.
+# YAML строка итога. «встало» — поставлено чисто: сообщение, а не работа. «частично» — тоже
+# сообщение, если новых красных и беды нет, укладка закоммичена, а хвост досмотрен: остальное в нём — root-часть
+# и красные хвоста, чья давность неизвестна.
 CLEAN_REPORT_NAME = re.compile(r"-report-\d{6}-ok\.md$")
 CLEAN_REPORT_VERDICT = re.compile(r"^итог: встало$", re.M)
+QUIET_REPORT_LINES = tuple(re.compile(rf"^{line}$", re.M) for line in
+                           ("итог: частично", "беда: null", r"новые красные: \[\]"))
+LAYOUT_NOT_COMMITTED = re.compile(r"^  ок: false$", re.M)
+# Хвост проверок сорван или оборван (tail_unfinished в updater_after_layout.py): «новых красных нет» значит «не досмотрели».
+TAIL_UNFINISHED = re.compile(r"^(?:хвост: (?:нет итога|выбор не получен)$|'хвост: не успели':)", re.M)
 
 
 def card_status(path: str, body: bytes) -> tuple[str, str]:
-    """(статус, причина) карточки записи. Чистый отчёт установки — беклог с причиной, иначе
-    работа. Судят имя И поле итога: «-ok» в имени значит «поставлено», а частичная
-    постановка (красные, коммит укладки) — тоже «-ok». Тело только сверяется с образцом
-    и нигде не выводится."""
-    if CLEAN_REPORT_NAME.search(path) and CLEAN_REPORT_VERDICT.search(body.decode(errors="replace")):
+    """(статус, причина) карточки записи. Отчёт об успешной установке — беклог с причиной, иначе
+    работа. Судят имя И поля отчёта: «-ok» в имени значит «поставлено», а не «без новых красных».
+    Тело только сверяется с образцом и нигде не выводится."""
+    text = body.decode(errors="replace") if CLEAN_REPORT_NAME.search(path) else ""
+    if CLEAN_REPORT_VERDICT.search(text):
         return "беклог", "отчёт установки копии: итог «встало» — сообщение об успехе, не работа"
+    unfinished = LAYOUT_NOT_COMMITTED.search(text) or TAIL_UNFINISHED.search(text)
+    if all(line.search(text) for line in QUIET_REPORT_LINES) and not unfinished:
+        return "беклог", "отчёт установки копии: версия встала, новых красных нет — сообщение, не работа"
     return "plan", ""
 
 

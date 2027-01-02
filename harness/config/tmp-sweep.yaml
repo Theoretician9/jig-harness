@@ -37,6 +37,7 @@
   - "docker-calls-"
   - "external-callers-"
   - "proba-voice-worker-"
+  - "proba-speech-"
   - "alert-task-probe-"
   - "self-sensors-probe-"
   - "hackathon-probe-"
@@ -555,6 +556,8 @@
 # install.conf/harness.conf, класс с пустым ключом пропускается. «выключатель» — ключ уборки места:
 # не 1 — решение «ждёт слова», а не «убираю». Вложенное место вычитается из объемлющего: тома и слои
 # сборки docker уборка не трогает (решение владельца), поэтому у них свои строки.
+# `$DOCKER_ROOT` и `$CONTAINERD_ROOT` называет сам docker (scripts/lib/disk_owners.py, docker_places).
+# Образы убирает только дверь docker (docker-sweep.py): каталог хранилища не удаляется никогда.
 "опись":
   - {"путь": "/tmp", "класс": "/tmp", "чьё": "пробы и сессии", "решение": "убираю", "выключатель": "TMP_SWEEP_ENABLED"}
   # Каталоги прогонов ворот и проб: убитый прогон оставляет сотни мегабайт, и в строке «/tmp» их не видно.
@@ -565,12 +568,16 @@
   # Стенды харнеса (retention.yaml, вид «стенд») идут отдельной строкой и отсюда вычитаются.
   - {"путь": "/var/tmp", "класс": "/var/tmp, не объявлено", "чьё": "помощники и люди", "решение": "ждёт слова"}
   - {"путь": "/var/cache/apt/archives", "класс": "кеш apt", "чьё": "система", "решение": "ждёт слова"}
-  - {"путь": "/var/lib/docker", "класс": "образы docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_SWEEP_ENABLED"}
-  - {"путь": "/var/lib/docker/volumes", "класс": "тома docker", "чьё": "docker", "решение": "ждёт слова"}
-  - {"путь": "/var/lib/docker/buildkit", "класс": "слои сборки docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_CACHE_SWEEP_ENABLED"}
+  - {"путь": "$DOCKER_ROOT", "класс": "образы docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_SWEEP_ENABLED"}
+  - {"путь": "$CONTAINERD_ROOT", "класс": "образы docker (containerd)", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_SWEEP_ENABLED"}
+  - {"путь": "$DOCKER_ROOT/volumes", "класс": "тома docker", "чьё": "docker", "решение": "ждёт слова"}
+  - {"путь": "$DOCKER_ROOT/buildkit", "класс": "слои сборки docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_CACHE_SWEEP_ENABLED"}
   - {"путь": "/var/log/journal", "класс": "системный журнал", "чьё": "система", "решение": "ждёт слова"}
   - {"путь": "$LOG_DIR", "класс": "журналы харнеса", "чьё": "харнес", "решение": "хозяин disk-cleanup"}
   - {"путь": "$BACKUP_DIR", "класс": "ночные копии", "чьё": "харнес", "решение": "хозяин backup.sh"}
+# Каталоги проекта, {путь, чьё}: копия называет их в tmp-sweep.local.yaml каталога ключа COPY_LAYER_DIR. Опись
+# их подписывает и не советует удалять ни их, ни каталог вокруг; в пакете список пуст.
+"свои_места": []
 # Чьё место на диске (scripts/disk-owners.py): опись вне известных мест и советы владельцу. «*» — часть
 # одного имени, `$КЛЮЧ` — из install.conf/harness.conf. Продукт узнаётся ещё по PRODUCT_DIR, PROTECTED_PROJECTS
 # и PROTECTED_PATHS. Чего здесь нет, то «не знаю», и только о таком опись вправе посоветовать «удалить».
@@ -585,7 +592,8 @@
   # Рабочие каталоги сессий: доказать, что их содержимое восстановимо, нельзя, поэтому только кнопка.
   "сессии": "/tmp/claude-*/*/*"
   "не_меняли_дней_у": {"сессии": 7, "черновики помощников": 7, "безымянный том": 14}
-  # Сколько новейших копий каждого рода остаётся, когда опись советует удалить старые. Сама ничего не удаляет.
+  # Запас кнопки: меньше стольких новейших она не оставит. Сколько держит уборка — ключи BACKUP_*_KEEP и
+  # BACKUP_KEEP_DAYS в harness.conf: больше — кнопка берёт их число, и обещает она всегда его.
   "копий_оставить": {"ночные": 7, "перед выкатом": 2, "перед обновлением": 3}
   # Живое ничьё место крупнее этого раскладывается на записи: внутри бывают сотни каталогов закрытых смен.
   "делить_от_гб": 10
@@ -593,7 +601,7 @@
   "ветви": ["/", "/home", "/home/*", "/root", "/srv", "/opt", "/mnt", "/data", "/var", "/var/lib", "/var/www", "$BACKUP_DIR"]
   "хозяева":
     "база": ["/var/lib/postgres*", "/var/lib/pgsql", "/var/lib/mysql*", "/var/lib/mariadb", "/var/lib/mongo*", "/var/lib/redis*", "/var/lib/clickhouse*", "/var/lib/elasticsearch", "/var/lib/influxdb*"]
-    "docker": ["/var/lib/docker", "/var/lib/containerd", "/var/lib/containers"]
+    "docker": ["$DOCKER_ROOT", "$CONTAINERD_ROOT", "/var/lib/docker", "/var/lib/containerd", "/var/lib/containers"]
     "копии": ["$BACKUP_DIR"]
     "харнес": ["$PROJECT_DIR", "$LOG_DIR", "$HEARTBEAT_DIR", "$SECRETS_DIR", "$PANEL_STATE_DIR", "$STARTER_DIR", "$PUBLIC_BUILD_DIR", "/home/$AGENT_USER/gates-snapshots", "/var/lib/runner.img", "/etc/harness"]
     "сессии": ["/tmp/claude-*/*/*"]

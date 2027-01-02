@@ -85,6 +85,10 @@ def discover(root: Path) -> tuple[dict[str, str], dict[str, str]]:
             except SyntaxError:   # о битом файле говорит проверка синтаксиса, прочие гейты обязаны дойти
                 continue
 
+    # Часть сама не точка входа: она подключает и общие библиотеки, и хвост её имени бывает началом их имён.
+    shell = {entry: mask for entry, mask in shell.items()
+             if not any(Path(entry).match(other) for other in shell.values() if other)}
+
     def ordered(found: dict) -> dict[str, str]:
         rank = {entry: number for number, entry in enumerate(ORDER)}
         return {entry: found[entry] for entry in sorted(found, key=lambda e: (rank.get(e, len(ORDER)), e)) if found[entry]}

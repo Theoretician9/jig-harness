@@ -14,9 +14,9 @@
 small, CPU, int8.
 
 Запуск:
-    transcribe_voice.py <файл.oga|.ogg|.mp3|.m4a|.wav>
+    transcribe_voice.py <файл.oga|.ogg|.mp3|.m4a|.wav> [--note-file <файл>]
     transcribe_voice.py --selftest
-    transcribe_voice.py --fetch-model
+    transcribe_voice.py --fetch-model [whisper]
 
 Модель качается отдельной командой `--fetch-model` и ВНЕ предела памяти: при
 первой расшифровке whisper качает её сам, и под ulimit -v обработчика скачивание
@@ -28,6 +28,12 @@ small, CPU, int8.
 Срок вышел — повтор меньшей моделью (ключ VOICE_FALLBACK_MODEL): текст с ошибками полезнее
 обрывка. Она читает только остаток после разобранного основной; её часть названа в пометке.
 
+Моделей две, выбирает ключ VOICE_ENGINE: whisper либо gigaam (файлы — lib/speech_model.py, расшифровка —
+lib/speech_recognizer.py в том же venv). При gigaam whisper остаётся запасным: любая беда GigaAM — и звук, с места
+остановки, разбирает он; кусок с речью, где она не услышала слов, он перечитывает. Словарь терминов правит только
+текст GigaAM. Качает её лишь --fetch-model; голосовое ждёт один whisper (--fetch-model whisper). Кто расшифровал и почему не основная,
+знает служебная пометка — файл --note-file. В вывод она не идёт: его целиком получает владелец.
+
 Печатает расшифровку в stdout. Код возврата: 0 — расшифровано, 1 — нечем
 (контур не установлен), 2 — беда с файлом.
 """
@@ -38,10 +44,18 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 import config as конф                                     # noqa: E402
+import speech_model                                       # noqa: E402
+import speech_terms                                       # noqa: E402
 
 VENV = os.environ.get("VOICE_VENV") or os.path.join(конф.конфиг()["STATE_DIR"], "voice", "venv")
 PYTHON = os.path.join(VENV, "bin", "python")
 МОДЕЛЬ = os.environ.get("VOICE_MODEL") or конф.конфиг(конф.путь_harness_conf()).get("VOICE_MODEL") or "small"
+# Каталог голосовых: рядом с venv лежат и файлы модели GigaAM.
+VOICE_DIR = os.path.dirname(VENV)
+RECOGNIZER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "speech_recognizer.py")
+RECOGNIZER_NAME = "GigaAM"
+# Больше потоков не ускоряют модель, а ядра отнимают.
+RECOGNIZER_THREADS = min(4, os.cpu_count() or 1)
 # Предел фонового скачивания меньшей модели.
 FALLBACK_FETCH_SEC = 1800
 # Внутренний код «срок вышел»: наружу скрипт отдаёт только 0, 1 и 2.
@@ -53,10 +67,10 @@ TIMED_OUT = 3
 import sys, json
 from faster_whisper import WhisperModel, decode_audio
 путь, модель_имя, vad, быстро = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4] == "1"
-начало = float(sys.argv[5])
+начало, конец = float(sys.argv[5]), float(sys.argv[6])
 модель = WhisperModel(модель_имя, device="cpu", compute_type="int8")
 # Режется сам звук: clip_timestamps у whisper выключает VAD.
-звук = decode_audio(путь)[int(начало * 16000):] if начало else путь
+звук = decode_audio(путь)[int(начало * 16000):int(конец * 16000) or None] if начало or конец else путь
 отрезки, инфо = модель.transcribe(звук, language="ru", vad_filter=vad,
                                  **({"beam_size": 1, "temperature": 0} if быстро else {}))
 # Отрезки считаются по мере чтения: каждый уходит сразу, и вышедший срок не отнимает готовое.
@@ -80,6 +94,15 @@ except Exception:
         raise
     print(download_model(имя))
 '''
+
+
+def setting(key: str) -> str:
+    """Ключ harness.conf; окружение старше файла."""
+    return os.environ.get(key) or конф.конфиг(конф.путь_harness_conf()).get(key) or ""
+
+
+def with_recognizer() -> bool:
+    return setting("VOICE_ENGINE") == "gigaam"
 
 
 def нет_контура() -> tuple[int, str]:
@@ -130,8 +153,8 @@ def потолок_расшифровки(нагрузка: float | None = None,
 
 
 def join_segments(output: str) -> dict:
-    """Строки работы → {"текст", "секунд", "до"}. Последняя строка может быть оборвана — пропускаем."""
-    answer = {"текст": "", "секунд": None, "до": 0}
+    """Строки работы → {"текст", "секунд", "до", "куски"}. Последняя строка может быть оборвана — пропускаем."""
+    answer = {"текст": "", "секунд": None, "до": 0, "куски": []}
     for line in output.splitlines():
         try:
             part = json.loads(line)
@@ -140,22 +163,75 @@ def join_segments(output: str) -> dict:
         if not isinstance(part, dict):
             continue
         text = f"{answer['текст']} {part.get('текст', '')}".strip()
-        answer = {**answer, **part, "текст": text}
+        answer = {**answer, **part, "текст": text, "куски": answer["куски"] + [part] * ("текст" in part)}
     return answer
 
 
 def прогнать(путь: str, vad: bool, имя: str = МОДЕЛЬ, fast: bool = False,
-             start: float = 0) -> tuple[int, dict | str]:
+             start: float = 0, end: float = 0) -> tuple[int, dict | str]:
     """(0, ответ работы), (TIMED_OUT, разобранная часть и её "срок") либо (код, причина отказа)."""
+    return run_work([PYTHON, "-c", РАБОТА, путь, имя, "1" if vad else "0", "1" if fast else "0", str(start), str(end)])
+
+
+def recognize(путь: str, vad: bool = True) -> tuple[int, dict | str]:
+    """Расшифровка моделью GigaAM; ответ того же вида, что у прогнать."""
+    if problem := speech_model.problem(VOICE_DIR):
+        return 2, problem
+    return run_work([PYTHON, RECOGNIZER, путь, str(speech_model.folder(VOICE_DIR)),
+                     str(RECOGNIZER_THREADS), "1" if vad else "0"])
+
+
+def at_engine(step, failed):
+    """Граница GigaAM: исключение любого вида — причина словами, а не конец расшифровки: дальше работает whisper."""
+    try:
+        return step()
+    except Exception as error:                                # noqa: BLE001
+        return failed(f"{type(error).__name__}: {error}")
+
+
+def merged_gaps(parts: list[dict]) -> list[dict]:
+    """Соседние куски без слов — один промежуток."""
+    merged = []
+    for part in parts:
+        if merged and not part["текст"] and not merged[-1]["текст"]:
+            merged[-1] = {**merged[-1], "до": part["до"]}
+        else:
+            merged.append(part)
+    return merged
+
+
+def reread(путь: str, gap: dict) -> tuple[str, str]:
+    """(текст, пометка) куска, где речь есть, а слов GigaAM не дала: молча его терять нельзя."""
+    start, end = gap["от"], gap["до"]
+    код, ответ = прогнать(путь, vad=True, start=start, end=end)
+    if код == 0 and ответ["текст"]:
+        return ответ["текст"], f"с {start:g} по {end:g} с расшифровал whisper {МОДЕЛЬ}"
+    return f"[неразборчиво, {end - start:.0f} с]", f"с {start:g} по {end:g} с слов не разобрала ни одна модель"
+
+
+def recognized(путь: str) -> tuple[int, dict | str, list[str]]:
+    """Расшифровка GigaAM с исправленными терминами и перечитанными пустыми кусками: (код, ответ, пометки)."""
+    код, ответ = recognize(путь)
+    if isinstance(ответ, str) or not ответ["текст"]:
+        return код, ответ, []
+    terms, notes = speech_terms.load(setting("VOICE_TERMS_LOCAL"))
+    texts = []
+    for part in merged_gaps(ответ["куски"]):
+        text, note = (speech_terms.fix(part["текст"], terms), "") if part["текст"] else reread(путь, part)
+        texts.append(text)
+        notes += [note] * bool(note)
+    if speech_terms.DOUBTFUL.search(" ".join(texts)):
+        notes.append("числа вида «1 и 8» стоит сверить со звуком: возможно, это дробь")
+    return код, {**ответ, "текст": " ".join(texts)}, notes
+
+
+def run_work(command: list[str]) -> tuple[int, dict | str]:
+    """Работа в venv голосовых под сроком расшифровки."""
     потолок_сек = потолок_расшифровки()
-    if not os.path.exists(путь):
-        return 2, f"файла нет: {путь}"
     if not os.path.exists(PYTHON):
         return нет_контура()
     try:
-        p = subprocess.run([PYTHON, "-c", РАБОТА, путь, имя, "1" if vad else "0",
-                            "1" if fast else "0", str(start)],
-                           capture_output=True, text=True, timeout=потолок_сек)
+        p = subprocess.run(command, capture_output=True, text=True, timeout=потолок_сек)
     except subprocess.TimeoutExpired as e:
         return TIMED_OUT, {**join_segments((e.stdout or b"").decode("utf-8", "replace")), "срок": потолок_сек}
     if p.returncode != 0:
@@ -200,25 +276,52 @@ def after_timeout(путь: str, partial: dict) -> tuple[int, str]:
                f"остальное — в аудио] {text}")
 
 
-def расшифровать(путь: str) -> tuple[int, str]:
-    """(код возврата, текст либо причина отказа)."""
-    код, ответ = прогнать(путь, vad=True)
+def whisper_text(путь: str, head: dict) -> tuple[int, str]:
+    """Расшифровка whisper. head — разобранное до него: whisper берёт звук с этого места."""
+    код, ответ = прогнать(путь, vad=True, start=head["до"])
+    if isinstance(ответ, str) or код == 0 and not ответ["текст"]:
+        if head["текст"]:
+            return 0, f"[расшифровано {head['до']:g} с из {head['секунд']:g} с; остальное — в аудио] {head['текст']}"
+    if isinstance(ответ, str):
+        return код, ответ
+    ответ = {**ответ, "текст": f"{head['текст']} {ответ['текст']}".strip(), "до": max(head["до"], ответ["до"]),
+             "секунд": ответ["секунд"] or head["секунд"]}
     if код == TIMED_OUT:
         return after_timeout(путь, ответ)
-    if код != 0:
-        return код, ответ
-    текст = ответ.get("текст") or ""
-    if not текст:
+    if not ответ["текст"]:
         # Пустая расшифровка — не успех: владелец сказал что-то, а мы молчим.
         return 2, f"расшифровка пуста ({ответ.get('секунд')} с аудио) — тишина или чужой язык"
-    return 0, текст
+    return 0, ответ["текст"]
+
+
+def failure_reason(код: int, ответ: dict | str) -> str:
+    """Почему основная модель не довела дело до текста."""
+    if код == TIMED_OUT:
+        return f"не уложилась в {ответ['срок']} с, разобрано {ответ['до']:g} с"
+    return last_line(ответ) if isinstance(ответ, str) else "не услышала слов"
+
+
+def расшифровать(путь: str) -> tuple[int, str, str]:
+    """(код возврата, текст либо причина отказа, служебная пометка смене)."""
+    if not os.path.exists(путь):
+        return 2, f"файла нет: {путь}", ""
+    if not with_recognizer():
+        return *whisper_text(путь, join_segments("")), ""
+    код, ответ, notes = at_engine(lambda: recognized(путь), lambda why: (2, why, []))
+    heard = isinstance(ответ, dict) and bool(ответ["текст"])
+    if код == 0 and heard:
+        return 0, ответ["текст"], "; ".join([f"расшифровал {RECOGNIZER_NAME}", *notes])
+    reason = f"{RECOGNIZER_NAME} не справилась: {failure_reason(код, ответ)}"
+    # Слов нет — whisper слушает звук с начала.
+    код, текст = whisper_text(путь, ответ if heard else join_segments(""))
+    return код, текст, "; ".join([f"расшифровал whisper {МОДЕЛЬ}", reason, *notes])
 
 
 def самотест() -> int:
     """Проверяет контур на СВОЁМ файле: синтезировать речь нечем, поэтому
     доказательство — что контур установлен и отвечает на настоящем аудио."""
     ok = True
-    код, ответ = расшифровать("/заведомо/нет/такого.oga")
+    код, ответ, _ = расшифровать("/заведомо/нет/такого.oga")
     if код == 2 and "файла нет" in ответ:
         print("  ок    БОЛЬНОЙ СЛУЧАЙ: файла нет — отказ, а не молчание")
     else:
@@ -233,6 +336,11 @@ def самотест() -> int:
     else:
         print(f"  ПЛОХО модели {МОДЕЛЬ} нет в кэше — скачать: transcribe_voice.py --fetch-model ({ответ[-200:]})")
         ok = False
+    if with_recognizer():
+        problem = at_engine(lambda: speech_model.problem(VOICE_DIR), str)
+        print(f"  ПЛОХО {RECOGNIZER_NAME} включена, но не готова: {problem}" if problem
+              else f"  ок    {RECOGNIZER_NAME} готова: {speech_model.folder(VOICE_DIR)}")
+        ok = ok and not problem
     if ok:
         ok = пробный_звук()
     print("САМОТЕСТ %s: 4 пути, первым — больной случай"
@@ -256,6 +364,8 @@ def пробный_звук() -> bool:
             w.writeframes(b"".join(int(8000 * ((i // 18) % 2 * 2 - 1)).to_bytes(2, "little", signed=True)
                                    for i in range(16000 * 3)))
         код, ответ = прогнать(путь, vad=False)
+        if код == 0 and with_recognizer():
+            код, ответ = recognize(путь, vad=False)
     if код == 0:
         print(f"  ок    пробный звук расшифрован {предел}")
         return True
@@ -263,20 +373,35 @@ def пробный_звук() -> bool:
     return False
 
 
+def fetch_models(spare_only: bool) -> int:
+    """Whisper нужен всегда: он запасной. Без GigaAM голосовые идут на нём, поэтому её отказ — не отказ команды.
+    spare_only — перед голосовым: медленный источник GigaAM держал бы его до получаса."""
+    код, ответ = модель("скачать")
+    print(ответ)
+    if код == 0:
+        fetch_fallback()
+    if spare_only or not with_recognizer():
+        return код
+    if problem := at_engine(lambda: speech_model.fetch(VOICE_DIR, setting("VOICE_MODEL_URL")), str):
+        print(f"{RECOGNIZER_NAME} не готова: {problem}; работает whisper {МОДЕЛЬ}")
+        return код
+    print(f"{RECOGNIZER_NAME} готова: {speech_model.folder(VOICE_DIR)}")
+    return 0
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
     if "--fetch-model" in sys.argv:
-        код, ответ = модель("скачать")
-        print(ответ)
-        if код == 0:
-            fetch_fallback()
-        return код
+        return fetch_models(spare_only="whisper" in sys.argv[2:])
     if len(sys.argv) < 2:
         print("укажите путь к файлу голосового (.oga/.ogg/.mp3/.m4a/.wav)")
         return 2
-    код, ответ = расшифровать(sys.argv[1])
+    код, ответ, note = расшифровать(sys.argv[1])
     print(ответ)
+    if sys.argv[2:3] == ["--note-file"] and len(sys.argv) > 3:
+        with open(sys.argv[3], "w", encoding="utf-8") as out:
+            out.write(note)
     return код
 
 

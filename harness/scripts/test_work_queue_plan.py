@@ -268,9 +268,11 @@ def case_live_every_open_card_in_plan():
 REPORT = "находки/sample-35/2026-12-18-update-c2bcb38-report-055730-ok.md"
 
 
-def install_report(verdict: str) -> bytes:
+def install_report(verdict: str, trouble: str = "null", reds: str = "", committed: str = "", tail: str = "") -> bytes:
+    """reds и committed — значения полей «новые красные» и «ок» коммита укладки, tail — строки хвоста; пусто — поля нет."""
     return (f"# Отчёт установки: a → b, {verdict}\n\n```yaml\nотчёт-установки: 1\n"
-            f"итог: {verdict}\nбеда: null\n```\n").encode()
+            f"итог: {verdict}\nбеда: {trouble}\n" + (f"новые красные: {reds}\n" if reds else "")
+            + (f"коммит укладки:\n  ок: {committed}\n" if committed else "") + tail + "```\n").encode()
 
 
 def case_clean_install_report_backlog():
@@ -281,6 +283,18 @@ def case_clean_install_report_backlog():
                        (REPORT.replace("-ok.md", "-rollback.md"), install_report("встало")),
                        (REPORT.replace("report", "reds"), install_report("встало"))):
         assert evo.card_status(path, body) == ("plan", ""), (path, evo.card_status(path, body))
+    # Красные хвоста неизвестной давности и root-часть — не новая работа: о них копия пишет отдельно.
+    status, reason = evo.card_status(REPORT, install_report("частично", reds="[]", committed="true"))
+    assert status == "беклог" and "новых красных" in reason, (status, reason)
+    for body in (install_report("частично", reds="\n- ворота выката", committed="true"),
+                 install_report("частично", reds="[]", committed="false"),
+                 install_report("частично", trouble="диск полон", reds="[]", committed="true"),
+                 install_report("откат", reds="[]", committed="true"),
+                 # Хвост без полного вердикта: новые красные не найдены, потому что их не досмотрели.
+                 install_report("частично", reds="[]", committed="true", tail="хвост: нет итога\n"),
+                 install_report("частично", reds="[]", committed="true", tail="хвост: выбор не получен\n"),
+                 install_report("частично", reds="[]", committed="true", tail="хвост: без основы\n'хвост: не успели': проба\n")):
+        assert evo.card_status(REPORT, body) == ("plan", ""), (body.decode(), evo.card_status(REPORT, body))
     card = yaml.safe_load("lines:\n  - id: h\n    tasks:\n"
                           + evo.render_card("hr.evo-x", "evolution:" + REPORT, "? от sample-35: x", "с",
                                             "беклог", why))

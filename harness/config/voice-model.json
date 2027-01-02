@@ -1,0 +1,22 @@
+{
+  "$назначение": "Модель GigaAM для голосовых: файлы с sha256 и из чего собраны. Читает scripts/lib/speech_model.py; включает ключ VOICE_ENGINE.",
+  "имя": "gigaam-v4-int8",
+  "файлы": {
+    "encoder.onnx": "46963397c31d4698b661d7e29eeba747ba3d36eae884cbf6b81a9ba66786002f",
+    "decoder.onnx": "8d26c4ce3fb5cd30cabb4e8919263a2612e735c3a351666c2ee9de4a0aaa73b0",
+    "vad.onnx": "7220ee137e31dad0e75d01dbf5478896f59983ee5ea4159e18dd219e52f99ac8",
+    "vocab.json": "378b4f20614bff4a70560d1b2b434a78a4d2e38dca24b4a80d8765149acf061d"
+  },
+  "сборка": {
+    "лицензия": "MIT, Copyright (c) 2026 Giga",
+    "код": "https://github.com/salute-developers/GigaAM, коммит 323ca6982c2238f9a7dd728e769dce09e1bcb908",
+    "веса": {
+      "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/v4_rnnt.ckpt": "3b44d3f09af3619e5a36efa86debc2807158e077457d41f683b9155ca7bd5f19",
+      "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/vad.ckpt": "b0673c0184bc30c4839e6e878d1a9d70c86fa538a29e55b24c382ddcb9afb2bf",
+      "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/v4_rnnt_e2e_tokenizer.model": "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"
+    },
+    "инструменты": "torch 2.8.0+cpu, torchaudio 2.8.0, onnx 1.19.1, onnxruntime 1.23.2",
+    "как": "to_onnx для v4_rnnt и vad; encoder.onnx — энкодер после quantize_dynamic (QInt8, MatMul и Gemm); decoder.onnx — v4_rnnt_advance.onnx; vocab.json — куски слов из v4_rnnt_e2e_tokenizer.model по порядку номеров",
+    "когда": "2027-01-01"
+  }
+}

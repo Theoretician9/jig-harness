@@ -64,7 +64,7 @@ call_wrapper() {  # $1 = код двери; печатает «код обёрт
     # флагами судилась бы не та дверь.
     # LOG_DIR обязателен: без него `set -u` роняет обёртку на строке вложения,
     # и отказ двери «проходит» пробу, не дойдя до ветки, которую она судит.
-    DOOR_CODE="$1" PROJECT_DIR="$STAND/proekt" LOG_DIR="$STAND/zhurnal1" TG_CHAT_ID="$CHAT_STENDA" \
+    DOOR_CODE="$1" HARNESS_SCRIPTS="$HERE" HARNESS_CHANNEL_MUTE="" TG_API_BASE="http://127.0.0.1:9" PROJECT_DIR="$STAND/proekt" LOG_DIR="$STAND/zhurnal1" TG_CHAT_ID="$CHAT_STENDA" \
     TG_TOKEN_FILE="$STAND/klyuch" STAND_CURL_LOG="$CURL_LOG" \
     PATH="$STAND/bin:$PATH" \
         bash -c 'set -euo pipefail; say() { :; }; source "$1"; tg_send "весть стенда" --не-досылать' \
@@ -95,10 +95,10 @@ case_check "отказ правил (код 4) — обёртка готовил
 chmod -x "$STAND/proekt/scripts/tg_send.sh"
 case_check "двери нет (не исполняется) — запасной curl зовём" "0;1" "$(call_wrapper 0)"
 chmod +x "$STAND/proekt/scripts/tg_send.sh"
-# Прямой путь живёт ТОЛЬКО в обёртке: второй curl к Bot API в другом месте
+# Запасной путь — channel_send_direct библиотеки канала: свой curl к Bot API в другом месте
 # файла обходил бы и эту пробу, и дверь.
-case_check "адрес Bot API в файле сторожа только внутри обёртки" \
-    "$(grep -c 'api\.telegram\.org' "$WARDEN_TEXT")" "$(grep -c 'api\.telegram\.org' "$WRAPPER")"
+case_check "адреса Bot API в файле сторожа нет" \
+    0 "$(grep -c 'api\.telegram\.org' "$WARDEN_TEXT")"
 
 echo "── БОЛЬНОЙ СЛУЧАЙ: весть длиннее потолка двери уходит ВЛОЖЕНИЕМ через ту же дверь ──"
 # Отказ двери тексту — недоставка, а не повод её обойти; но и не молчание:

@@ -4,8 +4,9 @@
 Проба, которая копирует файлы ПОИМЁННО, судит их и всё, что они импортируют: новый импорт
 положенного файла в таком стенде отсутствует. Каталог целиком (`cp -r lib`, `*.py`) не в счёт:
 новый сосед приедет с ним сам. Список имён может прийти импортом из другого модуля (`from проба
-import COPIED`, `проба.COPIED`). Разбор статический, и не видны: имя, которое стенд получает доводом
-функции оболочки; копии, которые кладёт чужая функция или класс; список, пришедший через `import *`,
+import COPIED`, `проба.COPIED`), а копию оболочки может класть функция библиотеки, подключённой через
+source. Разбор статический, и не видны: имя, которое стенд получает доводом своей функции оболочки;
+копии, которые кладёт чужая функция или класс питона; список, пришедший через `import *`,
 относительный импорт (`from . import a`, `from .a import X`) или из пакета (`from lib import a`,
 `from lib.a import X`, `import lib.a`); список, присвоенный с аннотацией типа или через `+=`.
 """
@@ -23,6 +24,7 @@ SHELL_COPY = re.compile(r"(?m)(?:^|[;&|({]|\b(?:do|then|else)\b)\s*(?:cp|ln|inst
 SHELL_LOOP = re.compile(r"\bfor (\w+) in ([^;\n]+)")
 SHELL_VALUE = re.compile(r"""(?m)(?:^|[\s;])(\w+)=("[^"\n]*"|'[^'\n]*'|\S+)""")
 SHELL_VARIABLE = re.compile(r"\$\{?(\w+)")
+SHELL_FUNCTION = re.compile(r"(?ms)^(\w+)\(\)\s*\{(.*?)^\}")
 SHELL_SOURCE = re.compile(r"(?m)^\s*(?:source|\.)\s+(\S+)")
 REDIRECT = re.compile(r"\d?>\S*")
 PYTHON_IMPORT = re.compile(r"(?m)^\s*(?:from\s+(\w+)\s+import|import\s+([\w, ]+))")
@@ -39,6 +41,7 @@ PATH_KEEPERS = {"resolve", "absolute"}
 CODE_SUFFIXES = (".py", ".sh")
 STRING_LITERAL = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
 NOT_SIMPLE = re.compile(r"[\s{}$*<>%]")
+SEGMENT_JOIN = re.compile(r"""["']\s*/\s*["']""")
 LINE_INDENT = re.compile(r"\n([ \t]*)(?=\S)")
 # Умолчание двери подмены; внутри допустима одна вложенная `${…}`: `${X:-${DEMONS}/имя.sh}`.
 DOOR_DEFAULT = re.compile(r"\$\{\w+:-((?:[^{}\n]|\{[^{}\n]*\})+)\}")
@@ -69,6 +72,51 @@ def literal_tails(text: str) -> set:
     return tails
 
 
+def data_path_tails(text: str, folder: str) -> set:
+    """Что текст называет внутри каталога folder (его имя без пути): `folder/a/b.txt`, `"folder" / "a"`."""
+    joined = SEGMENT_JOIN.sub("/", text)
+    return {found.rstrip("./") for found in re.findall(rf"(?<![\w-]){re.escape(folder)}/([\w.-]+(?:/[\w.-]+)*)", joined)}
+
+
+def names_file(text: str, name: str) -> bool:
+    """Имя файла стоит в тексте целым словом пути."""
+    return name in text and re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text) is not None
+
+
+def narrowed(found: set, keys: set | None, by_word: dict) -> set:
+    """Читатели F, чей текст называет изменённый ключ. Ключ, который по имени не читает ни один
+    читатель, — снова все читатели: иначе правку такого ключа не судил бы никто."""
+    if keys is None:
+        return found
+    per_key = [found & by_word.get(key, set()) for key in keys]
+    return set().union(*per_key) if all(per_key) else found
+
+
+def named_data(texts: dict, owns: dict, files: list, keys_of: dict, spec: dict) -> tuple[dict, dict]:
+    """(реестры, образцы): имя проверки → файлы из files, которые называет её текст. spec — `данные_по_имени:`.
+    Реестр узнаётся по имени файла, если читателей не больше потолка; файл ключей (keys_of) сужается до
+    читателей изменённого ключа. Образец — по каталогу или имени, потолка нет; его читает и самотест:
+    `<механизм> --selftest` зовёт test_<имя> (owns: имя проверки → её файл и самотесты)."""
+    registries, samples = ([f for f in files if spec.get(key) and f.startswith(spec[key] + "/")]
+                           for key in ("реестры", "образцы"))
+    by_registry, by_sample = defaultdict(set), {}
+    for f in registries:
+        found = {name for name, paths in owns.items() if names_file(texts.get(paths[0], ""), Path(f).name)}
+        keys = keys_of.get(f)
+        found = narrowed(found, keys, {key: {name for name in found if re.search(rf"\b{key}\b", texts[owns[name][0]])}
+                                       for key in keys or ()})
+        for name in found if len(found) <= spec.get("потолок", 0) else ():
+            by_registry[name].add(f)
+    for name, paths in owns.items() if samples else ():
+        text = "\n".join(texts.get(path, "") for path in paths)
+        tails = data_path_tails(text, Path(spec["образцы"]).name)
+        tails |= {Path(f).name for f in samples if re.search(rf"(?m)^\s*import {re.escape(Path(f).stem)}\b", text)}
+        read = {f for f in samples if any(f"{f}/".startswith(f"{spec['образцы']}/{tail}/") for tail in tails)}
+        if read:
+            by_sample[name] = read
+    return dict(by_registry), by_sample
+
+
 def index_lines(text: str) -> dict:
     """Слово → строки, где оно стоит: форма вызова без имени файла не бывает, поэтому регулярки
     считаются только по строкам с именем, а не по всем парам файлов (минуты на живом дереве)."""
@@ -94,8 +142,20 @@ def may_copy(text: str) -> bool:
     return False
 
 
-def shell_copies(text: str) -> set:
-    """Имена файлов в источниках cp, ln и install: сами слова и значения их переменных."""
+def library_copies(text: str, library: str) -> set:
+    """Что кладут функции библиотеки, которые зовёт text: список в теле функции и имена в доводах вызова."""
+    found = set()
+    for function, body in SHELL_FUNCTION.findall(library):
+        calls = re.findall(rf"(?m)^\s*{function}\b([^;|&\n]*)", text)
+        put = shell_copies(body) if calls else set()
+        if put:
+            found |= put.union(*map(FILE_NAME.findall, calls))
+    return found
+
+
+def shell_copies(text: str, libraries: tuple = ()) -> set:
+    """Имена файлов в источниках cp, ln и install: сами слова и значения их переменных; libraries —
+    тексты подключённых библиотек, чьи функции кладут файлы за text."""
     text = text.replace("\\\n", " ")
     values = defaultdict(set)
     for variable, value in SHELL_VALUE.findall(text) + SHELL_LOOP.findall(text):
@@ -106,7 +166,7 @@ def shell_copies(text: str) -> set:
             found.update(FILE_NAME.findall(SHELL_VARIABLE.sub("", source)))
             for variable in SHELL_VARIABLE.findall(source):
                 found |= values[variable]
-    return found
+    return found.union(*(library_copies(text, library) for library in libraries))
 
 
 def door_paths(text: str) -> set:
@@ -488,7 +548,8 @@ def stand_subjects(texts: dict, probes: set, files: list, tree: list, source, im
 
     def copied_names(probe: str) -> set:
         if probe.endswith(".sh"):
-            return shell_copies(texts[probe])
+            return shell_copies(texts[probe], tuple(texts[near] for name in imports[probe]
+                                                    for near in nearest(name, probe, twins) if near in texts))
         names = parsed(probe) if may_copy(texts[probe]) else None
         return python_copies(names) if names else set()
 

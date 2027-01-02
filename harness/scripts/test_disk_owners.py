@@ -83,12 +83,14 @@ class Stand:
 case " $* " in *" cat "*" /etc/"*|*" cat /home/"*/.config/*|*" cat /lib/"*) exec /bin/cat '{self.dir}/services' ;; esac
 exec "$@"''' if given else "echo 'sudo: a password is required' >&2; exit 1")
 
-    def docker(self, volumes: tuple = (), mounts: tuple = (), broken: bool = False) -> None:
+    def docker(self, volumes: tuple = (), mounts: tuple = (), broken: bool = False,
+               info: str = "/var/lib/docker\\t[]") -> None:
         listed = "".join(f"{name}\\n" for name in volumes)
         inspected = "".join(f"{name}\\t{self.volumes}/{name}/_data\\n" for name in volumes)
         executable(self.bin / "docker", f'''echo "$*" >> '{self.dir}/docker.log'
 {"exit 1" if broken else ""}
 case "$*" in
+  info*) printf '{info}\n' ;;
   *"volume ls"*) printf '{listed}' ;;
   *"volume inspect"*) printf '{inspected}' ;;
   *"ps -aq"*) printf 'c1\\n' ;;
@@ -737,11 +739,165 @@ def quiet_reader(stand: Stand) -> None:
         check(f"БОЛЬНОЙ: {name} называет место — не советуется", "настройках" in stand.why(place), stand.report())
 
 
+def docker_keeps_images(stand: Stand) -> None:
+    """Место образов называет сам docker: оно подписано и не советуется, где бы ни лежало."""
+    root, box = stand.put("srv/images/overlay2").parent, stand.put("srv/box/ctrd").parent
+    plain = stand.put("srv/old")
+    for folder in (root, box):
+        stand.age(folder, OLD_DAYS)
+    stand.docker(info=f"{root}\\t[[\"driver-type\",\"io.containerd.snapshotter.v1\"]]")
+    executable(stand.bin / "containerd", f"echo \"root = '{box}/ctrd'\"")
+    stand.run()
+    check("БОЛЬНОЙ: хранилища docker и containerd не советуются, даже внутри ничьего каталога; ничьё рядом — советуется",
+          stand.offers() == [str(plain)], (stand.offers(), stand.report()))
+    check("хранилище docker подписано хозяином", stand.report().get("totals", {}).get("docker", 0) >= 2048, stand.report())
+    (stand.log / disk_owners.STATE).unlink()
+    stand.docker(info="")
+    stand.run()
+    check("БОЛЬНОЙ: docker не назвал своё место — советов нет вовсе", stand.report() and not stand.offers(), stand.offers())
+    report = neighbor.модуль("disk-report")
+    places = {row[0]: row for row in report.load_classes({"CONTAINERD_ROOT": "/big/ctrd", "DOCKER_ROOT": "/big/docker"})}
+    check("опись: образы containerd и тома docker — по названным местам, своими строками",
+          places.get("/big/ctrd", [""] * 2)[1] == "образы docker (containerd)" and "/big/docker/volumes" in places
+          and "/var/lib/docker" not in places, sorted(places))
+
+
+def project_places(stand: Stand) -> None:
+    """Копия называет свои каталоги в слое: опись их подписывает, а удаления это не открывает."""
+    work, deep, plain = stand.put("srv/work"), stand.put("srv/box/keep"), stand.put("srv/old")
+    sly = stand.put("srv/sly")
+    stand.age(deep.parent, OLD_DAYS)
+    layer = stand.dir / "layer"
+    layer.mkdir()
+    (layer / "tmp-sweep.local.yaml").write_text("свои_места:\n" + "".join(
+        f"  - {{путь: {place}, чьё: {whose}}}\n" for place, whose in
+        (("/srv/work", "рабочие копии"), ("/srv/box/keep", "эталоны"), ("/srv/sly", "не знаю"))), encoding="utf-8")
+    stand.run()
+    check("условие: без слоя все четыре ничьи и советуются", len(stand.offers()) == 4, stand.offers())
+    (stand.log / disk_owners.STATE).unlink()
+    stand.door.env["HARNESS_COPY_LAYER_DIR"] = str(layer)
+    stand.run()
+    totals = stand.report().get("totals", {})
+    check("БОЛЬНОЙ: названное копией и каталог вокруг него не советуются, слово «не знаю» двери не открывает",
+          stand.offers() == [str(plain)], (stand.offers(), work, deep, sly))
+    check("место проекта подписано словами копии", totals.get("проект: рабочие копии", 0) >= 2048, totals)
+    check("вложенное место проекта названо с размером",
+          any("проект: эталоны" in row["name"] and row["kb"] >= 2048 for row in stand.report().get("hints", [])),
+          stand.report().get("hints"))
+
+
+def one_number(stand: Stand) -> None:
+    """Сколько копий останется, кнопка обещает тем же числом, что держит уборка, а сама берёт с запасом."""
+    nights = [stand.night(2 + 24 * day) for day in range(12)]
+
+    def listed(days: str) -> tuple:
+        (stand.log / disk_owners.STATE).unlink(missing_ok=True)
+        stand.conf(f'BACKUP_DIR="{stand.backups}"\n{days}')
+        stand.run()
+        rows = [row for row in stand.report().get("offers", []) if "paths" in row]
+        return (sorted(rows[0]["paths"]), rows[0]["fact"]) if rows else ([], "")
+    _kept, silent = disk_owners.copies_kept(disk_owners.load_rules(), {})
+    check("БОЛЬНОЙ: ключа BACKUP_UPDATE_KEEP нет — обещано 2, столько оставит уборка", silent["перед обновлением"] == 2, silent)
+    for days, left, said in (("BACKUP_KEEP_DAYS=9\n", 9, 9), ("BACKUP_KEEP_DAYS=3\n", 7, 3), ("BACKUP_KEEP_DAYS=x\n", 7, 7)):
+        paths, fact = listed(days)
+        check(f"{days.strip()}: кнопка не трогает {left} новейших и обещает {said}",
+              paths == sorted(map(str, nights[left:])) and fact.endswith(f"ночные {said}"), (len(paths), fact))
+
+
+def built_go(stand: Stand) -> None:
+    """Собранное Go — по метке сборки, а не по любому ELF."""
+    folder = stand.dir / "drafts"
+    folder.mkdir()
+    mark, big = b"\x7fELF" + b"\0" * 60 + b"Go\0\0", b"x" * MB
+    for name, body in (("server", mark + big), ("ruff", b"\x7fELF" + b"\0" * 64 + big), ("small", mark),
+                       ("late", b"\x7fELF" + b"\0" * 5000 + b"Go\0\0" + big), ("notes", b"Go\0\0" + big)):
+        (folder / name).write_bytes(body)
+    (folder / "link").symlink_to(folder / "server")
+    done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--собранное-go", str(folder)], capture_output=True,
+                          text=True, env=stand.door.env, timeout=60)
+    check("назван только ELF от 1 МБ с меткой Go в первых 4 КБ", done.stdout.splitlines() == [f"{folder}/server\t1"],
+          done.stdout + done.stderr)
+
+
+def claimed_everywhere(stand: Stand) -> None:
+    """Названное копией закрыто, как бы оно ни было названо: ссылкой, корнем, среди копий и томов."""
+    layer = stand.dir / "layer"
+    layer.mkdir()
+    stand.door.env["HARNESS_COPY_LAYER_DIR"] = str(layer)
+
+    def survey(*places: str) -> list:
+        (layer / "tmp-sweep.local.yaml").write_text("свои_места:\n" + "".join(
+            f"  - {{путь: {place}, чьё: наше}}\n" for place in places), encoding="utf-8")
+        (stand.log / disk_owners.STATE).unlink(missing_ok=True)
+        stand.run()
+        return stand.report().get("offers", [])
+
+    real, plain = stand.put("srv/real"), stand.put("srv/old")
+    (stand.tree / "srv/link").symlink_to(real)
+    nights = [stand.night(2 + 24 * day) for day in range(12)]
+    stand.put("var/lib/docker/volumes/keep/_data", name="a.txt")
+    stand.docker(volumes=("keep",))
+    volume, oldest = "volume:keep", str(nights[-1])
+    before = survey("/srv/none")
+    check("условие: том и старые копии советуются", any("keep" in row["name"] for row in before)
+          and any(oldest in row.get("paths", ()) for row in before), (before, volume))
+    offers = survey("/srv/link", f"/copies/{nights[-1].name}", "/var/lib/docker/volumes/keep/_data")
+    subjects = [row["subject"] for row in offers]
+    check("БОЛЬНОЙ: место названо ссылкой — цель ссылки не советуется", str(real) not in subjects and str(plain) in subjects, subjects)
+    check("БОЛЬНОЙ: копия названа своей — в список старых не входит, остальные входят",
+          [oldest in row["paths"] for row in offers if "paths" in row] == [False], offers)
+    check("БОЛЬНОЙ: том назван своим — не советуется", not any("keep" in row["name"] for row in offers), offers)
+    check("БОЛЬНОЙ: своим назван корень диска — не советуется ничего", stand.report() and survey("/") == [], stand.offers())
+    check("корень диска вторым разом целиком не меряется", stand.report().get("missed") == 0 and not any(
+        row["kb"] > sum(stand.report()["totals"].values()) for row in stand.report()["hints"]), stand.report())
+
+
+def stores_behind_links(stand: Stand) -> None:
+    """Хранилище docker бывает ссылкой на другой диск, а containerd может не ответить, где его корень."""
+    real, plain = stand.put("srv/big"), stand.put("srv/old")
+    (stand.tree / "srv/ctrd").symlink_to(real)
+    snapshots = f"{stand.volumes.parent}\\t[[\"driver-type\",\"io.containerd.snapshotter.v1\"]]"
+    stand.docker(info=snapshots)
+    executable(stand.bin / "containerd", f"echo \"root = '{stand.tree}/srv/ctrd'\"")
+    stand.run()
+    check("БОЛЬНОЙ: цель ссылки хранилища не советуется", stand.offers() == [str(plain)], stand.offers())
+    (stand.log / disk_owners.STATE).unlink()
+    executable(stand.bin / "containerd", "exit 1")
+    stand.run()
+    check("БОЛЬНОЙ: containerd молчит — места образов не знаем, советов нет", stand.report() and not stand.offers(), stand.offers())
+
+
+def busy_go(stand: Stand) -> None:
+    """Запущенное и названное службой Go не предлагается, нечитаемое не роняет список."""
+    folder = stand.dir / "drafts"
+    body = b"\x7fELF" + b"\0" * 60 + b"Go\0\0" + b"x" * MB
+    for name in ("free", "served", "app/bin/inner", "opened", "closed"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(body)
+    (folder / "closed").chmod(0)
+    (stand.dir / "services").write_text(f"ExecStart={folder}/served --port 1\nWorkingDirectory={folder}/app\n")
+    (stand.tree / "etc/systemd/system").mkdir(parents=True)
+
+    def listed() -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--собранное-go", str(folder)], capture_output=True,
+                              text=True, env=stand.door.env, timeout=60)
+    with open(folder / "opened", "rb"):
+        done = listed()
+    check("БОЛЬНОЙ: открытое программой и стоящее в службе не предлагается, свободное — предлагается",
+          done.stdout.splitlines() == [f"{folder}/free\t1"], done.stdout + done.stderr)
+    stand.docker(broken=True)
+    done = listed()
+    check("БОЛЬНОЙ: docker молчит — не предлагается ничего, причина названа", not done.stdout and "docker" in done.stderr
+          and done.returncode == 1, done.stdout + done.stderr)
+
+
 CASES = {"O1": owners_of_paths, "O2": whole_walk, "O3": kept_back, "O4": docker_silent, "O5": resumed, "O6": busy_server,
          "O8": real_disk_refused, "O9": volumes, "O10": copies, "O11": sessions, "O12": door, "O13": last_copy, "O14": settings_keep_guards,
          "O15": shift_folders, "O16": mounted_disk, "O17": taken_after_yes, "O18": deep_inside, "O19": last_of_kind,
          "O20": live_session, "O21": volume_contents, "O22": volume_replaced, "O23": nights_without_dump, "O24": without_root,
-         "O25": changed_after_survey, "O26": one_filesystem, "O27": interrupted, "O28": whole_stay, "O29": quiet_reader}
+         "O25": changed_after_survey, "O26": one_filesystem, "O27": interrupted, "O28": whole_stay, "O29": quiet_reader,
+         "O30": docker_keeps_images, "O31": project_places, "O32": one_number, "O33": built_go,
+         "O34": claimed_everywhere, "O35": stores_behind_links, "O36": busy_go}
 # Дверь судит хозяина по настоящему пути, а во временном каталоге всё «временное»: их стенд — дома.
 AT_HOME = {"O12", "O17", "O24", "O25"}
 

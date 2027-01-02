@@ -184,6 +184,8 @@ def окружение(корень: Path, пакет: Path, проект: Path)
                  "HEARTBEAT_DIR", "STARTER_DIR", "PUBLIC_BRANCH", "PUBLIC_REMOTE"):
         os.environ[ключ] = ""
     os.environ.update({
+        # Судится запись итога, а не отбор проверок копии: проверка стенда в её список не входит.
+        "GATES_JUDGE_ALL": "1",
         "HARNESS_SELFTEST": "1", "HARNESS_INSTALL_CONF": str(паспорт), "HARNESS_CONF": str(конф),
         "HARNESS_STARTER": str(пакет), "HARNESS_PUBLIC_BRANCH": "master",
         "HARNESS_PUBLIC_REMOTE": "origin", "HARNESS_VERSION_FILE": str(корень / "версия"),

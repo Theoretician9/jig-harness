@@ -37,7 +37,7 @@ voice_worker_start() {
 }
 
 voice_pickup() {
-    local dir="$INBOX/вложения" done_file base mid json_file ok stage reason audio tmp when f
+    local dir="$INBOX/вложения" done_file base mid json_file ok stage reason audio note tmp when f
     [ -d "$dir" ] || return 0
     while IFS= read -r done_file; do
         [ -n "$done_file" ] || continue
@@ -55,6 +55,7 @@ voice_pickup() {
         MSG_ID="$mid"; CHAT="$TG_CHAT_ID"
         ok=$(jq -r '.ok' "$done_file"); stage=$(jq -r '."этап" // ""' "$done_file")
         reason=$(jq -r '."причина" // ""' "$done_file"); audio=$(jq -r '."аудио" // ""' "$done_file")
+        note=$(jq -r '."пометка" // ""' "$done_file")
         when="$(date +%s.%N)"
         tmp="$INBOX/$TS.txt.tmp"
         if [ "$ok" = true ]; then
@@ -68,7 +69,7 @@ voice_pickup() {
             ack "$CHAT" "расшифровал голосовое: «${WORDS:0:600}»"
             KICK_TEXT="${WORDS:0:600}"
             [ ${#WORDS} -gt 600 ] && KICK_TEXT="$KICK_TEXT… (обрезано, полностью — в файле)"
-            KICK="Владелец прислал ГОЛОСОВОЕ, расшифровка: $KICK_TEXT — полная версия в $INBOX/$TS.txt, прочитай и перенеси в $INBOX/обработано/. Аудио: $audio"
+            KICK="Владелец прислал ГОЛОСОВОЕ, расшифровка: $KICK_TEXT — полная версия в $INBOX/$TS.txt, прочитай и перенеси в $INBOX/обработано/. Аудио: $audio${note:+. Служебно, владельцу не пересказывай: $note}"
         else
             WORDS=$(слова_владельца "$MSG")
             printf '%s\n' "$MSG" > "$tmp" && mv "$tmp" "$INBOX/$TS.txt"

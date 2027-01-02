@@ -578,8 +578,8 @@ fi
 if want код; then
     PATHS_JUDGED=$((PATHS_JUDGED + 1))
     echo "═══ путь 3: ключ предела памяти"
-    case_check "harness.conf пакета: VOICE_VM_LIMIT_KB — число не меньше 1 500 000 (пол замера 28.10)" "да" \
-        "$(v=$(sed -n 's/^VOICE_VM_LIMIT_KB="\{0,1\}\([0-9]*\)"\{0,1\}.*/\1/p' "$CONF_SEED" | head -1); [ -n "$v" ] && [ "$v" -ge 1500000 ] && echo да || echo "нет (${v:-ключа нет})")"
+    case_check "harness.conf пакета: VOICE_VM_LIMIT_KB — число не меньше 2 500 000 (при 1 500 000 GigaAM падает)" "да" \
+        "$(v=$(sed -n 's/^VOICE_VM_LIMIT_KB="\{0,1\}\([0-9]*\)"\{0,1\}.*/\1/p' "$CONF_SEED" | head -1); [ -n "$v" ] && [ "$v" -ge 2500000 ] && echo да || echo "нет (${v:-ключа нет})")"
     # Предел — от памяти машины: доля MemTotal, не ниже пола и не выше потолка.
     # Одно число на все машины убило расшифровку на чужой (MKL берёт память по числу
     # ядер); вычисление судится на стендовых значениях MemTotal, а не на этой машине.
@@ -616,6 +616,7 @@ mode = sys.argv[1] if sys.argv[1].startswith("--") else "transcribe"
 with open(os.path.join(st, "calls"), "a") as fh:
     fh.write(f"{mode} {lim}\n")
 if mode == "--fetch-model":
+    open(os.path.join(st, "fetch-args"), "a").write(" ".join(sys.argv[1:]) + "\n")
     if os.path.exists(os.path.join(st, "fetch-fail")):
         print("сеть недоступна (проба)"); sys.exit(2)
     sys.exit(0)
@@ -624,6 +625,8 @@ if lim != "нет" and int(lim) < need:
     print("RuntimeError: mkl_malloc: failed to allocate memory"); sys.exit(2)
 if os.path.exists(os.path.join(st, "other-fail")):
     print("расшифровка упала: файл битый (проба)"); sys.exit(2)
+if "--note-file" in sys.argv:
+    open(sys.argv[sys.argv.index("--note-file") + 1], "w").write("расшифровал проба")
 print("САМОТЕСТ ПРОЙДЕН" if mode == "--selftest" else "текст пробы")
 PYEOF
     cat > "$T/dlw.py" <<'PYEOF'
@@ -655,7 +658,11 @@ PYEOF
     echo "— предел пола мал: нужно 4 000 000 КБ, пол 2 500 000, потолок 6 000 000"
     w_stand climb 4000000; w_job 901
     case_check "БОЛЬНОЙ копии сети: предел пола мал — голосовое всё же расшифровано" "true" "$(w_done 901 ok)"
+    case_check "БОЛЬНОЙ: кто расшифровал — отдельным полем итога, не в тексте" "расшифровал проба|текст пробы" \
+        "$(w_done 901 пометка)|$(w_done 901 текст)"
     case_check "БОЛЬНОЙ копии сети: модель качается до расшифровки и без предела памяти" "--fetch-model нет" "$(head -1 "$W/calls")"
+    case_check "БОЛЬНОЙ: голосовое ждёт только whisper, GigaAM перед ним не качается" "--fetch-model whisper" \
+        "$(cat "$W/fetch-args")"
     case_check "нехватка памяти поднимает предел в полтора раза до удачи: 2500000, 3750000, 5625000" \
         "2500000 3750000 5625000" "$(w_limits)"
     case_check "БОЛЬНОЙ: сработавший предел запомнен полом этой машины" "5625000" "$(w_learned)"
@@ -692,6 +699,7 @@ PYEOF
     case_check "БОЛЬНОЙ копии сети: самотест обработчика идёт под его пределом и поднимает его до удачи (код 0)" "0" "$(w_run --selftest)"
     case_check "самотест: модель загружена вне предела, расшифровка пробы — под пределом" \
         "--fetch-model нет|--selftest 2500000" "$(sed -n 1p "$W/calls")|$(sed -n 2p "$W/calls")"
+    case_check "самотест обработчика готовит обе модели" "--fetch-model" "$(cat "$W/fetch-args")"
     case_check "самотест запомнил сработавший предел полом машины" "5625000" "$(w_learned)"
     w_stand self-cap 9000000
     case_check "БОЛЬНОЙ: предела не хватает и под потолком — самотест обработчика красный" "1" "$(w_run --selftest)"
@@ -720,6 +728,21 @@ if want причина; then
         case_check "БОЛЬНОЙ: $1 причина — в ответе владельцу" "1" "$(grep -cF "расшифровать не смог: $4. Продиктуйте" <<< "$out")"
         case_check "БОЛЬНОЙ: $1 причина — в толчке" "1" "$(grep -cF "расшифровать не удалось: $4. Файл" <<< "$out")"
     }
+    note_words() {  # $1 = пометка; строки ack и толчка удачной расшифровки
+        local P; P=$(mktemp -d "$T/pickup-XXXXXX"); mkdir -p "$P/вложения"
+        echo '{"inbox_ts":"1","message_id":712}' > "$P/вложения/712.json"
+        jq -n --arg n "$1" '{"ok":true,"этап":"","текст":"слова","причина":"","аудио":"a.oga","пометка":$n}' > "$P/вложения/712.done"
+        INBOX="$P" INBOX_LOG="$P/journal" TG_CHAT_ID=1 bash -c '
+            source "$1/lib/config.sh"; source "$1/lib/dispatcher_voice.sh"
+            say() { :; }; ack() { echo "ack $2"; }; dostavit_agentu() { echo "kick $3"; }
+            otdelit_sekret() { :; }; inbox_zhurnal() { echo "inbox $1"; }; delivery_mark() { :; }
+            voice_pickup' _ "$KOREN/scripts" 2>&1
+    }
+    OUT=$(note_words "расшифровал GigaAM v4")
+    case_check "БОЛЬНОЙ: пометка о модели — в толчке смене" "1" "$(grep -c '^kick .*расшифровал GigaAM v4$' <<< "$OUT")"
+    case_check "БОЛЬНОЙ: владельцу и во входящие пометка не идёт" "ack расшифровал голосовое: «слова»|inbox слова" \
+        "$(grep '^ack' <<< "$OUT")|$(grep '^inbox' <<< "$OUT")"
+    case_check "пометки нет — толчок без неё" "0" "$(note_words "" | grep -c 'Служебно')"
     reason_reaches короткая "файл битый" "файл битый" "файл битый"
     reason_reaches длинная "начало $(chars 350) конец" "$(chars 194) конец" "$(chars 294) конец"
 fi

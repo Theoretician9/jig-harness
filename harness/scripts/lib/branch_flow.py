@@ -295,7 +295,8 @@ class Flow:
     """Один проход: журналы → факты → снимок вкладки. cards — карточки карты задач, helpers —
     {задача: когда взялся} работающих помощников, release_wait_min — сколько выпуск ждёт очередь."""
 
-    def __init__(self, log_dir, project, state: dict, words: dict, scrub, *, release_wait_min=0, release_on=True, own_deploys=True, plain=None, plan=None):
+    def __init__(self, log_dir, project, state: dict, words: dict, scrub, *, release_wait_min=0, release_on=True, own_deploys=True, plain=None, plan=None, letters=None):
+        """letters — (переписка серверов, публичная сборка): каталоги для счёта правок по письмам; пусто — счёта нет."""
         self.log = Path(log_dir)
         self.state = {**facts.empty_state(), **(state or {})}
         self.words, self.scrub = Words(words), scrub
@@ -303,6 +304,7 @@ class Flow:
         self.release_wait_min, self.release_on = release_wait_min, release_on
         self.own_deploys = own_deploys
         self.plan = branch_flow_plan.Plan(plan) if plan else None
+        self.letters = branch_flow_plan.Letters(self.git, *letters, self.log / "release-train.jsonl") if letters and all(letters) else None
         self.delay = None            # почему писатель описаний встал: ключ таблицы «описание_задержано»
         self.plain = plain or {}     # вершина → {"что", "зачем"}: пишет branch-descriptions.py
         self.deploy_tag = False      # False — ещё не спрашивали, None — меток нет
@@ -704,12 +706,13 @@ class Flow:
         title = human_title(card, []) or shorten(str(card.get("summary") or ""), MAX_TITLE) or task
         return title, None, None if said.get("отказ") else self.words.of("описание_задержано", self.delay) if self.delay else "Описание готовится"
 
-    def plan_view(self, folders: dict, pack: dict | None, returned: list) -> dict | None:
+    def plan_view(self, folders: dict, pack: dict | None, returned: list, tip: str) -> dict | None:
         """План работ; у копии плана нет — None."""
         if not self.plan:
             return None
         places = self.places(folders, pack, returned)
-        return self.plan.view(self.cards, places, self.files_moving(places), self.task_title, self.now)
+        letters = self.letters.counts(self.cards, tip, self.state.setdefault("письма", {})) if self.letters else None
+        return self.plan.view(self.cards, places, self.files_moving(places), self.task_title, self.now, letters)
 
     def plan_asks(self, shown: dict | None) -> list:
         """Кому из задач плана нужно описание: открытым текущего и следующего этапа, ближние к концу — раньше."""
@@ -754,7 +757,7 @@ class Flow:
         pack = self.pack_view(folders["пачка"])
         release = self.release_view(tips)
         self.live = busy | {i["ветка"] for i in returned}
-        self.raw_plan = self.plan_view(folders, pack, returned)
+        self.raw_plan = self.plan_view(folders, pack, returned, tips.get("master") or "")
         self.shown_plan = scrubbed(self.raw_plan, self.scrub)
         past = self.history_views()
         view = {"сейчас": self.headline(pack, len(folders["заявки"]), release), "беды": self.troubles(unread),

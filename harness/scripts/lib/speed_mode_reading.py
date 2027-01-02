@@ -103,12 +103,71 @@ def nothing_to_take(st: dict, otherwise: str) -> str:
     return f"молчу\t{otherwise}"
 
 
+DECLINE_MAX_S = 86400
+# Столько сторож спрашивает между отказами: за час проходят три его пинка, и неотвеченные станут карточкой.
+DECLINE_GAP_S = 3600
+
+
+def decline_path() -> Path:
+    return panel_dir() / "скорость-отказ.json"
+
+
+def decline_until(text: str, now: float) -> float | None:
+    """Срок отказа: ISO 8601 или ЧЧ:ММ — ближайшее такое время. None — не время."""
+    if not re.fullmatch(r"\d{1,2}:\d\d", text):
+        return parse_ts(text)
+    try:
+        clock = dt.datetime.strptime(text, "%H:%M").time()
+    except ValueError:
+        return None
+    today = dt.datetime.fromtimestamp(now)
+    moment = dt.datetime.combine(today.date(), clock)
+    return (moment if moment.timestamp() > now else moment + dt.timedelta(days=1)).timestamp()
+
+
+def decline_start(now: float) -> float:
+    """Начало цепочки отказов: продлённый раньше, чем сторож успел спросить, — тот же отказ."""
+    said = read_state(decline_path()) or {}
+    since, until = parse_ts(said.get("с")), parse_ts(said.get("до"))
+    return since if since is not None and until is not None and since <= now < until + DECLINE_GAP_S else now
+
+
+def decline(why: str, until_text: str, now: float) -> int:
+    """Ответ смены «не беру»: до срока сторож новых задач не просит. Бессрочного нет — иначе это выключатель."""
+    why, until, since = " ".join(why.split()), decline_until(until_text, now), decline_start(now)
+    wrong = ("причина пуста" if not why else f"--до: не время: «{until_text}»" if until is None
+             else "--до: срок уже прошёл" if until <= now
+             else "--до: срок дольше суток" if until - now > DECLINE_MAX_S
+             else (f"отказы подряд с {to_iso(since)} вместе дольше суток: новый — через час после срока прежнего"
+                   if until - since > DECLINE_MAX_S else ""))
+    if wrong:
+        print(f"--не-беру: {wrong}", file=sys.stderr)
+        return 1
+    panel_dir().mkdir(parents=True, exist_ok=True)
+    write_state(decline_path(), {"с": to_iso(since), "до": to_iso(until), "причина": why})
+    record("speed.declined", "ok", {"причина": why, "до": to_iso(until)}, now)
+    print(f"принято: до {to_iso(until)} сторож новых задач не просит")
+    return 0
+
+
+def declined(now: float) -> str:
+    """Слова действующего отказа; пусто — его нет или срок вышел."""
+    said = read_state(decline_path()) or {}
+    until = parse_ts(said.get("до"))
+    if until is None or now >= until:
+        return ""
+    return f"смена не берёт до {dt.datetime.fromtimestamp(until):%d.%m %H:%M} — {said.get('причина')}"
+
+
 def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: float = 0.0,
                 offered: frozenset = frozenset()) -> str:
     block = st["блокеры"]
-    for name in ("пауза", "лимит", "выкат", "ротация"):
+    for name in ("пауза", "лимит", "выкат", "ротация", "диск"):
         if name in block:
             return f"молчу\t{block[name]['причина']}"
+    refusal = declined(now)
+    if refusal:
+        return f"отказ\t{refusal}"
     work, eff = len(st["в_работе"]), st["эффективный"]
     if eff == 0:
         return nothing_to_take(st, st["причина"])
@@ -169,6 +228,8 @@ def journal_text(row: dict) -> str | None:
         return f"{data.get('было')}→{data.get('стало')}"
     if event == "speed.kick":
         return "пинок: " + " ".join(map(str, data.get("предложено") or []))
+    if event == "speed.declined":
+        return f"не беру до {data.get('до')}: {data.get('причина')}"
     if event == "task.taken":
         return f"взята {data.get('id')}"
     if event == "agent.launch":

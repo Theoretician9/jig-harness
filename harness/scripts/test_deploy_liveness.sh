@@ -657,6 +657,19 @@ for key in $(sed -n 's/^konf_zagruzit_dveri //p' "$COPY/deploy.sh"); do
     grep -qE "^$key=" "$TEMPLATE" || MISSING="$MISSING $key"
 done
 itog "" "${MISSING# }" "Ш каждый ключ загрузки deploy.sh есть строкой KEY= в шаблоне"
+# Ключ STACK_*, который читает часть двери, но которого нет в загрузке deploy.sh или в шаблоне: копия о нём не
+# узнаёт, а дверь видит его пустым.
+unknown_keys() {  # $@ = файлы двери → ключи кода (не комментариев), которых нет в загрузке или шаблоне
+    local key loaded
+    loaded=$(sed -n 's/^konf_zagruzit_dveri //p' "$COPY/deploy.sh" | tr ' ' '\n')
+    for key in $(grep -hv '^[[:space:]]*#' "$@" | grep -oP '(?<![A-Z0-9_])STACK_[A-Z0-9_]*[A-Z0-9](?![A-Z0-9_])' | sort -u); do
+        grep -qx "$key" <<<"$loaded" && grep -qE "^$key=" "$TEMPLATE" || printf '%s ' "$key"
+    done
+}
+PARTS_DIR="${DOOR_PARTS_DIR:-$HERE/lib}"
+printf '%s\n' '# STACK_ONLY_IN_COMMENT' '[ -z "${STACK_NOBODY_KNOWS:-}" ] || say "$STACK_BUILD_CMD"' > "$COPY/door_sick.sh"
+itog "STACK_NOBODY_KNOWS " "$(unknown_keys "$COPY/door_sick.sh")" "Ш БОЛЬНОЙ: ключ части двери, которого нет ни в шаблоне, ни в загрузке, назван"
+itog "" "$(unknown_keys "$COPY/deploy.sh" "$PARTS_DIR"/door_*.sh)" "Ш каждый ключ STACK_* частей двери есть в загрузке deploy.sh и в шаблоне"
 
 echo "ЖИВОСТЬ-ВЫКАТА: путей $paths, неудач $fails"
 [ "$fails" = 0 ]

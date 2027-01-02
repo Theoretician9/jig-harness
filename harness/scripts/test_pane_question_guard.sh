@@ -82,7 +82,9 @@ done
 sed 's/ · esc to cancel/ · esc to\n   cancel/I' "$SCREENS/dialog-helper.txt" > "$T/slim.txt"
 case_check "dialog-helper: подсказка перенесена в узком окне — вопрос открыт" "да да" \
     "$(cmp -s "$T/slim.txt" "$SCREENS/dialog-helper.txt" && echo нет || echo да) $(asks "$T/slim.txt")"
-case_check "экраны на месте: открытых 20, спокойных 8" "20 8" "$N_OPEN $N_CALM"
+# Разметка образца — начало его имени: без неё экран не судил бы ни один из двух циклов.
+N_ALL=$(find "$SCREENS" -type f | wc -l)
+case_check "каждый экран каталога размечен dialog- или calm- и осужден" "$N_ALL" "$((N_OPEN + N_CALM))"
 
 echo "── открыт запрос разрешения: ни текста, ни Enter ──"
 for name in dialog-rm-dangerous dialog-tall-command-80x24 dialog-helper; do

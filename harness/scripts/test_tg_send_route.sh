@@ -18,6 +18,7 @@ export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KOREN="$(cd "$HERE/.." && pwd)"
 source "$HERE/lib/selftest_cases.sh"
+source "$HERE/lib/tg_door_stand.sh"
 
 LIVE_OUT_LOG=/var/log/harness/tg_out.jsonl
 LIVE_HOOD_LOG=/var/log/harness/under-hood.jsonl
@@ -38,17 +39,10 @@ ln -s "$HERE" "$STAND_PROJECT/scripts"
 ln -s "$KOREN/harness" "$STAND_PROJECT/harness"
 printf 'lines: []\n' > "$STAND_PROJECT/dev-map.yaml"
 
-{
-    printf 'TG_CHAT_ID="100500"\n'                       # не-секрет: выдуманный чат стенда
-    printf 'TG_TOKEN_FILE="%s"\n' "$STAND/klyuch"        # не-секрет: путь, а не значение
-    printf 'PROJECT_DIR="%s"\n' "$STAND_PROJECT"
-    printf 'LOG_DIR="%s"\n' "$STAND/zhurnal"
-    printf 'SECRETS_DIR="%s"\n' "$STAND"
-    printf 'TMUX_SESSION="proba-marshruta"\n'
-    printf 'AGENT_START_CMD="true"\n'
-} > "$STAND/install.conf"
+tg_door_stand_passport "$STAND/install.conf" 100500 "$STAND_PROJECT" "$STAND/klyuch" "$STAND/zhurnal" proba-marshruta \
+    "SECRETS_DIR=\"$STAND\""
 : > "$STAND/harness.conf"
-python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" "$STAND/klyuch"
+tg_door_stand_key "$STAND/klyuch"
 
 # ── подставной Bot API ──────────────────────────────────────────────────────
 # Каждый запрос — строка «<метод>\t<caption или text>» в api.log. Форма —
@@ -147,7 +141,6 @@ LOG="$STAND/zhurnal"
 OUT_LOG="$LOG/tg_out.jsonl"
 OUTPUT="$STAND/vyvod.txt"
 
-lines_in() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 api_calls() { grep -c "^$1	" "$API_LOG" 2>/dev/null || true; }
 last_out() { tail -n 1 "$OUT_LOG" 2>/dev/null; }
 field() { printf '%s' "$1" | jq -r --arg k "$2" '.[$k] // "«нет поля»"' 2>/dev/null || echo "«не JSON»"; }

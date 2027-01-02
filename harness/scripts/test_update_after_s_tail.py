@@ -432,7 +432,7 @@ def cut_tail_words(case, выбор) -> None:
 
 NO_BASE = (("Хвост, основа предка (состояние 3)", основа_предка, {}),
            ("Хвост, основы нет (состояние 4)", lambda ж, п, c: None, {}))
-UNKNOWN = "были ли они раньше — неизвестно"
+UNKNOWN = "судят данные и машину копии"
 
 
 def install_report(ответ: dict, сказанное: list) -> dict:
@@ -505,6 +505,14 @@ def unfinished_tail_words(case, выбор) -> None:
     judge("Выбор хвоста не получен", "частично", "; остальные проверки: итога нет", выбор=LookupError("проба: отказ"))
     judge("Прежняя красная хвоста", "встало", "; остальные проверки: красных 1, все были до обновления", хвост={НЕ_S: 1})
     judge("Тяжёлые без ключа --всё не шли, прочее зелено", "встало", "", остаток=(ХВОСТ_2,))
+
+
+def copy_tail_case(case, module) -> None:
+    """У копии хвост берёт только её проверки; дальше судится строитель, у него отбора нет."""
+    names = module.select_tail(["scripts/update.py", "scripts/check-secrets.sh"])
+    case("select_tail у копии: проб харнеса нет, её проверки есть",
+         "секреты" in names and not any(name.startswith("обновление ") for name in names), names)
+    module.copy_checks = lambda: None
 
 
 def main() -> int:
@@ -707,6 +715,7 @@ def main() -> int:
     # --- Выбор по умолчанию и файлы выпуска -------------------------------------------------
     select_tail = getattr(модуль, "select_tail", None)
     release_files = getattr(модуль, "release_files", None)
+    copy_tail_case(case, модуль)
     имена = select_tail(["scripts/update.py"]) if select_tail else None
     # «обновление» идёт шардами (harness/config/check-shards.yaml): выбор отдаёт «обновление i/N».
     case("select_tail: настоящий select-checks.py по файлу выпуска → имена в порядке gates.sh, есть «обновление»",

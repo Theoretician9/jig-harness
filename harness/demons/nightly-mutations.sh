@@ -41,7 +41,10 @@ NIGHTLY_MUTATIONS_ALERT_GAP_H="${NIGHTLY_MUTATIONS_ALERT_GAP_H:-24}"
 # пределом прибор не печатает итога, и прогон выглядит обрывом.
 MUTATION_SOFT_STOP_MIN_BEFORE="${MUTATION_SOFT_STOP_MIN_BEFORE:-15}"
 PROJECT_DIR="${PROJECT_DIR:-}"
-MUT_CMD="${NIGHTLY_MUTATIONS_CMD:-bash $PROJECT_DIR/scripts/mutation-probe.sh}"
+MUT_CMD="bash $PROJECT_DIR/scripts/mutation-probe.sh"
+# Мутации судят пробы харнеса: у копии его код только для чтения, и прогон ей ни о чём не говорит.
+[ "${HARNESS_DEV_GATES:-0}" = 1 ] || MUT_CMD='echo "=== мутационная проба: покраснели как надо 0, дыр 0, из кэша 0 — копия их не гонит ==="'
+MUT_CMD="${NIGHTLY_MUTATIONS_CMD:-$MUT_CMD}"
 # Пауза вестей у каждого рода своя: весть об обрыве не глушит весть о дырах.
 STAMP_BROKEN="${LOG_DIR:-}/nightly-mutations.alert-ts"
 STAMP_RED="${LOG_DIR:-}/nightly-mutations.alert-red-ts"

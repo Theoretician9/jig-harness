@@ -11,30 +11,20 @@
 
 # Файлы, которым разрешён ПРЯМОЙ запрос к Bot API (sendMessage/sendDocument
 # мимо scripts/tg_send.sh). У каждого — причина, по которой запасной путь нужен.
+# Пробы (probe_mask) не называются: их адрес — стенд.
 pryamoj_api:
   scripts/tg_send.sh: сама дверь — единственный штатный путь к Bot API
+  scripts/lib/channel_send.sh: channel_send_direct — один запасной путь демонов, когда двери нет физически (сторож сессий, гигиена, уборка диска, ревизия памяти)
+  scripts/lib/tg_door_stand.sh: общий стенд проб двери канала — подставной curl печатает адрес API как текст ошибки связи, запроса нет
   scripts/emergency-send.sh: аварийный канал на случай сломанного харнеса; зовётся руками
   scripts/tg-dispatcher.sh: единственный читатель getUpdates; отвечает владельцу на его же нажатия
   scripts/bot-commands.py: кнопки меню — ответ на касание владельца, не весть демона
   scripts/download_attachment.py: getFile и скачивание вложения, не отправка
-  harness/demons/session-warden.sh: запасной путь только когда двери нет физически (смена сессии)
-  harness/demons/server-hygiene.sh: запасной путь только когда двери нет физически (И-3)
-  harness/demons/disk-cleanup.sh: запасной путь только когда двери нет физически (диск кончается)
-  harness/demons/memory-revision.sh: запасной путь, когда двери нет вовсе (ежемесячная ревизия)
-  scripts/test_check_secret_in_logs.py: адрес API — строка журнала на стенде, в сеть не ходит
   scripts/lib/guard_secrets.py: судит команды, адрес API — образец в комментарии к форме токена; часть guard_bash.py
   scripts/check-owner-senders.py: сам судья — адрес API в нём образец поиска
   harness/demons/dispatcher-stall-watch.sh: owner-only, тревога о самом приёме канала — прямой запрос, потому что сломан именно тракт, по которому идут вести; работы для модели за ней нет, чинит сторож приёма; страж ответа владельцу шлёт через дверь tg_send.sh
-  scripts/test_dispatcher_speed.sh: стенд пробы — свой HTTP-сервер на localhost (TG_API_BASE) вместо Bot API, подставной токен; владельцу не пишет
-  scripts/test_process_dispatcher.py: «curl …/getUpdates» — подставная строка процесса в таблице пробы диспетчера процессов, запроса к Bot API не делает
-  scripts/test_tg_send_door_codes.sh: стенд пробы кодов двери — подставной curl в PATH печатает адрес API как текст ошибки связи; настоящего запроса к Bot API нет, владельцу не пишет
   scripts/status_widget.py: статус виджетом — sendWidget и правка своего же сообщения (editMessageWidgetData); --send зовёт только tg_send.sh --статус ПОСЛЕ развилки лимита (при лимите дверь выходит раньше, виджет молчит), правку по кнопке — диспетчер в ответ на нажатие владельца
-  scripts/test_status_widget.py: стенд пробы виджета — свой HTTP-сервер на localhost (TG_API_BASE) вместо Bot API, подставной токен; адрес API — образец в проверке, что дверь не зашита; владельцу не пишет
   scripts/lib/owner_word.py: судья слова владельца — forwardMessage из чата владельца в служебный TG_VERIFY_CHAT_ID и deleteMessage пересланного, сверка подлинности строки входящих (F8 поезда выпусков); владельцу не пишет. Мимо двери нарочно — tg_send.sh умеет только отправку и слушает TG_API_BASE, а адрес судьи — константа, чтобы окружение агента не увело сверку на подставной сервер
-  scripts/test_owner_word_telegram.py: стенд пробы сверки слова — подставной Bot API на 127.0.0.1 (поле носителя bot_api), адрес api.telegram.org — образец боевой константы в проверке; владельцу не пишет
-  scripts/test_dispatcher_harness_off.sh: стенд пробы диспетчера при выключенном харнесе — свой HTTP-сервер на localhost (TG_API_BASE) вместо Bot API, подставной токен; владельцу не пишет
-  scripts/test_harness_switch.py: «curl … api.telegram.org» — подставная строка процесса в таблице пробы выключателя (ребёнок диспетчера), запроса к Bot API не делает
-  scripts/test_installer_agent_paths.py: стенд пробы установщика — curl подменён функцией оболочки, пишет вход в файл стенда; «/sendMessage» — образец в проверке, запроса к Bot API нет
 
 # Файлы, которым разрешён ключ «--несмотря-на-лимит»: их весть обязана дойти,
 # пока лимит держится. Владелец разрешил ровно смену сессии («ну кроме там
@@ -213,10 +203,12 @@ not_senders:
   scripts/alert-task.py: tg_send.sh — имя проходной двери в родословной звонящего (её ключ дал её звонящий); сам в канал не пишет
   scripts/check-function-before-definition.py: tg_send — имя функции в образцах самотеста
   scripts/check-owner-senders.py: сам судья — имя двери в его описании и данных
+  scripts/lib/copy_alive.py: текст зова tg_send.sh показан двери секретов — пустит ли она отправителя; сам в канал не пишет
   scripts/check-typical-copy.py: tg_send.sh в описании стенда типичной копии; сам в канал не пишет
   scripts/lib/typical_copy_settings.py: подменяет tg_send.sh в стенде типичной копии — зов update.py пишется в сообщения.tsv, в канал не уходит
   scripts/lib/typical_copy_stand.py: читает сообщения.tsv стенда, куда подмена tg_send.sh пишет зов update.py; в канал не уходит
   scripts/lib/channel_send.sh: библиотека двери tg_send.sh для демонов с повтором — шлёт текст звонящего, своей вести нет; что за вестью, заявлено у звонящего
+  scripts/lib/tg_door_stand.sh: стенд проб двери — кладёт копию tg_send.sh в каталог стенда, сам в канал не пишет
   scripts/lib/gates_check.sh: tg_send.sh в комментарии о резке строки по букве; пишет только журнал секунд
   scripts/lib/updater_layout_commit.py: tg_send.sh в строке документации о запасном имени коммита; часть update.py, весть шлёт точка входа
   scripts/select-checks.py: tg_send.sh в комментарии о хабе графа вызовов (глубина выбора); в канал не пишет
@@ -228,7 +220,6 @@ not_senders:
   scripts/install-probe.sh: tg_send в шаблоне поиска утечек стенда установки
   scripts/mutation-probe.sh: слово tg_send в комментарии о причинах ложных «дыр» прибора
   scripts/run-background.sh: tg_send.sh в комментарии о тихой установке — обёртка только глушит канал процессу (HARNESS_CHANNEL_MUTE); дверь не зовёт
-  scripts/select-checks.py: tg_send.sh в комментарии о глубине графа зависимостей (узел-хаб); дверь не зовёт
   scripts/stack_freshness.py: пишет отметки после отправки; сам дверь не зовёт
   scripts/status-report.py: собирает текст и JSON статуса; tg_send.sh — в докстроке и комментарии о том, кто его зовёт; шлёт дверь, не он
   scripts/lib/status_report_report.py: комментарии о том, что tg_send.sh зовёт сборщика и не глушит его stderr; сама не шлёт

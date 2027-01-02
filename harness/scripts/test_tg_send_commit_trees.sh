@@ -19,6 +19,7 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
+source "$HERE/lib/tg_door_stand.sh"
 
 STAND=$(mktemp -d)
 trap 'rm -rf "$STAND"' EXIT
@@ -29,12 +30,8 @@ PACKAGE_TREE="$STAND/paket"
 mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$PACKAGE_TREE" "$STAND/zhurnal" "$STAND/bin" "$STAND/sekrety"
 
 # Без check-secret-in-logs.py дверь прячет в журнале и хеши: чужая маска стенду не предмет.
-for f in tg_send.sh check-secret-in-logs.py limit_mark.py check-channel-messages.py language-level.py; do
-    cp "$HERE/$f" "$HARNESS_TREE/scripts/"
-done
-# yaml_fast.py и neighbor.py импортирует маска. Отсутствие файла не глушится: стенд без него судит запасную маску.
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" "$HERE/lib/yaml_fast.py" "$HERE/lib/neighbor.py" \
-   "$HARNESS_TREE/scripts/lib/" || { echo "ПРОБА КРАСНАЯ: стенд не собран"; exit 1; }
+# yaml_fast.py и neighbor.py импортирует маска.
+tg_door_stand_copy "$HARNESS_TREE/scripts" check-secret-in-logs.py limit_mark.py lib/yaml_fast.py lib/neighbor.py
 
 # Чужие хуки и глобальный конфиг git стенду не нужны.
 stand_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -63,33 +60,16 @@ while :; do
         || is_commit_in "$PACKAGE_TREE" "$FAKE_HASH" || break
 done
 
-{
-    printf 'TG_CHAT_ID="100500"\n'                       # не-секрет: выдуманный чат стенда
-    printf 'TG_TOKEN_FILE="%s"\n' "$STAND/klyuch"        # не-секрет: путь, а не значение
-    printf 'PROJECT_DIR="%s"\n' "$HARNESS_TREE"
-    printf 'LOG_DIR="%s"\n' "$STAND/zhurnal"
-    printf 'SECRETS_DIR="%s"\n' "$STAND/sekrety"
-    printf 'TMUX_SESSION="proba-kommitov"\n'
-    printf 'AGENT_START_CMD="true"\n'
-} > "$STAND/install.conf"
-python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" "$STAND/klyuch"
+tg_door_stand_passport "$STAND/install.conf" 100500 "$HARNESS_TREE" "$STAND/klyuch" "$STAND/zhurnal" proba-kommitov \
+    "SECRETS_DIR=\"$STAND/sekrety\""
+tg_door_stand_key "$STAND/klyuch"
 NO_PACKAGE="$STAND/net-paketa"   # каталога нет: пакет не найден — не дерево
 printf 'PRODUCT_REPO="%s"\nSTARTER_DIR="%s"\n' "$PRODUCT_TREE" "$PACKAGE_TREE" > "$STAND/harness-with-product.conf"
 printf 'PRODUCT_REPO=""\nSTARTER_DIR="%s"\n' "$NO_PACKAGE" > "$STAND/harness-no-product.conf"
 printf 'PRODUCT_REPO="%s"\nSTARTER_DIR="%s"\n' "$PRODUCT_TREE" "$NO_PACKAGE" > "$STAND/harness-no-package.conf"
 printf 'PRODUCT_REPO="%s"\nSTARTER_DIR="%s"\n' "$PRODUCT_TREE" "$PACKAGE_WORKTREE" > "$STAND/harness-package-worktree.conf"
 
-# Stdin вычитывается, как у настоящего «curl -K -»: если заглушка выходит раньше,
-# чем дверь допишет конфиг, printf получает SIGPIPE, и под pipefail
-# доставка становится отказом при уже позванном транспорте.
-cat > "$STAND/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-cat > /dev/null
-printf 'vyzvan\n' >> "$STAND_CURL_LOG"
-for arg in "$@"; do case "$arg" in text=*) printf '%s\n' "${arg#text=}" > "$STAND_TEXT_LOG" ;; esac; done
-printf '{"ok":true,"result":{"message_id":1}}'
-CURL
-chmod +x "$STAND/bin/curl"
+tg_door_stand_curl "$STAND/bin"
 
 CURL_LOG="$STAND/zhurnal/curl.log"
 TEXT_LOG="$STAND/zhurnal/curl-text.log"
@@ -107,8 +87,6 @@ stand_env() {  # $1 = harness.conf стенда, дальше команда
         HEARTBEAT_DIR="$STAND/zhurnal/heartbeat" CLAUDE_PROJECTS_DIR="$STAND/net" \
         "$@"
 }
-
-lines_in() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 
 # Отправка: печатает код возврата; вывод — в $OUTPUT, новая строка отказа — в $STAND/otkaz.txt.
 send() {  # $1 = harness.conf, $2 = текст

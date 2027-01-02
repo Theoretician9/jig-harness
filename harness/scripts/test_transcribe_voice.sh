@@ -120,7 +120,7 @@ echo 4000000 > "$T/need-kb"
 run() {  # $1 = предел КБ или «нет», дальше доводы transcribe_voice.py
     local lim="$1"; shift
     : > "$T/calls"
-    env PROBA_VOICE_STAND="$T" VOICE_VENV="$T/venv" VOICE_MODEL=small \
+    env PROBA_VOICE_STAND="$T" VOICE_VENV="$T/venv" VOICE_MODEL=small VOICE_ENGINE=whisper \
         bash -c '[ "$1" = нет ] || ulimit -v "$1"; shift; exec python3 "$@"' _ "$lim" "$TRANSCRIBE" "$@" > "$T/out" 2>&1
     echo $?
 }

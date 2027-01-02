@@ -339,13 +339,29 @@ if command -v docker >/dev/null 2>&1; then
 # последняя без перевода строки: docker её ещё писал, остаток стирает truncate, и к обрывку приклеилась
 # бы следующая. echo закрывает недописанную строку либо добавляет пустую, sed снимает ровно её.
 # Возврат — одной записью (dd): docker пишет и в этот миг, а куски разорвали бы его строки.
+# Чужой журнал не режется никогда, но названный именем и размером находит своего хозяина. Размер читается
+# без монтирования: прямо или под sudo, если он дан.
+name_foreign_logs() { # $1 = строки «id имя [проект]» чужих контейнеров без предела
+    local id name _project file size root unknown=0
+    root=$("${DOCKER[@]}" info --format '{{.DockerRootDir}}' 2>/dev/null) || root=""
+    while read -r id name _project; do
+        [ -n "$id" ] || continue
+        file="$root/containers/$id/$id-json.log"
+        size=$(stat -c %s "$file" 2>/dev/null || sudo -n stat -c %s "$file" 2>/dev/null) || size=""
+        [[ "$size" =~ ^[0-9]+$ ]] || { unknown=$((unknown + 1)); continue; }
+        [ "$size" -le $((LOG_TRUNCATE_MB * 1048576)) ] \
+            || say "1. логи контейнеров: чужой журнал $name — $((size / 1048576)) МБ без предела; не режу, max-size ставит его хозяин"
+    done <<< "$1"
+    [ "$unknown" = 0 ] || say "1. логи контейнеров: размер чужих журналов не узнать: $unknown"
+}
+
 trim_container_logs() {
-    local root out unlimited names ids count reason id name project unlimited_all own="$DOCKER_SWEEP_OWN"
+    local root out unlimited foreign names ids count reason id name project unlimited_all own="$DOCKER_SWEEP_OWN"
     if [ -z "$own" ]; then
         # shellcheck disable=SC2086  # список имён через пробел
         own=$(printf '%s\n' ${STACK_IMAGES:-} ${PRODUCT_DIR:+"$PRODUCT_DIR(-.*)?"} | grep . | sed 's/^/^/; s/$/$/' | paste -sd'|' || true)
     fi
-    if [ -z "$own" ]; then say "1. логи контейнеров: свои не названы (DOCKER_SWEEP_OWN, STACK_IMAGES, PRODUCT_DIR пусты) — журналов не трогаю"; return; fi
+    if [ -z "$own" ]; then say "1. логи контейнеров: свои не названы (DOCKER_SWEEP_OWN, STACK_IMAGES, PRODUCT_DIR пусты) — журналов не трогаю"; own='^/$'; fi   # косой черты в имени не бывает: своих нет
     # Отказ docker — не «таких нет»: иначе лежащий docker выглядел бы здоровьем.
     if ! ids=$("${DOCKER[@]}" ps -aq --no-trunc 2>&1); then say "1. логи контейнеров: НЕ проверены: ${ids:0:200}"; return; fi
     # shellcheck disable=SC2086  # id — слова без пробелов
@@ -360,6 +376,8 @@ trim_container_logs() {
                 done <<< "$unlimited_all" || true)
     count=$(($(grep -c . <<< "$unlimited_all" || true) - $(grep -c . <<< "$unlimited" || true)))
     [ "$count" = 0 ] || say "1. логи контейнеров: чужих без предела $count — их журналов не трогаю; свой среди них — впиши имя в DOCKER_SWEEP_OWN"
+    foreign=$(awk 'NR == FNR {own[$1]; next} !($1 in own)' <(echo "$unlimited") <(echo "$unlimited_all"))
+    [ "$LOG_TRUNCATE_MB" = 0 ] || name_foreign_logs "$foreign"
     if [ -z "$unlimited" ]; then say "1. логи контейнеров: своих без предела нет — подрезать нечего"; return; fi
     names=$(cut -d' ' -f2 <<< "$unlimited" | paste -sd' ')
     say "1. логи контейнеров: без предела $names — пересоздай их с log-opts max-size, и подрезка не понадобится"
@@ -876,23 +894,9 @@ tg_send() {
         say "tg_send.sh отказал — оповещение не доставлено"
         return 1
     fi
-    # Ненастроенный канал обязан оставить след. Иначе получится молчаливый отказ:
-    # уборка выглядит работающей, а сигнал «диск забит» не приходит никогда, и
-    # об этом никто не узнаёт (правило «мягкий отказ оставляет след»).
-    if [ -z "${TG_CHAT_ID:-}" ] || [ -z "${TG_TOKEN_FILE:-}" ]; then
-        say "ОПОВЕЩЕНИЕ НЕ НАСТРОЕНО: заполните TG_TOKEN_FILE и TG_CHAT_ID в install.conf — сообщение о занятом диске отправить некуда"
-        return 1
-    fi
-    if [ ! -r "$TG_TOKEN_FILE" ]; then
-        say "ОПОВЕЩЕНИЕ НЕ УШЛО: файл с токеном $TG_TOKEN_FILE не читается"
-        return 1
-    fi
-    local token; token=$(cat "$TG_TOKEN_FILE")
-    # URL с токеном — через stdin (curl -K -), не в argv: argv виден любому в ps.
-    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" \
-        | curl -s -m 20 -K - -X POST \
-        -d chat_id="$TG_CHAT_ID" \
-        --data-urlencode "text=$text" | jq -e '.ok == true' >/dev/null
+    # shellcheck source=../../scripts/lib/channel_send.sh
+    source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/channel_send.sh"
+    channel_send_direct "$HARNESS_SENDER" "$text"
 }
 
 # Разбирает диск смена, поэтому сперва карточка ей. Владельцу уходит только список с кнопками или срочное

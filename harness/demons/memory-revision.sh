@@ -277,7 +277,7 @@ PYEOF
 tg_deliver() {
     # Через tg_send.sh: его сторож переписки держит потолок длины. Отказ по
     # длине — не повод обойти сторожа: ревизия уходит вложением, как он велит.
-    # Прямой curl ниже — только когда tg_send.sh нет вовсе.
+    # Запасной путь ниже — только когда tg_send.sh нет вовсе.
     if [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
         local -x HARNESS_SENDER=harness/demons/memory-revision.sh
         if [ -n "$FINDINGS" ]; then
@@ -293,24 +293,9 @@ tg_deliver() {
             --caption "Ежемесячная ревизия памяти и правил: находок $(grep -c '^•' "$doc")" --вид авария
         return
     fi
-    if [ -z "${TG_CHAT_ID:-}" ] || [ ! -s "${TG_TOKEN_FILE:-/nonexistent}" ]; then
-        say "КАНАЛ НЕ НАСТРОЕН: TG_CHAT_ID/TG_TOKEN_FILE — ревизии некуда идти"
-        return 1
-    fi
-    local token; token=$(cat "$TG_TOKEN_FILE")
-    # Запасной путь не умеет частей — потолок Telegram 4096: режем по символам
-    # (LC_ALL=C.UTF-8 выше; head -c резал БАЙТЫ и рвал кириллицу посередине),
-    # с честной пометкой — полный текст остаётся в логе демона.
-    local text="$SUMMARY"
-    if [ "${#text}" -gt 3900 ]; then
-        text="${text:0:3900}
-…(обрезано, полный список — в $LOG_DIR/memory-revision.log)"
-    fi
-    # URL с токеном — через stdin (curl -K -), не в argv: argv виден в ps.
-    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" \
-        | curl -s -m 20 -K - \
-            -d chat_id="$TG_CHAT_ID" --data-urlencode "text=$text" \
-        | jq -e '.ok == true' >/dev/null
+    # shellcheck source=../../scripts/lib/channel_send.sh
+    source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/channel_send.sh"
+    channel_send_direct harness/demons/memory-revision.sh "$SUMMARY" ${FINDINGS:+--task memory-revision:findings} --вид отчёт
 }
 
 if [ "$QUIET" = "1" ]; then

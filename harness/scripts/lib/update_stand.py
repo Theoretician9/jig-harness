@@ -202,7 +202,7 @@ os.environ.update({"HARNESS_ALERT_TASK": str(STAND_DOORS / "alert-task"),
                    "HARNESS_EVOLUTION_FINDING": str(STAND_DOORS / "finding")})
 # Главная проверка (harness/config/update-rollback.yaml): с 17.11 откатывает только её
 # новая красная. Случаи, которые судят механику отката, краснят её — правилом из данных.
-ГЛАВНАЯ = "сторож команд"
+ГЛАВНАЯ = "сторож на деле"
 
 
 def set_stand_key(key: str, value: str) -> None:

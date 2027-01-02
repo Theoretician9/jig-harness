@@ -52,6 +52,7 @@ dchk_suite_body() {  # $1 = JSON набора, $2 = лог, $3 = образ-ар
 # Итог набора — файл в DCHK_RESULTS_DIR (через mv: родитель читает его, пока соседи идут).
 dchk_suite() {  # $1 = JSON набора, $2 = sha8, $3 = образ-артефакт
     local name log started=$SECONDS
+    [ -z "${STACK_CHECK_ENV:-}" ] || set -- "$(dchk_env_apply "$1")" "$2" "$3"
     name=$(jq -r .name <<<"$1")
     log="$DCHK_LOG_ROOT/$2-$name.log"
     : > "$log"
@@ -112,13 +113,16 @@ dchk_checks_file() {  # $1 = sha, $2 = куда
     case "$object" in "blob "*) git -C "$PRODUCT_REPO" cat-file blob "${object#blob }" > "$2" ;; *) return 1 ;; esac
 }
 
+# С переменными машины хэш другой: записка прогона без них не избавляет от прогона с ними.
 dchk_file_sha() {  # $1 = sha → хэш файла проверок в этом коммите
-    local tmp rc=0
+    local tmp sum rc=0
     tmp=$(mktemp)
     dchk_checks_file "$1" "$tmp" \
-        && python3 "$DOOR_CHECKS_PY" хэш-файла "$tmp" || rc=$?
+        && sum=$(python3 "$DOOR_CHECKS_PY" хэш-файла "$tmp") || rc=$?
     rm -f "$tmp"
-    return "$rc"
+    [ "$rc" = 0 ] || return "$rc"
+    [ -z "${STACK_CHECK_ENV:-}" ] || sum=$(printf '%s\n%s' "$sum" "$STACK_CHECK_ENV" | sha256sum | cut -c1-64)
+    printf '%s\n' "$sum"
 }
 
 dchk_copy() {  # $1 = sha; копия ровно из sha, без неотслеживаемого из клона

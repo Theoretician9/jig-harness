@@ -169,14 +169,18 @@ PLAN = """карточки: cards.tsv
     срок: 2026-12-02
     даёт: "Меньше ошибок"
     пункты:
-      - {номер: 1, имя: "Очередь", даёт: "Ветки не стоят", откуда: "слова владельца", срок: 2026-12-02, карточки: [hr.one, hr.two, hr.done, hr.letter], новые: ["hr.evo-*"], ждёт: "места"}
+      - {номер: 1, имя: "Очередь", даёт: "Ветки не стоят", откуда: "слова владельца", срок: 2026-12-02, карточки: [hr.one, hr.two, hr.done, hr.letter], новые: ["hr.evo-*"], счёт_писем: true, ждёт: "места"}
       - {номер: 2, имя: "Код", срок: 2099-01-01, карточки: [hr.code], файлы: {список: marks.yaml, кроме: "test_*", было: 3}}
   - {имя: "Скорость", номер: 1, срок: 2099-01-02, даёт: "Быстрее", шаги: [У1]}
   - {имя: "Потом", номер: 2, срок: 2099-01-03, даёт: "Дальше", шаги: [У1]}
 """
 CARDS = [("hr.one", "wip", "Поиск находит письма быстрее"), ("hr.two", "test", "Почта уходит сразу"), ("hr.done", "done", "Доска не мигает"),
          ("hr.code", "plan", "Длинные файлы короче"), ("hr.step", "plan", "Быстрый поиск"), ("hr.evo-new", "plan", "Письмо о сбое"),
-         ("hr.letter", "plan", "Находка от kopiya: 2026-12-30-pismo.md"), ("hr.evo-raw", "plan", "Находка от kopiya: 2026-12-30-sboj.md")]
+         ("hr.letter", "plan", "Находка от kopiya: 2026-12-30-pismo.md"), ("hr.evo-raw", "plan", "Находка от kopiya: 2026-12-30-sboj.md"),
+         ("hr.evo-fixed", "test", "Сбой исправлен")]
+# Шаги открытой задачи и письмо, чья правка до сервера не доехала; заведено до начала плана — в его пункты не входит.
+MORE = {"hr.one": 'checklist: [{label: "Поиск по теме", done: true}, {label: "Поиск по дате", done: false}]',
+        "hr.evo-fixed": 'источник: "evolution:находки/kopiya/2026-11-30-sboj.md@1"'}
 
 
 def field_paths(node, prefix="") -> set:
@@ -198,6 +202,7 @@ def feed_flow(stand, busy: bool) -> None:
     stand.train("day", 3 * 86400, решение="выпуск", состояние=2, тег="v0.9.0", срез_проекта=base)
     stand.train("day", 9000, решение="выпуск", состояние=2, тег="v1.0.0", срез_проекта=base)
     stand.commit("Поиск", "hr.one")
+    stand.commit("Сбой", "hr.evo-fixed")
     for name, task in (("b1", "hr.one"), ("b2", "hr.two"), ("b3", "hr.evo-new"), ("b4", ""), ("b5", ""), ("b6", "")):
         stand.branch(name, f"Правка {name}: быстрый путь", task)
     stand.merge("слито", 4 * 86400, ветка="old", итог="слито")
@@ -226,10 +231,11 @@ def feed_flow(stand, busy: bool) -> None:
 
 def shoot(stand, root: Path, panel: Path) -> str:
     """Два снимка настоящим сборщиком: первый без состояния вкладку не снимает. Возврат — чем кончился сбой."""
-    rows = "".join(f'  - {{id: {key}, status: {status}, title: "{title}", заведено: "2026-12-30", summary: "Суть"}}\n' for key, status, title in CARDS)
+    rows = "".join(f'  - {{id: {key}, status: {status}, title: "{title}", заведено: "{"2026-11-30" if key == "hr.evo-fixed" else "2026-12-30"}", summary: "Суть"{", " + MORE[key] if key in MORE else ""}}}\n' for key, status, title in CARDS)
     write(stand.root / "dev-map.yaml", "tasks:\n" + rows)
     write(stand.root / "install.conf", f'PROJECT_NAME="proba-kopiya"\nLOG_DIR="{stand.log}"\nPROJECT_DIR="{stand.repo}"\nPANEL_STATE_DIR="{panel}"\n')
-    write(stand.root / "harness.conf", 'RELEASE_TRAIN_AT="09:00"\nSTACK_BUILD_CMD="true"\n')
+    write(stand.root / "harness.conf", 'RELEASE_TRAIN_AT="09:00"\nSTACK_BUILD_CMD="true"\n'
+          f'EVOLUTION_DIR="{stand.root / "сеть"}"\nPUBLIC_BUILD_DIR="{stand.root / "сборка"}"\n')
     env = {**os.environ, "HARNESS_CONF": str(stand.root / "harness.conf"), "HARNESS_INSTALL_CONF": str(stand.root / "install.conf"),
            "LOG_DIR": str(stand.log), "HARNESS_LOG_DIR": str(stand.log), "HARNESS_EVENTS_STATE": str(stand.log / ".events"),
            "PROJECT_DIR": str(stand.repo), "HARNESS_DEVMAP": str(stand.root / "dev-map.yaml"), "LIVE_MAP_STATE_DIR": str(stand.root / "state")}

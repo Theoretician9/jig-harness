@@ -29,10 +29,13 @@ import importlib.util
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+
+import yaml
 
 ЗДЕСЬ = Path(__file__).resolve().parent
 _спец = importlib.util.spec_from_file_location("stand_mode_line", ЗДЕСЬ / "test_update_mode_line.py")
@@ -97,16 +100,51 @@ def прогон_этапов(главная: str) -> dict:
         shutil.rmtree(корень, ignore_errors=True)
 
 
+def snapshot_run(главная: str, вывод: str | None, судья_краснит: bool = False, сомнение: str = "") -> dict:
+    """«До» главная красна и снята снимком; «после» ворота дают `вывод` (None — итога нет ни разу),
+    судья машины, спрошенный прямо, краснит главную или нет; `сомнение` — чего он не осмотрел."""
+    корень = Path(tempfile.mkdtemp(prefix="o-update-retry-stages-"))
+    снимок = корень / "before.json"
+    try:
+        пакет = стенд_модуль.стенд(корень)
+        стенд_модуль.окружение(корень, пакет, "", "")
+        модуль = стенд_модуль.загрузить(корень)
+        модуль._commit_rollback = lambda *_a, **_k: ""
+        зовы: list = []
+
+        def take_snapshot() -> set:
+            снимок.write_text("{}", encoding="utf-8")
+            os.environ["HARNESS_ALIVE_BEFORE"] = str(снимок)
+            return {главная}
+
+        def write_gates(журнал, _предел, только=None):
+            зовы.append(журнал.name)
+            красная = f"  ПЛОХО · {главная} — красная стенда\n"
+            текст = красная + "=== итог: стенд\n" if len(зовы) == 1 else вывод
+            журнал.write_text(текст or "", encoding="utf-8")
+            if сомнение and len(зовы) > 1:
+                Path(f"{снимок}.doubts").write_text(сомнение + "\n", encoding="utf-8")
+            return текст is not None
+        модуль.snapshot_before, модуль._ворота_в_журнал = take_snapshot, write_gates
+        модуль._judge_machine = lambda раздел: subprocess.CompletedProcess(
+            [], int(судья_краснит and раздел == модуль.machine_sections()[главная]), "✗ беда стенда\n", "")
+        return dict(_поставить(модуль, None), зовы=зовы)
+    finally:
+        os.environ.pop("HARNESS_ALIVE_BEFORE", None)
+        os.environ.pop("HARNESS_UPDATE_STAGE", None)
+        shutil.rmtree(корень, ignore_errors=True)
+
+
 def main() -> int:
     if not SUBJECT.is_file():
         print(f"ПРОБА СЛОМАНА: нет {SUBJECT}")
         return 1
-    главные = sorted(SUBJECT.resolve().parent.parent.joinpath("harness", "config", "update-rollback.yaml")
-                     .read_text(encoding="utf-8").split("имя: ")[1:])
+    реестр = SUBJECT.resolve().parent.parent.joinpath("harness", "config", "update-rollback.yaml")
+    главные = sorted(row["имя"] for row in yaml.safe_load(реестр.read_text(encoding="utf-8"))["главные"])
     if not главные:
         print("ПРОБА СЛОМАНА: в update-rollback.yaml нет главных проверок")
         return 1
-    главная = главные[0].split("\n")[0].strip().strip('"')
+    главная = главные[0]
     failed = total = 0
 
     def case(name, ok, got):
@@ -139,7 +177,7 @@ def main() -> int:
     итог = прогон(Counter(), Counter())
     case("Ф3) зелёное не повторяется", итог.get("поставлено") is True and len(итог["зовы"]) == 2, итог["зовы"])
 
-    вторая = главные[1].split("\n")[0].strip().strip('"') if len(главные) > 1 else ""
+    вторая = главные[1] if len(главные) > 1 else ""
     if not вторая:
         print("ПРОБА СЛОМАНА: в update-rollback.yaml меньше двух главных проверок")
         return 1
@@ -188,6 +226,21 @@ def main() -> int:
     case("Ф9) постоянная прочая — среди прочих новых красных, как прежде",
          итог.get("поставлено") is True and прочая in итог.get("прочие новые красные", {})
          and not итог.get("флейки"), (итог.get("флейки"), итог.get("прочие новые красные")))
+
+    print("— Ф10. снимок машины до раскладки")
+    чисто, красна = "=== итог: стенд\n", f"  ПЛОХО · {главная} — красная стенда\n=== итог: стенд\n"
+    итог = snapshot_run(главная, красна)
+    case("Ф10) главная красна до и после новой бедой — откат: счёт красных её не прячет",
+         итог.get("поставлено") is False and главная in итог.get("новые красные", []), итог.get("беда"))
+    итог = snapshot_run(главная, чисто, сомнение="сторож под нагрузкой")
+    case("Ф10) сомнение судьи — не откат, а прочая красная с причиной", итог.get("поставлено") is True
+         and "сторож под нагрузкой" in str(итог.get("прочие новые красные")), (итог.get("беда"), итог.get("прочие новые красные")))
+    итог = snapshot_run(главная, None)
+    case("Ф10) ворота дважды без итога, машина цела — не откат, а карточка", итог.get("поставлено") is True
+         and "не дали итога" in str(итог.get("прочие новые красные")), (итог.get("беда"), итог.get("прочие новые красные")))
+    итог = snapshot_run(главная, None, судья_краснит=True)
+    case("Ф10) ворота дважды без итога, машина сломана — откат", итог.get("поставлено") is False
+         and главная in итог.get("новые красные", []), итог.get("беда"))
 
     print(f"ИТОГ повтора красного: {total - failed} ок, {failed} провал из {total}")
     return 1 if failed else 0

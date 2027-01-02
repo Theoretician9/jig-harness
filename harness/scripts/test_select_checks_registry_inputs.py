@@ -25,6 +25,7 @@ mechanisms.yaml сотни — правило «читает файл» отка
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import importlib.util
 import os
 import re
@@ -68,9 +69,12 @@ TRAIN_STOPS = (
     ("двери согласия", "scripts/publish.sh"),
     ("слово владельца: носитель", "scripts/publish.sh"),
     ("слово владельца: носитель", "scripts/lib/publish_train.sh"),
+    # Вид «f» судит check-switches.py, которого проверка зовёт строкой команды.
+    ("носители обещаний", "harness/config/switches.yaml"),
 )
+# Проба, которая сверяет свои данные с именами объявлений gates.sh: правка одного объявления может её покраснить.
+DECLARATIONS_READER = "ворота копии: проверки проекта"
 # Стенд этой пробы — копии живых файлов: новый импорт в любом из них роняет её, и поезд не уходит.
-TREES_PROBE = "scripts/test_tg_send_commit_trees.sh"
 TREES = "хеш-деревья"
 # Заплата, которую судит проба запертой копии: правка файла, на который она ложится, может её сломать.
 RESCUE = "запертая ключом копия отпирается"
@@ -91,12 +95,12 @@ def check(name: str, expected, actual) -> None:
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
 
 
-def stand_copies(text: str) -> list:
-    """Живые файлы стенда пробы: список цикла `cp "$HERE/$f"` и библиотеки `cp "$HERE/lib/…"`."""
-    looped = re.search(r'^for f in ([^;]+); do\n\s+cp "\$HERE/\$f"', text, re.M)
-    copied = "".join(re.findall(r"^cp (?:.*\\\n)*.*", text, re.M))
-    names = (looped.group(1).split() if looped else []) + re.findall(r'"\$HERE/(lib/[\w.-]+)"', copied)
-    return [f"scripts/{name}" for name in names]
+def stand_copies(sc, root: Path, name: str) -> list:
+    """Живые файлы, которые проба проверки name кладёт в стенд поимённо, — разбором самого выбора."""
+    checks = [c for c in sc.parse_checks((root / sc.GATES).read_text(encoding="utf-8")) if c.name == name]
+    code = [path for path in sc.tree_paths(root) if path.startswith("scripts/")]
+    parse = functools.partial(sc.stand_copies.stand_subjects, imports_too=False)
+    return sorted(sc.subjects_of(root, checks, code, None, parse).get(name, ()))
 
 
 def patched_files(text: str) -> list:
@@ -192,19 +196,23 @@ def main() -> int:
             return sc.picked_cheaply(root, listed, files, set(added))
         check("6 БОЛЬНОЙ: срок в harness.conf — предпроверка зовёт «сроки присмотра»", [PERIODS], cheap([CONF]))
         check("7 mechanisms.yaml — обе", [REGISTRY, PERIODS], cheap([MECHANISMS]))
-        check("8 system-jobs.yaml — «сроки присмотра»", [PERIODS], cheap([JOBS]))
+        # «Устройство» сверяет с расписанием паспорта механизмов: задание без команды и время, повторённое в «когда».
+        check("8 system-jobs.yaml — обе", [REGISTRY, PERIODS], cheap([JOBS]))
         check(f"14 БОЛЬНОЙ: journals.yaml — «{EVENTS}»", [EVENTS], cheap([JOURNALS]))
         for probe in ("scripts/test_stand_new.py", "harness/panel/test_stand_new.py"):
             check(f"9 БОЛЬНОЙ: новая проба {probe} — «{REGISTRY}» и «{MUTATIONS}»", {REGISTRY, MUTATIONS},
                   set(cheap([probe], {probe})))
         check("10 посторонний файл — никого", [], cheap([UNRELATED]))
 
+        check(f"15 БОЛЬНОЙ: объявление в gates.sh судит «{DECLARATIONS_READER}»", True,
+              DECLARATIONS_READER in (sc.load_yaml(root / sc.TRAIN).get("объявления_читают") or []))
+
         print("── остановки поезда: правка берёт проверку, которая от неё краснеет ──")
         for name, changed in TRAIN_STOPS:
             check(f"11 БОЛЬНОЙ: {changed} — «{name}»", [name], sc.picked_cheaply(root, [name], [changed], set()))
-        copies = stand_copies((LIVE_ROOT / TREES_PROBE).read_text(encoding="utf-8"))
-        check("стенд: список копий разобран — и цикл, и библиотеки", (True, True),
-              ("scripts/tg_send.sh" in copies, "scripts/lib/patterns.py" in copies))
+        copies = stand_copies(sc, LIVE_ROOT, TREES)
+        check("стенд: список копий разобран — и общий стенд канала, и добавка пробы", (True, True, True),
+              ("scripts/tg_send.sh" in copies, "scripts/lib/patterns.py" in copies, "scripts/limit_mark.py" in copies))
         # yaml_fast.py грузит маска журнала (check-secret-in-logs.py), а не сама проба.
         blind = [f for f in [*copies, "scripts/lib/yaml_fast.py"]
                  if sc.picked_cheaply(root, [TREES], [f], set()) != [TREES]]

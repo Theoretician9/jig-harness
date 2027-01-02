@@ -20,17 +20,14 @@ export LC_ALL=C.UTF-8
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
+source "$HERE/lib/tg_door_stand.sh"
 
 STAND=$(mktemp -d)
 trap 'rm -rf "$STAND"' EXIT
 
 STAND_PROJECT="$STAND/proekt"
 mkdir -p "$STAND_PROJECT/scripts/lib" "$STAND/zhurnal" "$STAND/bin"
-for f in tg_send.sh check-channel-messages.py language-level.py status_widget.py; do
-    cp "$HERE/$f" "$STAND_PROJECT/scripts/"
-done
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
-   "$STAND_PROJECT/scripts/lib/" 2>/dev/null || true
+tg_door_stand_copy "$STAND_PROJECT/scripts" status_widget.py
 
 cat > "$STAND_PROJECT/scripts/limit_mark.py" <<'PY'
 import sys
@@ -46,43 +43,19 @@ if "--отметить" in sys.argv:
 print("✅ СДЕЛАНО\nсобрано кодом\n🔄 ДЕЛАЕТСЯ\nничего\n⏭ ДАЛЬШЕ\nничего")
 PY
 
-python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" "$STAND/klyuch"
-pasport() {  # $1 = файл, $2 = чат
-    {
-        printf 'TG_CHAT_ID="%s"\n' "$2"                      # не-секрет: выдуманный чат стенда
-        printf 'TG_TOKEN_FILE="%s"\n' "$STAND/klyuch"        # не-секрет: путь, а не значение
-        printf 'PROJECT_DIR="%s"\n' "$STAND_PROJECT"
-        printf 'LOG_DIR="%s"\n' "$STAND/zhurnal"
-        printf 'TMUX_SESSION="proba-statusa"\n'
-        printf 'AGENT_START_CMD="true"\n'
-    } > "$1"
-}
-pasport "$STAND/install.conf" 100500
-pasport "$STAND/install-group.conf" -100500
+tg_door_stand_key "$STAND/klyuch"
+tg_door_stand_passport "$STAND/install.conf" 100500 "$STAND_PROJECT" "$STAND/klyuch" "$STAND/zhurnal" proba-statusa
+tg_door_stand_passport "$STAND/install-group.conf" -100500 "$STAND_PROJECT" "$STAND/klyuch" "$STAND/zhurnal" proba-statusa
 # Виджет и картинка выключены: собранный статус уходит текстом, его кнопка видна curl.
 printf 'PANEL_URL="https://panel.stand.example"\nSTATUS_WIDGET="0"\nSTATUS_PICTURE="0"\n' > "$STAND/harness.conf"
 printf 'PANEL_URL="http://panel.stand.example"\nSTATUS_WIDGET="0"\nSTATUS_PICTURE="0"\n' > "$STAND/harness-http.conf"
 
-# Подставной curl: одна строка на вызов — reply_markup или «-». Читает stdin до
-# конца, как настоящий `curl -K -`, иначе printf двери падает в EPIPE.
-cat > "$STAND/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-cat > /dev/null
-markup="-"
-for a in "$@"; do
-    case "$a" in reply_markup=*) markup="${a#reply_markup=}" ;; esac
-done
-printf '%s\n' "$markup" >> "$STAND_CURL_LOG"
-printf '{"ok":true,"result":{"message_id":1}}'
-CURL
-chmod +x "$STAND/bin/curl"
+tg_door_stand_curl "$STAND/bin"
 
 LOG="$STAND/zhurnal"
 CURL_LOG="$LOG/curl.log"
 BUILDER_LOG="$LOG/builder.log"
 OUTPUT="$STAND/vyvod.txt"
-
-lines_in() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
 
 send() {  # $1 = паспорт, $2 = harness.conf, дальше доводы двери; печатает код
     local install="$1" conf="$2" rc=0; shift 2

@@ -4,6 +4,20 @@
 import release_dir                                        # noqa: E402
 
 
+# Разделы copy_alive.py, которым нужна живая машина: расписание, службы и опись копии. На стенде выпуска их нет,
+# и красная там — про стенд: её судит та же проверка после раскладки.
+MACHINE_ONLY = ("установка", "живое")
+
+
+def stand_checks(root: Path) -> set | None:
+    """Главные проверки, которые может судить стенд выпуска root."""
+    names = главные_проверки(root)
+    if names is None:
+        return None
+    sections = machine_sections()
+    return {name for name in names if sections.get(name) not in MACHINE_ONLY}
+
+
 def judge_before_touch(каталог: Path, коммит: str, despite_reds: bool, tag: str = "") -> release_dir.Verdict:
     """Выпуск — в папку рядом с проектом, и суд там (lib/release_dir.py). Ключ RELEASE_DIR не 1 — суда нет.
 
@@ -13,7 +27,7 @@ def judge_before_touch(каталог: Path, коммит: str, despite_reds: bo
     прежний = _гит("rev-parse", "HEAD", где=каталог).stdout.strip()
     verdict = release_dir.judge(
         _layout_project()[0], каталог, коммит, прежний, tag=tag, read_reds=красные_из_вывода, limit=предел_ворот(),
-        main_checks=(lambda root: ()) if despite_reds else главные_проверки)
+        main_checks=(lambda root: ()) if despite_reds else stand_checks)
     print(f"[обновление] выпуск до постановки: "
           f"{verdict.refusal or verdict.trouble or f'прошёл, лежит в {verdict.folder}'}")
     return verdict

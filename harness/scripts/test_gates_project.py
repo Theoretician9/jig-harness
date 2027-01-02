@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Проба: на копии с папкой версии идут проверки её проекта, а пробы самого харнеса — нет.
+"""Проба: у копии идут проверки её проекта и машины, а пробы самого харнеса — нет.
 
 Имена gates-project.yaml сверяются с разбором gates.sh и gates-hackathon.yaml: имя без проверки
 молча не шло бы никогда. Отбор судится на настоящей обёртке gates_check.sh с подставными проверками.
@@ -8,6 +8,7 @@
 """
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ RUN = r"""
 set -uo pipefail
 export LC_ALL=C.UTF-8
 ROOT="$1"; LOG_DIR="$2"; GATES_JOBS=1; GATES_RECHECK=0
+GATES_COPY=$([ "${HARNESS_DEV_GATES:-0}" = 1 ] || echo 1)   # как в gates.sh, сверяет list_cases
 . "$ROOT/scripts/lib/gates_check.sh"
 проверка "секреты" bash -c 'echo ок'
 проверка "проба харнеса" bash -c 'echo ок'
@@ -47,14 +49,23 @@ def case(name: str, expected, got) -> None:
     print(f"  ок    {name}" if good else f"  ПЛОХО {name}: ждали {expected!r}, вышло {got!r}")
 
 
-def declared_names() -> set:
+def declared_checks() -> list:
     spec = importlib.util.spec_from_file_location("select_checks", HERE / "select-checks.py")
     select = importlib.util.module_from_spec(spec)
     sys.modules["select_checks"] = select
     spec.loader.exec_module(select)
-    names = {check.name for check in select.parse_checks((HERE / "gates.sh").read_text(encoding="utf-8"))}
+    return select.parse_checks((HERE / "gates.sh").read_text(encoding="utf-8"))
+
+
+def quick_names() -> set:
+    """Имена быстрых ворот: там у «схема карты» своя команда, она судит карту проекта."""
     quick = yaml.safe_load((ROOT / "harness/config/gates-hackathon.yaml").read_text(encoding="utf-8"))["checks"]
-    return names | {item["name"] for item in quick}
+    return {item["name"] for item in quick}
+
+
+def declared_names() -> set:
+    names = {check.name for check in declared_checks()}
+    return names | quick_names()
 
 
 def list_cases() -> None:
@@ -63,6 +74,12 @@ def list_cases() -> None:
     case("список и ворота прочитаны", (True, True), (len(names) > 10, len(known) > 100))
     case("каждое имя списка есть в воротах", [], sorted(set(names) - known))
     case("имена не повторяются", len(names), len(set(names)))
+    probes = {check.name for check in declared_checks() if re.search(r"(^|/)test_|--selftest|--проба", check.text)}
+    case("пробы кода харнеса в список копии не взяты", (True, []), (len(probes) > 300, sorted(set(names) & probes - quick_names())))
+    main = yaml.safe_load((ROOT / "harness/config/update-rollback.yaml").read_text(encoding="utf-8"))["главные"]
+    case("каждая главная проверка отката у копии идёт", [], sorted({row["имя"] for row in main} - set(names)))
+    case("gates.sh отбирает проверки копии по ключу HARNESS_DEV_GATES", True,
+         'GATES_COPY=$([ "${HARNESS_DEV_GATES:-0}" = 1 ] || echo 1); . ' in (HERE / "gates.sh").read_text(encoding="utf-8"))
     case("у каждой записи названа причина", [], [row["имя"] for row in rows if not row.get("почему")])
 
 
@@ -80,15 +97,10 @@ class Copy:
         self.calm = base / "loadavg"
         self.calm.write_text("0.00 0.00 0.00 1/1 1\n")
 
-    def switch(self) -> None:
-        """Переезд на папку версии."""
-        (self.root / ".harness/versions/1").mkdir(parents=True)
-        (self.root / ".harness/current").symlink_to("versions/1")
-
-    def gates(self, dev: str = "0", only: str = "") -> tuple:
+    def gates(self, dev: str = "0", only: str = "", judge_all: str = "") -> tuple:
         """(строки итога, прочий вывод)."""
         env = {key: value for key, value in os.environ.items() if not key.startswith("GATES_")}
-        env.update(HARNESS_DEV_GATES=dev, ONLY_CHECKS=only, GATES_AUTO_INPUTS="0", GATES_NO_CACHE="1",
+        env.update(HARNESS_DEV_GATES=dev, GATES_JUDGE_ALL=judge_all, ONLY_CHECKS=only, GATES_AUTO_INPUTS="0", GATES_NO_CACHE="1",
                    GATES_LOADAVG_FILE=str(self.calm), HARNESS_COPY_LAYER_DIR=str(self.layer))
         done = subprocess.run(["bash", "-c", RUN, "stand", str(self.root), str(self.log)],
                               capture_output=True, text=True, env=env, timeout=120)
@@ -99,12 +111,13 @@ class Copy:
 def gate_cases(base: Path) -> None:
     copy = Copy(base)
     count, output = copy.gates()
-    case("папки версии нет — идут все, как прежде", ("2 0", False), (count, "не идут: пробы" in output))
-    copy.switch()
-    count, output = copy.gates()
-    case("с папкой версии проба харнеса не идёт и сосчитана", ("1 0", True),
+    case("копия: проба харнеса не идёт и сосчитана", ("1 0", True),
          (count, "не идут: пробы самого харнеса (1)" in output))
     case("там, где харнес пишут, идут все", "2 0", copy.gates(dev="1")[0])
+    case("строитель судит раскладку копии на стенде — идут все", "2 0", copy.gates(judge_all="1")[0])
+    count, output = copy.gates(only="проба харнеса")
+    case("выборка обновления назвала пробу харнеса — не идёт и не «не прогнано»", ("0 0", False),
+         (count, "не прогнано" in output))
     listed = copy.listed.read_text(encoding="utf-8")
     copy.listed.write_text("проверки: []\n", encoding="utf-8")
     count, output = copy.gates()

@@ -17,7 +17,8 @@
   (в)  MERGE_QUEUE_DUTY_ENABLED в стенде образца "1", в образце пакета — пусто;
   (д)  два стенда 6г разом (поезд и постоянный прогон ворот на одной машине) не делят compose
        project и образы: у каждого прогона свои;
-  (е)  обрыв стенда SIGTERM посреди полного выката — `docker compose -p <стенд> down` всё равно идёт;
+  (е)  обрыв стенда SIGTERM посреди полного выката — `docker compose -p <стенд> down` всё равно идёт,
+       а добитый следом SIGKILL стенд свои контейнеры всё равно снимает;
   (ж)  старт стенда убирает остатки чужих стендов typical-toy-<pid>-*, чей процесс мёртв, а живые
        не трогает;
   (г)  доустановка (install-new.py, её зовёт update.py) не меняет DEPLOY_NEEDS_OWNER,
@@ -45,6 +46,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -80,7 +82,7 @@ case "$1" in
              *" up "*) touch "@DIR@/служба-$proj" ;;
              *" down "*) rm -f "@DIR@/служба-$proj" ;;
              *" port "*) [ -e "@DIR@/служба-$proj" ] || exit 1  # как compose: служба не поднята — порта нет
-                         awk -F'[":]' '/:8080"/ { print "0.0.0.0:" $2 }' docker-compose.yml ;;
+                         awk -F'[":]' '/:8080"/ { print $2 ":" $3 }' docker-compose.yml ;;
            esac; exit 0 ;;
   ps|images|network) left="@DIR@/остатки"; [ -s "$left" ] || exit 0  # остатки чужих стендов: имя на строку
            want=${@: -1}; want=${want#name=}
@@ -92,6 +94,7 @@ case "$1" in
 esac
 """
 
+TOY_PREFIX = "typical-toy"
 checks, failures = 0, 0
 
 
@@ -153,6 +156,9 @@ def own_place(stand) -> None:
     published = [int(p) for p in re.findall(r'["\']?(\d{4,5}):\d+', composes[0].read_text(encoding="utf-8"))] \
         if composes else []
     health = conf.get("STACK_HEALTH_CMD", "") + conf.get("STACK_HEALTH_URL", "")
+    opened = [line for line in re.findall(r'"([^"\n]*:8080)"', composes[0].read_text(encoding="utf-8") if composes else "")
+              if not line.startswith("127.0.0.1:")]
+    report(bool(published) and not opened, "(б) порт образца опубликован только на 127.0.0.1", f"наружу: {opened}")
     report(bool(published) and all(str(p) in health and port_free(p) for p in published),
            "(б) свой порт: опубликован в compose, на него смотрит health, сейчас свободен",
            f"порты {published}, health «{health}»")
@@ -271,6 +277,9 @@ judge = importlib.util.module_from_spec(spec); sys.modules["judge_term"] = judge
 said = {"--план": "сборка: docker build · тесты (этап T)", "--проверка": "success"}
 def deploy(stand, *keys):
     if not keys:
+        if len(sys.argv) > 3:  # зовущий добивает раньше, чем finally дошёл до docker
+            Path(sys.argv[3]).write_text(f"{stand.name}-app\\n", encoding="utf-8")
+            judge.Stand.clean_docker = lambda _stand: os.kill(os.getpid(), signal.SIGKILL)
         os.kill(os.getpid(), signal.SIGTERM)  # предел времени зовущего: timeout(1), systemd stop
     return subprocess.CompletedProcess(["deploy.sh", *keys], 0, said[keys[0]], "")
 judge.Stand.release, judge.Stand.deploy = (lambda *_: None), deploy
@@ -296,6 +305,25 @@ def cleanup_on_term(work: Path) -> None:
     report(re.search(r"(?m)^compose -p \S+ down", calls) is not None,
            "(е) обрыв стенда игрушки SIGTERM посреди выката — `docker compose -p <стенд> down` всё равно идёт",
            f"код {done.returncode}; зовы docker: {calls[-300:]!r}; {done.stderr[-200:]}")
+
+
+def cleanup_on_kill(work: Path) -> None:
+    """(е): SIGKILL через миг после SIGTERM (timeout -k): контейнеры стенда снимает отдельный процесс."""
+    where = work / "добит"
+    where.mkdir()
+    stub = docker_stub(where)
+    env = {**os.environ, "PATH": f"{stub}:{os.environ.get('PATH', '/usr/bin:/bin')}", "TMPDIR": str(where),
+           "PYTHONPATH": str(HERE / "lib")}
+    done = subprocess.Popen([sys.executable, "-c", TERM_RUN, str(JUDGE), str(SAMPLE_CONF), str(stub / "остатки")], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    code = done.wait(timeout=600)
+    removed, until = "", time.monotonic() + 30
+    while not removed and time.monotonic() < until:
+        calls = (stub / "docker.log").read_text(encoding="utf-8") if (stub / "docker.log").exists() else ""
+        removed = next((line for line in calls.splitlines() if line.startswith("rm -f ")), "")
+        time.sleep(0.2)
+    report(code == -9 and f"{TOY_PREFIX}-{done.pid}-" in removed,
+           "(е) стенд, добитый SIGKILL сразу после SIGTERM, контейнеры за собой снял", f"код {code}; снято: «{removed}»")
 
 
 def reap_leftovers(judge, work: Path) -> None:
@@ -343,6 +371,7 @@ def main() -> int:
             deploy_steps(judge, work)
             parallel_stands(judge, work)
             cleanup_on_term(work)
+            cleanup_on_kill(work)
             reap_leftovers(judge, work)
         else:
             report(False, "(а) выкат образца не судим: стенд дотянулся бы до живого docker или ворот машины")

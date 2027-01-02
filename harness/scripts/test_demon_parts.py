@@ -341,6 +341,8 @@ NEW_ENTRIES = {   # файл стенда: (текст, маска его час
                             "scripts/lib/new_door_*.sh"),
     "harness/demons/night-owl.sh": ('if true; then\n    source "$HARNESS_SCRIPTS/lib/owl_eyes.sh"\nfi\n',
                                     "scripts/lib/owl_*.sh"),
+    # Часть зовёт библиотеку, чьё имя начато хвостом имени части: сама она от этого не точка входа.
+    "scripts/lib/owl_eyes.sh": ('source "$HARNESS_SCRIPTS/lib/eyes_send.sh"\n', None),
     "scripts/words.py": ('PARTS = ("one",)\nfor part in PARTS:\n    print(f"words_{part}.py")\n', None),
     "scripts/quotes.py": ('TEXT = """\nPARTS = ("one",)\nfor part in PARTS:\n    exec(f"quotes_{part}.py")\n"""\n', None),
     "scripts/other.py": ('PARTS = ("one",)\nfor word in PARTS:\n    exec(word)\nprint(f"other_{NAME}.py")\n', None),

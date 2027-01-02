@@ -58,9 +58,9 @@ trap 'rm -rf "$RUN_TMP"' EXIT
 # живут, пока та же проба не пойдёт снова. Мёртвых хозяев подметают ворота — все пробы разом.
 ( . "$SWEEP_LIB"; sweep_dead_stands "${GATES_STAND_PREFIX:-/tmp/proba-}" )
 
-# Обёртка проверки и счётчики зелёных/красных/жёлтых — scripts/lib/gates_check.sh.
+# Обёртка проверки и счётчики — scripts/lib/gates_check.sh; у копии она берёт только её проверки.
 # shellcheck disable=SC1091
-. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gates_check.sh"
+GATES_COPY=$([ "${HARNESS_DEV_GATES:-0}" = 1 ] || echo 1); . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gates_check.sh"
 
 # ── самотест: зелёная и красная проверки обязаны считаться порознь ───────────
 if [ "${1:-}" = "--selftest" ]; then
@@ -257,22 +257,22 @@ done
 # Корень — аргументом: без него гейт берёт PROJECT_DIR паспорта и в прогоне по
 # снимку судил бы живое дерево.
 проверка "секреты"        bash scripts/check-secrets.sh "$ROOT"
-# Права ВНУТРИ каталога секретов не проверял никто: два файла пролежали
-# читаемыми для всей машины с 10.09 по 27.09.2026 (замер ревизии харнеса).
+проверка "обновление встало" python3 scripts/lib/copy_alive.py установка
+проверка "сторож на деле" python3 scripts/lib/copy_alive.py сторож
+проверка "живое после обновления" python3 scripts/lib/copy_alive.py живое
+проверка "внимание после обновления" python3 scripts/lib/copy_alive.py внимание
+проверка "копия жива: проба" python3 scripts/test_copy_alive.py
 проверка "права секретов" python3 scripts/check-secrets-perms.py
 проверка "гигиена"        python3 scripts/check-context-hygiene.py --repo "$ROOT"
-# Ожидание владельца в STATE.md и свежей передаче без основания держит работу часами
-# (29.11: «не включать без владельца» без его слова). Проба — следом.
+# Ожидание владельца в STATE.md и свежей передаче без основания держит работу часами.
 проверка "ожидания-владельца" python3 scripts/check-owner-waits.py --repo "$ROOT"
 проверка "ожидания-владельца: проба" python3 scripts/test_check_owner_waits.py
 # Карта едет в контекст КАЖДОЙ сессии: подробности карточки нужны при разборе
-# задачи, а не всегда. Замер 12.09.2026 — 31 карточка держала 29 397 лишних
-# знаков, карта была на 92 % потолка.
+# задачи, а не всегда.
 проверка "прополка карты" python3 scripts/weed-the-map.py --проверить
 проверка "прополка-самотест" python3 scripts/weed-the-map.py --selftest
-# Карту пишут пятеро, и общий лок брали двое: атомарная запись спасает от
-# полуфайла, но не от гонки — пока демон читал карту, агент дописал карточку,
-# и замена стёрла её (замер 12.09.2026).
+# Карту пишут несколько писателей. Атомарная запись спасает от полуфайла, но не от гонки: без общего лока
+# замена стирает карточку, дописанную, пока демон читал карту.
 проверка "писатели карты" python3 scripts/check-map-writers.py
 проверка "писатели-самотест" python3 scripts/check-map-writers.py --selftest
 # Механика очереди канала — общая у обоих сторожей; её больные случаи
@@ -289,6 +289,7 @@ done
 проверка "выбор: предмет двери"   python3 scripts/test_select_checks_doors.py
 проверка "выбор: кладёт в стенд"  python3 scripts/test_select_checks_stands.py
 проверка "выбор: входы сверок реестра" python3 scripts/test_select_checks_registry_inputs.py
+проверка "выбор: называет данные" python3 scripts/test_select_checks_named_data.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
@@ -456,9 +457,9 @@ done
 # Строка приказов не уходит из ORDERS и слов владельца без переноса в архив прополки:
 # в рабочем дереве потерю не видно, видна только против HEAD~.
 проверка "прополка без потерь" python3 scripts/check-memory-weeding.py
-# Задача, сказанная в канал, обязана дойти до карты: 941 сообщение в очереди,
-# 171 с признаком работы, и связи «сообщение → задача» не было ни одной.
+# Задача, сказанная в канал, обязана дойти до карты.
 проверка "задачи из канала" python3 scripts/tasks-from-channel.py
+проверка "задачи из канала-проба" python3 scripts/test_tasks_from_channel.py
 проверка "слово собеседника группы" python3 scripts/test_tasks_from_channel_speaker.py
 проверка "исход письма названного отправителя" python3 scripts/test_tasks_from_channel_senders.py
 # Вести демонов и поезда владельцу сессия иначе не видит: 35 за 48 ч, ни одной в контексте.
@@ -935,12 +936,12 @@ done
 проверка "остатки пакета" python3 scripts/check-package-leftovers.py
 проверка "ключи образца"  python3 scripts/check-sample-config-keys.py
 проверка "память-в-гит"   bash scripts/test_memory_commit.sh
-# Каждое сообщение владельца доезжает до панели сразу, и все писатели в панель
-# идут одной дверью под общим локом: иначе тексты склеиваются до Enter.
+# Все писатели в панель идут одной дверью под общим локом: иначе тексты склеиваются до Enter.
 проверка "лок панели"      bash scripts/test_pane_lock_instant.sh
 проверка "метки доставки"  bash scripts/test_delivery_marks.sh
 проверка "голос отдельным обработчиком"  bash scripts/test_voice_worker.sh
 проверка "расшифровка голоса"  bash scripts/test_transcribe_voice.sh
+проверка "модель голосовых"  python3 scripts/test_speech_engine.py
 # Каждое принятое сообщение имеет конечную метку; «принял» не держит цикл приёма.
 проверка "след доставки (проба)"  bash scripts/test_delivery_trace.sh
 проверка "след доставки"  python3 scripts/delivery-latency.py --след --ворота
@@ -1030,8 +1031,6 @@ done
 проверка "права-самотест" python3 scripts/check-panel-permissions.py --selftest
 # Признак согласия владельца — сторож И-2 и полуавтомата: «делай деплой, да»
 # не должно разрешать отправку, «выкат после 3 этапа» — не согласие вовсе.
-# Проверка была написана 03.09 и до ревизии 10.09 её не запускал НИКТО: ни
-# ворота, ни pre-commit, ни демон. Проверка, которую не запускают, не сторожит.
 проверка "согласие"       python3 scripts/test_deploy_guard_consent.py
 # У пишущего пути обязан быть хозяин и потолок: «мусор» — один дефект, а не
 # семь разных уборок (замечание владельца П-3).
@@ -1060,6 +1059,7 @@ done
 проверка "отчёт о неэффективных задачах" python3 scripts/test_task_efficiency.py
 проверка "скорость: судья" python3 scripts/test_speed_mode.py
 проверка "скорость: сторож" bash scripts/test_warden_speed.sh
+проверка "скорость: диск и отказ" python3 scripts/test_speed_disk.py
 проверка "сеть серверов: суд и дверь" python3 scripts/test_evolution_net.py
 проверка "сеть серверов: опрос раз в минуту" python3 scripts/test_evolution_net_poll.py
 проверка "сеть серверов: крючок письма" python3 scripts/test_evolution_net_hook.py
@@ -1361,10 +1361,10 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "перенос режима на копиях" python3 scripts/test_update_mode_migration.py
     проверка "показ режима процессов"   python3 scripts/test_process_mode_view.py
     проверка "порт после смены" bash scripts/test_shift_leftover_port.sh
+    проверка "порты стендов" python3 scripts/test_stand_local_port.py
     проверка "пинок сторожа"    bash scripts/test_warden_kick.sh
     проверка "начало сторожа"   bash scripts/test_warden_pane_flag.sh
     проверка "кнопка будит смену" python3 scripts/test_button_press_wakes_shift.py
-    # Паспорта обещают ворота, а строки не было — «кто зовёт» и «население кода» краснели.
     # Все на своих стендах; дольше всех диспетчер при выключенном харнесе (~40 с соло).
     проверка "диспетчер: харнес выключен" bash scripts/test_dispatcher_harness_off.sh
     проверка "один судья двух смен" python3 scripts/test_finishing_shift_judges.py

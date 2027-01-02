@@ -8,6 +8,8 @@
     --обход      снять или продолжить опись; ключи: --предел-с N, --нагрузка-до X (на ядро),
                  --порог-мб N, --корень P (стенд: дерево вместо настоящего диска)
     --показать   готовая опись строками «хозяин<TAB>МБ», ниже советы
+    --собранное-go <каталог>   собранные программы Go, которых никто не держит и не называет служба: «путь<TAB>МБ»;
+                 занятые — в stderr с причиной; ничего не удаляет
 
 Совет «удалить» — утверждение, что место ничьё. Всё, чего не удалось проверить (docker молчит, настройка
 веб-сервера не читается), снимает советы, а не считается отсутствием хозяина.
@@ -42,6 +44,7 @@ BATCH = 100
 SPLIT_LIMIT = 5000
 QUERY_LIMIT_S = 60
 DOCKER_LIMIT_S = 60
+GO_LEAST = 1048576
 PRE_DEPLOY = "перед-выкатом-*"
 PRE_UPDATE = "обновление-*"
 ANONYMOUS = re.compile(r"[0-9a-f]{64}")
@@ -52,6 +55,8 @@ UNFINISHED = ("*.part", "*.tmp", f"*{copy_seal.UNFINISHED}")
 DUMPS = ("*.dump", "*.sql", "*.dump.gz", "*.sql.gz", "*.sql.zst")
 # Слова режутся только масками: IFS пуст, а сама маска — довод, не текст команды.
 EXPAND = 'IFS=; for mask; do for file in $mask; do if [ -f "$file" ]; then printf "%s\\0" "$file"; fi; done; done'
+# Цель ссылки — вместе с ней: место занимает она.
+SPOTS = 'IFS=; for mask; do for spot in $mask; do if [ -e "$spot" ]; then printf "%s\\0" "$spot"; realpath -z -- "$spot"; fi; done; done'
 PATH_TOKEN = re.compile(rb"/[^\s;:,='\"{}()]+")
 Unproven, docker_lines = disk_owners.Unproven, disk_owners.docker_lines
 
@@ -128,6 +133,19 @@ class Disk:
         return sizes, done.returncode not in TIMED_OUT
 
 
+def own_spots(disk: Disk, rules: dict) -> set:
+    """Места, которые копия назвала своими, и цели их ссылок; под root: закрытый каталог иначе сошёл бы за пустой."""
+    masks = [disk.root + place for place in rules["свои_места"]]
+    found = disk.query("sh", "-c", SPOTS, "sh", *masks) if masks else b""
+    if found is None:
+        raise Unproven("места проекта не прочитаны")
+    return {os.fsdecode(spot) for spot in found.split(b"\0") if spot}
+
+
+def claimed(path: str, spots: set) -> bool:
+    return any(disk_owners.inside(spot, path) or disk_owners.inside(path, spot) for spot in spots)
+
+
 def loose_volumes() -> dict:
     """{имя: каталог} томов, которых не берёт ни один контейнер, даже остановленный."""
     if not shutil.which("docker"):
@@ -164,6 +182,11 @@ def new_walk(disk: Disk, rules: dict, settings: dict, now: float) -> dict:
     sessions = [path for path in glob.glob(disk.root + rules["сессии"]) if os.path.isdir(path) and not os.path.islink(path)]
     named = {owner: [path for place in disk_owners.words(settings.get(key)) for path in glob.glob(disk.root + place)
                      if path not in places] for owner, key in disk_owners.NAMED_BY_COPY.items()}
+    for place, owner in rules["свои_места"].items():
+        named.setdefault(owner, []).extend(
+            path for path in glob.glob(disk.root + place)
+            # Место, внутри которого лежат другие места описи, уже посчитано ими; корень вышел бы обходом всего диска.
+            if not any(disk_owners.inside(known, path) for known in places))
     # Известное и нужное для совета — первым, хранилище docker — последним: оно одно съедает весь предел.
     owners = disk_owners.Owners(rules, settings, disk.root)
     places.sort(key=lambda path: {"docker": 2, disk_owners.UNKNOWN: 1}.get(owners.of(disk.logical(path)), 0))
@@ -261,6 +284,7 @@ class Evidence:
         except Unproven as err:
             # Копии и тома судятся не по этому: их советы слепота не снимает.
             self.blind = str(err)
+        self.own = own_spots(disk, rules)
         # Настройка часто называет ссылку, а место занимает то, на что она ведёт.
         self.named = {os.path.realpath(os.fsdecode(token)) for token in set(PATH_TOKEN.findall(self.text))}
 
@@ -269,6 +293,8 @@ class Evidence:
         held = disk_owners.user_of(path, self.mounts, self.running)
         if held:
             return held
+        if claimed(path, self.own):
+            return "место проекта"
         spelled = re.search(re.escape(os.fsencode(path)) + rb"(?![\w.-])", self.text)
         linked = any(disk_owners.inside(place, path) for place in self.named)
         return "названо в настройках служб" if spelled or linked else self.blind
@@ -454,6 +480,7 @@ def volume_offers(disk: Disk, owners: disk_owners.Owners, judge: Judge, walk: di
         size, changed = total(walk, path)
         anonymous = bool(ANONYMOUS.fullmatch(name))
         if (name not in still or not size or path in walk["missed"] or owners.is_product_name(name)
+                or claimed(path, judge.evidence.own)
                 or judge.age_reason(changed, "безымянный том" if anonymous else "")):
             continue
         try:
@@ -545,20 +572,27 @@ def still_extra(paths: list) -> bool:
     """Лишние ли эти копии и сейчас: за сутки до «Да» новейшие могли испортиться или уйти. Исчезнувшие не судятся."""
     left = {path for path in paths if os.path.lexists(path)}
     beside = [entry.path for folder in {os.path.dirname(path) for path in left} for entry in os.scandir(folder)]
-    spare = spare_copies(night_copies(beside), disk_owners.load_rules()["копий_оставить"])
-    return left <= {path for copies in spare.values() for path in copies}
+    keep, _cleaned = disk_owners.copies_kept(disk_owners.load_rules(), config.из_файла(config.путь_harness_conf()))
+    spare = spare_copies(night_copies(beside), keep)
+    try:
+        own = own_spots(Disk("/"), disk_owners.load_rules())
+    except Unproven:
+        return False
+    return left <= {path for copies in spare.values() for path in copies if not claimed(path, own)}
 
 
 def copies_offer(judge: Judge, walk: dict, kinds: dict, least_kb: float) -> list:
     """Старые копии харнеса одной кнопкой на точный список; дверь списка не отдаёт последнюю целую свежую."""
-    keep = judge.rules["копий_оставить"]
-    old = spare_copies(kinds, keep)
+    keep, cleaned = disk_owners.copies_kept(judge.rules, judge.knobs)
+    spare = {kind: [path for path in copies if not claimed(path, judge.evidence.own)]
+             for kind, copies in spare_copies(kinds, keep).items()}
+    old = {kind: copies for kind, copies in spare.items() if copies}
     paths = delete_list.canonical([path for copies in old.values() for path in copies])
     size = sum(total(walk, path)[0] for path in paths)
     if len(paths) < 2 or size < least_kb or judge.door.list_refusal(paths, paths, judge.roots, judge.knobs):
         return []
     counts = ", ".join(f"{kind} {len(copies)}" for kind, copies in old.items())
-    left = "новейшие останутся: " + ", ".join(f"{kind} {keep[kind]}" for kind in old)
+    left = "новейшие останутся: " + ", ".join(f"{kind} {cleaned[kind]}" for kind in old)
     return [{"subject": delete_list.subject_of(paths), "paths": paths, "places": paths, "name": f"старые копии харнеса ({counts})",
              "kb": size, "changed": max(total(walk, path)[1] for path in paths), "owner": disk_owners.COPIES,
              "fact": left, "inside": f"копий {len(paths)}, {left}"}]
@@ -611,6 +645,8 @@ def hints(disk: Disk, walk: dict, totals: dict, least_kb: float) -> list:
     found.append(("журналы сессий", totals.get("журналы сессий", 0), "не удалять: сжать те, что старше 14 дней"))
     found.append((disk_owners.CACHES, named[disk_owners.CACHES] + totals.get(disk_owners.CACHES, 0),
                   "восстановятся сами, чищу без тебя"))
+    found += [(owner, size + totals.get(owner, 0), "место проекта: решает его смена, кнопки нет")
+              for owner, size in named.items() if owner.startswith(disk_owners.PROJECT_OWNER)]
     found += [(f"журнал контейнера {name}", size, "поставить предел max-size") for name, size in endless_logs(disk)]
     return [{"name": name, "kb": size, "advice": advice}
             for name, size, advice in sorted(found, key=lambda row: -row[1]) if size >= least_kb]
@@ -678,7 +714,7 @@ def survey(root: str) -> str:
     """Снять или продолжить опись; → строка журнала уборки."""
     if on_stand(root):
         return "конфиги стенда — настоящий диск не обхожу"
-    settings = {**config.конфиг(config.путь_harness_conf()), **config.конфиг()}
+    settings = {**config.конфиг(config.путь_harness_conf()), **config.конфиг(), **disk_owners.docker_places()}
     rules = disk_owners.load_rules()
     seconds = argument("--предел-с", rules["предел_с"])
     limits = Limits(seconds, min(rules["предел_места_с"], seconds / 3),
@@ -726,14 +762,53 @@ def show() -> int:
     return 0
 
 
+def go_binaries(folder: str) -> list:
+    """[(путь, байт)] собранного Go: метка сборки в начале файла. Просто ELF мало — так выглядят и программы из .venv."""
+    found = []
+    for parent, _folders, names in os.walk(folder):
+        for path in (os.path.join(parent, name) for name in names):
+            if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) < GO_LEAST:
+                continue
+            try:
+                with open(path, "rb") as file:
+                    head = file.read(4096)
+            except OSError:
+                continue
+            if head.startswith(b"\x7fELF") and b"Go\0\0" in head:
+                found.append((path, os.path.getsize(path)))
+    return sorted(found)
+
+
+def idle_go(folder: str) -> int:
+    """Напечатать собранное Go, которым никто не пользуется; занятое и непроверенное — в stderr с причиной."""
+    folder = os.path.realpath(folder)
+    try:
+        evidence = Evidence(Disk("/"), disk_owners.load_rules())
+    except Unproven as err:
+        print(f"не предлагаю ничего: {err}", file=sys.stderr)
+        return 1
+    # Служба называет и рабочий каталог, а программу в нём — относительным путём.
+    homes = [place for place in evidence.named if disk_owners.inside(place, folder)]
+    for path, size in go_binaries(folder):
+        held = evidence.user_of(path) or ("каталог назван в настройках служб"
+                                          if any(disk_owners.inside(path, home) for home in homes) else "")
+        if held:
+            print(f"не предлагаю {path}: {held}", file=sys.stderr)
+        else:
+            print(f"{path}\t{size // 1048576}")
+    return 0
+
+
 def main() -> int:
+    if "--собранное-go" in sys.argv[:-1]:
+        return idle_go(sys.argv[sys.argv.index("--собранное-go") + 1])
     if "--показать" in sys.argv:
         return show()
     if "--обход" in sys.argv:
         root = sys.argv[sys.argv.index("--корень") + 1] if "--корень" in sys.argv else "/"
         print(f"опись диска: {survey(root)}")
         return 0
-    print("ключи: --обход [--предел-с N] [--нагрузка-до X] [--порог-мб N] [--корень P] | --показать", file=sys.stderr)
+    print("ключи: --обход [--предел-с N] [--нагрузка-до X] [--порог-мб N] [--корень P] | --показать | --собранное-go <каталог>", file=sys.stderr)
     return 2
 
 

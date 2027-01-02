@@ -130,6 +130,10 @@ def cases() -> None:
         check("БОЛЬНОЙ 3.15: сводка считает мёртвую заявку", "мёртвых заявок 1" in out,
               out.strip()[-200:])
 
+        rc, out = run_main(yard, HEALTHY + "  scripts/tg_send.sh: вторая причина\n")
+        check("БОЛЬНОЙ: ключ записан дважды — main() rc 2, ключ назван",
+              rc == 2 and named(out, "scripts/tg_send.sh", "дважды"), f"rc {rc}: {out.strip()[:300]}")
+
         rc, out = run_main(yard, HEALTHY + "  scripts/tiho.sh: право без ключа\n")
         check("БОЛЬНОЙ 3.15: мёртвое право говорить при лимите — main() rc 1 с именем",
               rc == 1 and named(out, "scripts/tiho.sh", "заявлено право"),

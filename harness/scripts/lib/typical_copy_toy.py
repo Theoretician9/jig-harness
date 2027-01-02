@@ -42,14 +42,30 @@ def reap_dead_stands(env: dict) -> None:
         remove_stand_docker(name, env, Path("/nonexistent"))
 
 
+# Отдельным сеансом: зовущий (timeout -k 5) через пять секунд после SIGTERM добивает всю группу, и уборка
+# в finally не успевает — порт стенда оставался открытым до следующего стенда. Три захода: выкат, который
+# шёл в миг обрыва, поднимает службу уже после первого.
+DETACHED_SWEEP = """for _ in 1 2 3; do
+    /bin/sh "$2" ps -aq --filter "name=$1" | xargs -r /bin/sh "$2" rm -f
+    sleep 3
+done >/dev/null 2>&1"""
+
+
+def stop_on_term(name: str, env: dict) -> None:
+    """SIGTERM: контейнеры стенда снимает процесс, который переживёт SIGKILL, остальное — finally (выход 143)."""
+    subprocess.Popen(["bash", "-c", DETACHED_SWEEP, "_", name, str(HERE / "lib" / "docker_road.sh")], env=env, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.exit(143)
+
+
 def toy_product_lines(new: Path, sample_conf: Path, base_image: str) -> list:
     """Вторая типовая копия: выкат продукта-игрушки на новом выпуске. Строки итога; провал — «новая красная»."""
     work = Path(tempfile.mkdtemp(prefix="proba-typical-copy-toy-"))
     stand = None
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # без этого finally (уборка docker) не идёт
     try:
         # Хвост mkdtemp бывает с «_» подряд или в конце — такое имя образа docker отвергает.
         stand = Stand(work, sample_conf, name=f"{TOY_NAME}-{os.getpid()}-{os.urandom(4).hex()}")
+        signal.signal(signal.SIGTERM, lambda *_: stop_on_term(stand.name, stand.env))
         if shutil.which("docker"):
             reap_dead_stands(stand.env)
         stand.enable_duty()

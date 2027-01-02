@@ -53,6 +53,8 @@
  10. проба на Python сама обходит каталог F по шаблону с расширением кода (`(HERE / "lib").glob("*.py")`)
      и судит найденное: F она по имени не называет. Обход, чьи файлы уходят в копию, — раскладка стенда.
      Входит и в `--прямые`; порог, строка `не прогнано, долгие…` и молчание при `--поезд` — как у правила 9.
+ 11. проба называет F — данные из `данные_по_имени:` (release-train.yaml; stand_copies.named_data). Входит в
+     `--прямые` и `--поезд`, тяжёлые — по `тяжёлая_до_с:`. Реестр с читателями сверх потолка судит `входы_проб:`.
 Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
 объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
 судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
@@ -369,6 +371,10 @@ def rule_scan(check: Check, f: str, inputs: dict) -> bool:
     return f in inputs["scans"].get(check.name, ())
 
 
+def rule_named(check: Check, f: str, inputs: dict) -> bool:
+    return f in inputs["named"].get(check.name, ())
+
+
 DECLARED_LABEL, READS_LABEL = "объявление ворот", "читает объявления"
 CONVERGE_RULE = ("сходимость", rule_converge)
 
@@ -402,6 +408,7 @@ RULES = (
     ("предмет двери", rule_door),
     ("кладёт в стенд", rule_stand),
     ("судит обходом", rule_scan),
+    ("называет данные", rule_named),
     CONVERGE_RULE,
 )
 
@@ -410,7 +417,7 @@ RULES = (
 # (сверщики реестров судят его дёшево), предмет двери подмены, новый импорт файла стенда, обход каталога. «Кто зовёт» и входы механизма сюда не входят — они дают
 # основную массу выбора.
 DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "предмет двери", "кладёт в стенд",
-                                                   "судит обходом", "входы проб", "новый файл")) + (CONVERGE_RULE,)
+                                                   "судит обходом", "называет данные", "входы проб", "новый файл")) + (CONVERGE_RULE,)
 
 # Правила без графа вызовов, переписи читателей и дверей — одна секунда на всё дерево. Ими предпроверка
 # очереди (merge-queue.py) решает, какие из `предпроверка_по_входам:` звать: сверка реестра, чей вход
@@ -452,7 +459,7 @@ def select(checks: list, files: list, always_all: list, inputs: dict, heavy: boo
     """Строки (проверка, правило, файл) в порядке gates.sh."""
     regular = [c for c in checks if heavy or not c.heavy or c.name in inputs["converge"]]
     regular += [c for c in checks if c.name in inputs["heavy_doors"] or c.name in inputs["stands"]
-                or c.name in inputs["scans"]]
+                or c.name in inputs["scans"] or c.name in inputs["named"]]
     # Пробу, названную в данных судьёй узла, выбрал человек, а не догадка правил: тяжесть её не
     # снимает, иначе правку двери согласия в поезде не судил бы никто.
     pool = [c for c in checks if c in regular or check_file(c.words) in inputs["probes"]]
@@ -632,6 +639,12 @@ def door_subjects(root: Path, owns: set, files: list, texts: dict | None = None)
     return stand_copies.door_subjects(probe_texts(root, owns, texts), owns, files, tree_paths(root))
 
 
+def named_data(root: Path, checks: list, files: list, texts: dict, keys_of: dict, spec: dict) -> tuple[dict, dict]:
+    """(реестры, образцы): имя проверки → файлы данных из files, которые называет её проба или самотест."""
+    owns = {c.name: [own, *sorted(selftest_names(own))] for c in checks if (own := check_file(c.words))}
+    return stand_copies.named_data(probe_texts(root, {p for own in owns.values() for p in own}, texts), owns, files, keys_of, spec)
+
+
 SHARED_DOORS = "двери_общих_данных"
 
 
@@ -732,15 +745,6 @@ def changed_keys(root: Path, spans: list, f: str) -> set | None:
     return keys
 
 
-def narrowed(found: set, keys: set | None, by_word: dict) -> set:
-    """Читатели F, чей текст называет изменённый ключ. Ключ, который по имени не читает ни один
-    читатель, — снова все читатели: иначе правку такого ключа не судил бы никто."""
-    if keys is None:
-        return found
-    per_key = [found & by_word.get(key, set()) for key in keys]
-    return set().union(*per_key) if all(per_key) else found
-
-
 def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set, skip: set, ceiling: int,
              keys_of: dict, name_readers: bool = False) -> dict:
     """Файл F → имена проверок, которые его читают; F с читателями сверх потолка не раскрывается.
@@ -755,7 +759,7 @@ def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set
     result = {}
     for f in judged:
         found = set().union(*(who for tail, who in by_tail.items() if tail_fits(tail, f, names)))
-        found = narrowed(found, keys_of.get(f), by_word)
+        found = stand_copies.narrowed(found, keys_of.get(f), by_word)
         if len(found) > ceiling:
             print(f"читатели: {f} — {len(found)} проверок, судит полный прогон", file=sys.stderr)
             if name_readers:
@@ -947,11 +951,17 @@ def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: lis
     stands = stands_of(root, checks, importing, texts) if importing else {}
     scanning = [c for c in checks if check_file(c.words) not in inputs["outside"]]
     scans = subjects_of(root, scanning, code, texts, stand_copies.scan_subjects) if code and not train else {}
+    named, samples = named_data(root, scanning, files, texts, keys_of, data_spec := train_data.get("данные_по_имени") or {})
+    heavy_named = [c.name for c in checks if c.heavy and not heavy and c.name in named]
+    price = median_seconds(root, heavy_named) if heavy_named else {}
+    dear = [n for n in heavy_named if price.get(n, float("inf")) > data_spec.get("тяжёлая_до_с", 0)]
     # С --всё проба двери и стенда берётся при любой медиане: журналы замеров читать незачем.
     seconds = median_seconds(root, [*doored, *stands, *scans]) if (doored or stands or scans) and not train and not heavy else {}
     limits = train_data.get("выбор") or {}
     limit = limits.get("тяжёлая_до_с", 0)
     inputs["heavy_doors"] = {n for n in doored if (heavy_subjects if train else seconds.get(n, limit + 1) <= limit)}
+    inputs["named"] = {n: (set() if n in dear else named.get(n, set())) | samples.get(n, set()) for n in {**named, **samples}}
+    doored, seconds = list(dict.fromkeys([*doored, *dear])), {**price, **seconds}
     # Положенный файл — такой же предмет, как файл двери, но только в пределах порога: пробу из `входы_проб:`
     # выбор держит при любой цене, и иначе она шла бы от каждого файла своего стенда.
     for check in checks:

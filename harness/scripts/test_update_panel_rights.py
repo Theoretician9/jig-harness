@@ -88,6 +88,11 @@ stale = rendered() + f"harness-panel ALL=(root) NOPASSWD: /usr/bin/python3 {proj
 gaps = panel_gaps(stale)
 c.check("лишняя строка, которой в шаблоне нет, — пробел", True, len(gaps) == 1 and "old.py" in gaps[0])
 
+other_mode = mode_rule.replace("NOPASSWD:", "NOPASSWD: NOEXEC:")
+gaps = panel_gaps(rendered().replace(mode_rule, other_mode))
+c.check("правило то же по имени, но другое текстом, — оба текста названы", True,
+        len(gaps) == 1 and f"нет правил: «{mode_rule}»" in gaps[0] and f"лишние правила: «{other_mode}»" in gaps[0])
+
 c.check("права с чужим PROJECT_DIR — пробел (судится подстановка паспорта)", 1,
         len(panel_gaps(rendered(project_dir=Path("/var/www/Чужой")))))
 c.check("права с чужим AGENT_USER — пробел", 1, len(panel_gaps(rendered(user="другой"))))

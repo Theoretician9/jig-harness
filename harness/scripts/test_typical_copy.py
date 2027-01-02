@@ -19,10 +19,10 @@
                 (update-rollback.yaml нового выпуска) — в выборке проверок;
   мутация     — версий копий не узнано → старое — прошлый выпуск; в новом выпуске изоляция
                 tmux судит копию как НАШУ машину (не главная: update.py с update-rollback.yaml
-                её ставит с карантином, замок — отказывает) и сломана «маска секретов»
+                её ставит с карантином, замок — отказывает) и сломана «сторож на деле»
                 (главная), обновлятор нового выпуска отличается — постановку ведёт он
                 (перезапуск прежнего): update.py откатывает — код 1, «не поставил: самопроверка не
-                прошла», новые красные «изоляция tmux» (свой .sh в причине) и «маска секретов»;
+                прошла», новые красные «изоляция tmux» (свой .sh в причине) и «сторож на деле»;
   карантин    — в новом выпуске красны «признаки», у нас под карантином: стенд судит их, код 1.
 И вторая типовая копия — с продуктом-игрушкой: `deploy.sh --план` выходит нулём и называет
 цепочку; `--проверка` идёт, когда docker и образ alpine:3.20 есть, иначе «пропущено».
@@ -66,7 +66,7 @@ from stand import git_with  # noqa: E402
 JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.py")
 MUTATED = "harness/scripts/check-tmux-isolation.py"
 SIGNALS = "harness/scripts/check-signals.py"
-MASK = "harness/scripts/test_check_secrets_mask.sh"  # «маска секретов» — главная проверка отката
+GUARD = "harness/hooks/guard_bash.py"  # его судит «сторож на деле» — главная проверка отката
 UPDATER = "harness/scripts/update.py"
 LAYOUT = "harness/razlozhit-harnes.sh"
 ROLLBACK = "harness/config/update-rollback.yaml"
@@ -183,7 +183,7 @@ def release_history(work: Path, clean: Path) -> tuple:
     updater = build / UPDATER
     updater.write_text(updater.read_text(encoding="utf-8") + "\n# проба: обновлятор нового выпуска\n",
                        encoding="utf-8")
-    (build / ROLLBACK).write_text('главные:\n  - имя: "сторож команд"\n    почему: "проба"\n', encoding="utf-8")
+    (build / ROLLBACK).write_text('главные:\n  - имя: "сторож на деле"\n    почему: "проба"\n', encoding="utf-8")
     servers = work / "серверы"
     servers.mkdir()
     for name, version in (("древняя", "0.8.0"), ("старая", "0.9.1 (пакет abcdef1)"),
@@ -281,7 +281,7 @@ def main() -> int:
         report("свой код копии цел: коммит проекта" in said and "crontab" in said,
                "(в) свой код копии (коммит, crontab, свой .sh) на стенде и цел после обновления",
                said[-400:])
-        report("сторож команд" in said and "изоляция tmux" in said,
+        report("сторож на деле" in said and "изоляция tmux" in said,
                "(в) выборка: проверки предмета копии и главные из update-rollback.yaml", said[-400:])
         report("красная в данных копии «указания»" in said and "1794700000.3" in said,
                "данные копии: указание владельца за часы обновления названо, а не отказом", said[-400:])
@@ -304,11 +304,11 @@ def main() -> int:
         (mutated / UPDATER).write_text((mutated / UPDATER).read_text(encoding="utf-8")
                                        + "\n# проба: обновлятор нового выпуска\n", encoding="utf-8")
         if not (mutated / ROLLBACK).is_file():   # выпуск без главных: откатывает любая новая красная
-            (mutated / ROLLBACK).write_text('главные:\n  - имя: "маска секретов"\n', encoding="utf-8")
+            (mutated / ROLLBACK).write_text('главные:\n  - имя: "сторож на деле"\n', encoding="utf-8")
         if mutate(mutated, MUTATED,
                   '    return config.конфиг(config.путь_harness_conf()).get("HARNESS_DEV_GATES") == "1"\n',
-                  "    return True\n") and mutate(mutated, MASK, "#!/usr/bin/env bash\n",
-                                              '#!/usr/bin/env bash\necho "[маска] мутация пробы: маска снята"\nexit 1\n'):
+                  "    return True\n") and mutate(mutated, GUARD, "import builtins\n",
+                                              'import builtins\nraise RuntimeError("мутация пробы")\n'):
             rc, said = judged(clean, mutated, no_quarantine, no_servers, toy_image="alpine:0-typical-absent")
             report("[обновление] постановку ведёт обновлятор новой версии" in said and BRIDGE not in said,
                    "(б) обновлятор копии с перезапуском → update.py --поставить прежнего передаёт новому",
@@ -322,8 +322,8 @@ def main() -> int:
                    "мутация «судит как нашу машину» → код 1, «изоляция tmux» и свой файл копии в причине",
                    f"код {rc}: {said[-400:]}")
             report("update.py --поставить не поставил: самопроверка не прошла" in said
-                   and "новая красная «маска секретов»" in said and "маска снята" in said,
-                   "(г) откат update.py на стенде (главная «маска секретов») = отказ замка с причиной", said[-400:])
+                   and "новая красная «сторож на деле»" in said and "не пропустил: ls -la" in said,
+                   "(г) откат update.py на стенде (главная «сторож на деле») = отказ замка с причиной", said[-400:])
         held = work / "под-карантином"
         shutil.copytree(clean, held)
         quarantine = work / "карантин.yaml"

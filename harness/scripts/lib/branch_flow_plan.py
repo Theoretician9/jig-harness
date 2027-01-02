@@ -12,18 +12,21 @@ import csv
 import datetime as dt
 import fnmatch
 import hashlib
+import json
 import re
 import subprocess
 from collections import Counter
 from pathlib import Path
 
 import code_debt
+import release_tags
 import yaml_fast
 
 PLAN = "dev-plan.yaml"
 DONE = frozenset({"test", "done", "принято"})
 CHECKED = frozenset({"done", "принято"})      # проверено; test — сделано, но ждёт живой проверки
 OPEN = frozenset({"plan", "wip"})
+SET_ASIDE = "беклог"
 NEW_LETTER = "Новые письма с других серверов, ещё не разобраны"
 STARTED_LETTER = "Письма с других серверов без понятного названия, работа уже начата"
 # Место задачи: (слова, близость к концу). Список на странице идёт от ближних к концу.
@@ -45,6 +48,11 @@ STATES = {
     "неясно": ("ждёт", "помощника, начатое сейчас стоит"), "не_начата": ("не начата", None),
 }
 SHARES = ("сделано", "делается", "ждёт", "не начата")
+COMMIT_NOTE = re.compile(r"Коммит(?:ы)? [0-9a-f]{7,}|Владелец \d")     # запись о коммите или слова владельца в чек-листе: след работы, а не её шаг
+# Источник карточки письма: находка лежит в каталоге сервера, у письма его имя стоит после даты.
+LETTER = re.compile(r"evolution:(?:находки/([^/]+)/|почта/[^/]+/\d{4}-\d{2}-\d{2}-)(.*)")
+INSTALLED = re.compile(r"находки/([^/]+)/\d{4}-\d{2}-\d{2}-update-([0-9a-f]{7})-report-\d{6}-ok\.md")
+COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{9}(?![0-9a-f])")
 NO_NAME = "Задачи без понятного названия"
 # Имена из кода: вызов, файл, путь, ключ, карточка, ветка, номер части. Владельцу такое название ничего не говорит.
 CODE_WORDS = re.compile(r"\w\(\)|\.(?:py|sh|js|md|json|ya?ml)\b|\w_\w|\bhr\.|(?<!\S)--\w|[<>`]|[a-z]/[a-z]|\b[a-z]+\d*(?:-[a-z0-9]+)+\b"
@@ -58,7 +66,7 @@ def load(project: Path) -> dict | None:
         return None
     plan = yaml_fast.load(path.read_text(encoding="utf-8"))
     with open(project / plan["карточки"], encoding="utf-8", newline="") as table:
-        plan["шаг_карточки"] = {row["id"]: row["шаг"] for row in csv.DictReader(table, delimiter="\t")}
+        plan["шаг_карточки"] = {row["id"]: row["шаг"] for row in csv.DictReader(table, delimiter="\t")} | (plan.get("после_разбора") or {})
     for item in items_of(plan):
         if item.get("файлы"):
             item["большие"] = big_files(project, item["файлы"])
@@ -79,12 +87,37 @@ def seal(cells: list) -> str:
     return hashlib.sha256("|".join(cells).encode()).hexdigest()[:10]
 
 
+def named_steps(card: dict) -> list:
+    """Шаги карточки — пункты её чек-листа без записей о коммитах и слов владельца."""
+    steps = [(str(step.get("label") or ""), step.get("done") is True) for step in card.get("checklist") or []]
+    return [{"имя": name, "сделан": done, "без_названия": bool(CODE_WORDS.search(name))} for name, done in steps if not COMMIT_NOTE.match(name)]
+
+
+def steps_of(card: dict) -> tuple:
+    """(сделано, всего) шагов карточки."""
+    steps = named_steps(card)
+    return sum(step["сделан"] for step in steps), len(steps)
+
+
+def progress(pairs: list) -> tuple:
+    """(сумма долей, число начатых) открытых карточек: карточка с тремя шагами из четырёх — три четверти сделанной."""
+    steps = [steps_of(card) for _, card in pairs if card["status"] in OPEN]
+    return sum(done / count for done, count in steps if count), sum(done > 0 for done, _ in steps)
+
+
+def with_progress(view: dict, parts: float, started: int) -> dict:
+    """Процент — закрытые и доли открытых; «осталось» и «сделано» считают только закрытые целиком."""
+    count = view["сделано"] + view["осталось"]
+    return {**view, "частью": started, "процент": int(100 * (view["сделано"] + parts) / count + 1e-9) if count else 0}
+
+
 def waits_for(place: str, card: dict) -> tuple:
     """(состояние, чего ждёт) задачи; служебные слова причины из карточки на страницу не выносятся."""
     state, reason = STATES[place]
     said = str(card.get("blocked") or "").strip()
     if place == "ждёт" and said and len(said) <= 120 and not CODE_WORDS.search(said):
-        reason = said.removeprefix("ждёт ")
+        # Страница ставит перед причиной слово «Ждёт»: «Ждёт отложено владельцем» не читается.
+        reason = re.sub(r"^отложено владельцем ", "владельца: отложил ", said.removeprefix("ждёт "))
     return state, reason
 
 
@@ -183,7 +216,8 @@ class Plan:
             place = self.place(task, card, places)
             word, rank = PLACES[place]
             state, reason = waits_for(place, card)
-            left.append({"id": task, "имя": title, "зачем": why, "пометка": pending, "где": word, "ранг": rank,
+            done_steps, steps = steps_of(card)
+            left.append({"id": task, "имя": title, "шаги": {"сделано": done_steps, "всего": steps, "список": named_steps(card)} if steps else None, "зачем": why, "пометка": pending, "где": word, "ранг": rank,
                          "состояние": state, "ждёт": reason, "без_названия": bool(CODE_WORDS.search(title))})
         done = self.named(done)
         archived = sum(bool(card.get("архив")) for _, card in pairs)
@@ -242,7 +276,12 @@ class Plan:
             view = self.row(item, len(files), max(0, item["файлы"]["было"] - len(files)), any(r["ранг"] for r in files + left), now)
         else:
             view = self.row(item, sum(r.get("штук", 1) for r in left), count, any(r["ранг"] > 2 for r in left), now, len(unchecked))
+        view = with_progress(view, *self.parts(item, found))
         return {**view, "доли": shares(view["сделано"], extra.get("файлы", left)), "задачи": left, "готовые": done, **extra}
+
+    def parts(self, item: dict, found: dict) -> tuple:
+        """Доли обещанных карточек пункта; пункт про большие файлы считает файлы, а файл делится целиком."""
+        return (0, 0) if item.get("большие") is not None else progress([pair for pair in found[id(item)] if self.promised(item, pair[0])])
 
     def taken_by(self, step: str, stage: dict) -> dict | None:
         """Шаг, который раньше взяла другая веха: её имя и имя пачки; у вехи без пачек пачка — None."""
@@ -267,24 +306,27 @@ class Plan:
                          "задачи": left, "готовые": done, "взят": self.taken_by(step, stage)})
         return rows
 
-    def view(self, cards: dict, places: dict, moving: dict, titles, now: float) -> dict:
-        """titles(задача, карточка) → (название, зачем, пометка)."""
+    def view(self, cards: dict, places: dict, moving: dict, titles, now: float, letters: dict | None = None) -> dict:
+        """titles(задача, карточка) → (название, зачем, пометка); letters — счёт правок по письмам для пункта о них."""
         found, outside = self.sort(cards)
         stages = []
         for stage in self.data["этапы"]:
             if stage.get("пункты"):
-                points = [self.point(item, found, places, moving, titles, now) for item in stage["пункты"]]
+                points = [{**self.point(item, found, places, moving, titles, now), "письма": letters if item.get("счёт_писем") else None}
+                          for item in stage["пункты"]]
                 left, done = sum(p["осталось"] for p in points), sum(p["сделано"] for p in points)
                 unchecked = sum(p["ждут_проверки"] for p in points)
                 pairs = [pair for item in stage["пункты"] for pair in found[id(item)] if self.promised(item, pair[0])]
                 counted = all(item.get("большие") is None for item in stage["пункты"])   # у файлов дня закрытия нет
-                stages.append({**self.row(stage, left, done, True, now, unchecked), "закрыта": closed_on(pairs) if counted else None, "пункты": points, "шаги": []})
+                view = with_progress(self.row(stage, left, done, True, now, unchecked), *map(sum, zip(*(self.parts(item, found) for item in stage["пункты"]))))
+                stages.append({**view, "закрыта": closed_on(pairs) if counted else None, "пункты": points, "шаги": []})
             else:
                 steps = self.steps(stage, found, places, titles)
                 left, done = sum(s["осталось"] for s in steps), sum(s["сделано"] for s in steps)
                 unchecked = sum(s["ждут_проверки"] for s in steps)
                 whole = all(s["осталось"] or s["сделано"] or s["взят"] for s in steps)
-                stages.append({**self.row(stage, left, done, False, now, unchecked, whole), "закрыта": closed_on(found[id(stage)]), "пункты": [], "шаги": steps})
+                view = with_progress(self.row(stage, left, done, False, now, unchecked, whole), *progress(found[id(stage)]))
+                stages.append({**view, "закрыта": closed_on(found[id(stage)]), "пункты": [], "шаги": steps})
         ahead = [stage for stage in stages if stage["статус"] != "сделано"]
         # Прошлая — закрытая последней; без дней закрытия — последняя по порядку плана.
         closed = sorted((stage for stage in stages if stage["статус"] == "сделано"), key=lambda stage: stage["закрыта"] or dt.date.min)
@@ -292,3 +334,83 @@ class Plan:
             stage["закрыта"] = stage["закрыта"].strftime("%d.%m") if stage["закрыта"] and stage in closed else None
         return {"прошлая": closed[-1] if closed else None, "сейчас": ahead[0] if ahead else None, "дальше": ahead[1] if len(ahead) > 1 else None,
                 "потом": ahead[2:], "вне_плана": outside}
+
+
+def sender(card: dict, servers) -> str | None:
+    """Сервер, приславший письмо карточки; None — карточка не из письма, «?» — имени среди servers нет."""
+    found = LETTER.match(str(card.get("источник") or ""))
+    return found and (found[1] or max((name for name in servers if found[2].startswith(f"{name}-")), key=len, default="?"))
+
+
+class Letters:
+    """Правки по письмам других серверов: пришло, сделано, закрыто без правки, доехало, осталось.
+
+    Закрыто без правки — повторы, отчёты и то, что ведёт другая задача (статус «беклог»): сделанным это не названо.
+    Незнакомый статус — осталось: число сделанного не больше настоящего.
+
+    Доехало — сделанное, чьи коммиты есть в выпуске, который стоит у сервера, написавшего письмо. Что стоит, говорит его
+    последний отчёт об удачной установке; коммиты — названные в карточке, а не названы — с её меткой. Не видно ни того,
+    ни другого — не доехало: число на странице не больше настоящего."""
+
+    def __init__(self, git, clone: str, build: str, trains: Path):
+        """git — Git проекта из branch_flow; clone — переписка серверов, build — публичная сборка, trains — журнал поезда."""
+        self.git, self.clone, self.build, self.trains = git, clone, build, trains
+
+    def read(self, folder: str, *args: str) -> list:
+        try:
+            done = subprocess.run(["git", "-C", folder, "-c", "core.quotepath=off", *args], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return done.stdout.splitlines() if done.returncode == 0 else []
+
+    def installed(self) -> dict:
+        """{сервер: отпечаток сборки} по последнему отчёту каждого; имена файлов начинаются с даты."""
+        found = {}
+        for path in sorted(self.read(self.clone, "ls-tree", "-r", "--name-only", "refs/remotes/origin/main", "находки")):
+            if match := INSTALLED.fullmatch(path):
+                found[match[1]] = match[2]
+        return found
+
+    def cuts(self) -> dict:
+        """{отпечаток сборки: срез проекта} выпусков, которые помнит журнал поезда."""
+        tags = {name: sha[:7] for name, sha in release_tags.local_tag_commits(self.build).items()}
+        found = {}
+        for line in self.trains.read_text(encoding="utf-8", errors="replace").splitlines() if self.trains.is_file() else []:
+            if '"train.day"' in line and line.endswith("}"):       # оборванную строку журнал закрывает следующей
+                data = json.loads(line).get("data") or {}
+                if data.get("тег") in tags and data.get("срез_проекта"):
+                    found[tags[data["тег"]]] = data["срез_проекта"]
+        return found
+
+    def fixes(self, done: dict) -> dict:
+        """{задача: коммиты правки}; задача без кода (отчёт, ответ, повтор) сюда не входит."""
+        known = {sha[:9] for sha in self.git.git("rev-list", "master")}
+        marked = {}
+        for commit in self.git.commits("--grep=^Dev-Map: hr.evo-", "master"):
+            for task in commit["задачи"] if not commit["тема"].startswith("Карта") else []:
+                marked.setdefault(task, set()).add(commit["sha"][:9])
+        named = {task: known & set(COMMIT.findall(f"{card.get('summary')} {card.get('checklist')}")) for task, card in done.items()}
+        return {task: shas for task in done if (shas := named[task] or marked.get(task))}
+
+    def delivery(self, done: dict, installed: dict, senders: dict) -> dict:
+        cuts, fixes = self.cuts(), self.fixes(done)
+        shipped = {name: {sha[:9] for sha in self.git.git("rev-list", cuts[build])} for name, build in installed.items() if build in cuts}
+        late = Counter(server for task, shas in fixes.items() if not shas <= shipped.get(server := senders[task], set()))
+        return {"с_кодом": len(fixes), "не_доехало": dict(late.most_common())}
+
+    def counts(self, cards: dict, tip: str, kept: dict) -> dict:
+        """Числа пункта. kept — память между снимками: git обходится заново, только когда сменились master, карточки или версии."""
+        installed = self.installed()
+        # Сервер без отчёта об удачной установке известен по каталогу своих находок.
+        known = set(installed) | {found[1] for card in cards.values() if (found := LETTER.match(str(card.get("источник") or ""))) and found[1]}
+        senders = {task: name for task, card in cards.items() if (name := sender(card, known))}
+        mine = {task: cards[task] for task in senders}
+        done = {task: card for task, card in mine.items() if card.get("status") in DONE}
+        closed = sum(card.get("status") == SET_ASIDE for card in mine.values())
+        key = hashlib.sha256(json.dumps([tip, installed, sorted((task, f"{card.get('summary')} {card.get('checklist')}") for task, card in done.items())]).encode()).hexdigest()
+        if kept.get("ключ") != key:
+            kept.update({"ключ": key, **self.delivery(done, installed, senders)})
+        return {"пришло": len(mine), "сделано": len(done), "без_кода": len(done) - kept["с_кодом"], "без_правки": closed,
+                "доехало": kept["с_кодом"] - sum(kept["не_доехало"].values()),
+                "ждут_обновления": [{"сервер": name, "правок": count} for name, count in kept["не_доехало"].items()],
+                "осталось": len(mine) - len(done) - closed}

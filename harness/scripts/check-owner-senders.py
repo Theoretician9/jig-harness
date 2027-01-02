@@ -79,9 +79,8 @@ class ОтказGit(Exception):
 
 
 def _данные(путь: pathlib.Path) -> dict:
-    import yaml
-    текст = путь.read_text(encoding="utf-8")
-    return yaml.safe_load(текст) or {}
+    import yaml_fast
+    return yaml_fast.load_unique(путь.read_text(encoding="utf-8")) or {}
 
 
 def файлы_кода(корень: pathlib.Path) -> list[pathlib.Path]:
@@ -117,10 +116,11 @@ def _тексты(корень: pathlib.Path) -> dict[str, str]:
 def нарушители(корень: pathlib.Path, данные: dict) -> tuple[list, list]:
     """(незаявленные прямые пути, незаявленные ключи лимита)."""
     прямые = set(данные.get("pryamoj_api") or {})
+    проба = re.compile(данные.get("probe_mask") or МАСКА_ПРОБ_ПО_УМОЛЧАНИЮ)
     ключи = set(данные.get("nesmotrya_na_limit") or {})
     тексты = _тексты(корень)
     чужие_api = [имя for имя, текст in тексты.items()
-                 if имя not in прямые and ПРЯМОЙ_API.search(текст)]
+                 if имя not in прямые and not проба.search(имя) and ПРЯМОЙ_API.search(текст)]
     чужие_ключи = [имя for имя, текст in тексты.items()
                    if имя not in ключи and КЛЮЧ_ЛИМИТА in текст]
     return sorted(чужие_api), sorted(чужие_ключи)
@@ -524,6 +524,12 @@ def main() -> int:
     # Свои заявки копия держит в слое: раскладка пакета перезаписывает файл данных.
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
     import copy_layer
+    import yaml
+    try:
+        _данные(ДАННЫЕ)
+    except yaml.YAMLError as отказ:
+        print(f"[отправители] судить нечем, {ДАННЫЕ.name} не читается: {отказ}", file=sys.stderr)
+        return 2
     данные = copy_layer.load_registry("owner-senders", ДАННЫЕ)
     if "--опись" in sys.argv:
         for строка in опись(КОРЕНЬ, данные):
@@ -645,6 +651,10 @@ def _selftest() -> int:
             'curl "https://api.telegram.org/bot$T/sendMessage"\n', encoding="utf-8")
         проба("БОЛЬНОЙ СЛУЧАЙ: разложенный, но не добавленный в git прямой путь назван",
               "scripts/ne-v-gite.sh" in нарушители(корень, данные)[0], True)
+        # Проба с подставным Bot API — не отправитель: маска проб та же, что у зовов двери.
+        (корень / "scripts" / "test_stand.sh").write_text('grep -q "/sendMessage" "$LOG"\n', encoding="utf-8")
+        проба("адрес Bot API в пробе — не прямой путь",
+              "scripts/test_stand.sh" in нарушители(корень, данные)[0], False)
         # Копии и сборки в дереве скрыты .gitignore — их гейт не судит.
         (корень / ".gitignore").write_text("*.kopiya.sh\n", encoding="utf-8")
         (корень / "scripts" / "ne-v-gite.sh").rename(корень / "scripts" / "demon.kopiya.sh")

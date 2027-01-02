@@ -173,7 +173,8 @@ class Stand:
         gates = self.project / "scripts" / "gates.sh"
         heavy = set(checks) & select_checks().heavy_names(gates.read_text(encoding="utf-8"))
         done = run(["/bin/bash", str(gates), "--только", "|".join(checks), *(["--всё"] if heavy else [])],
-                   {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, watch=self.base / "журналы")
+                   # Судит строитель: сходимость и наш карантин — пробы харнеса, у самой копии они не идут.
+                   {**self.env, "TYPICAL_GATES_CALL": "1", "GATES_JUDGE_ALL": "1"}, cwd=self.project, watch=self.base / "журналы")
         return done.stdout + done.stderr
 
     def settle_orders(self) -> None:

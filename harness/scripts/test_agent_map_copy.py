@@ -12,7 +12,7 @@
 Писателю тона и потоку проверок копия не нужна: у них судятся права. Подставная модель
 пишет во все файлы, куда её пускают доводы вызова, и пробует оболочку.
 
-    python3 scripts/test_agent_map_copy.py
+    python3 scripts/test_agent_map_copy.py [--случай <имя функции>]
 
 Последняя строка: `копия карты у агента: случаев N, падений F`.
 """
@@ -41,6 +41,7 @@ REVISION = ROOT / "harness/demons/project-revision.sh"
 TONE = ROOT / "harness/demons/ton-watch.sh"
 STREAM = ROOT / "harness/demons/checks-stream.sh"
 APPLY = HERE / "apply-check-fields.py"
+ONLY = sys.argv[2] if sys.argv[1:2] == ["--случай"] else ""
 RUN_SEC = 120      # предел зависшего прогона, а не мера скорости
 
 cases = Cases()
@@ -202,6 +203,8 @@ NEIGHBOUR = [["c как было", "c поправил сосед"], ["", FINDIN
 
 
 def stand(body) -> None:
+    if ONLY and getattr(body, "__name__", "") != ONLY:
+        return
     with tempfile.TemporaryDirectory(prefix="sap-proba-map-copy-") as tmp:
         try:
             body(Stand(Path(tmp)))
@@ -361,7 +364,93 @@ def revision_finding_never_fits(s: Stand) -> None:
         rc, _ = s.run(REVISION, agent=[["", FINDING.format(word)]])
         check(f"ревизия: круг {number} после неё зовёт агента и пишет находку", (0, True, True),
               (rc, (s.root / "args").exists(), f"hr.ревизия-{word}" in s.cards()))
-    check("ревизия: здоровый круг карточку снял", True, "--resolve project-revision:findings-rejected" in s.note("alerts"))
+    resolved = "--resolve project-revision:findings-rejected"
+    check("ревизия: отложенное лежит — здоровый круг тревогу не снимает", False, resolved in s.note("alerts"))
+    for folder in s.log.glob("revizia/отложено-*"):
+        folder.rename(folder.with_name(folder.name.replace("отложено", "разобрано")))
+    s.run(REVISION, "--отложенные")
+    check("ревизия: отложенного не осталось — тревога снята", True, resolved in s.note("alerts"))
+
+
+def revision_deferred_lands(s: Stand) -> None:
+    """Отложенное прежним кодом или прежним валидатором вносится без модели, как только причина ушла."""
+    agent = [["", FINDING.format("одно")], ["", FINDING.format("честность проверок-два")]]
+    s.run(REVISION, STAND_BAD="доказано", agent=agent, doc="## проба\nразбор\n")
+    check("ревизия: отложенное лежит разностью и очередью", 2,
+          len([*s.log.glob("revizia/отложено-*/находки.diff"), *s.log.glob("revizia/отложено-*/очередь.tsv")]))
+    (s.root / "args").unlink()
+    rc, _ = s.run(REVISION, "--отложенные")
+    docs = [d.read_text(encoding="utf-8") for d in (s.proj / "docs/ревизии").glob("*.md")]
+    check("ревизия: отложенные находки внесены без модели, разбор в проекте, курсор сдвинут",
+          (0, False, True, True, ["## проба\nразбор\n"], True),
+          (rc, (s.root / "args").exists(), "hr.ревизия-одно" in s.cards(), "hr.ревизия-честность-проверок-два" in s.cards(),
+           docs, bool(s.cursor().get("проба"))))
+    before = s.map.read_bytes()
+    s.run(REVISION, "--отложенные")
+    check("ревизия: внесённое второй раз не трогается", (True, 0, 1),
+          (s.map.read_bytes() == before, len([*s.log.glob("revizia/отложено-*")]), len([*s.log.glob("revizia/внесено-*")])))
+
+
+def defer(s: Stand, name: str, *cards: str) -> Path:
+    """Каталог отложенного круга, какой оставил прежний код: разность и разбор, без очереди."""
+    folder = s.log / f"revizia/отложено-2026-12-25-{name}"
+    folder.mkdir(parents=True)
+    added = "".join(f"> {line}\n" for card in cards for line in card.splitlines())
+    (folder / "находки.diff").write_text(f"7a8,20\n{added}", encoding="utf-8")
+    (folder / "разбор.md").write_text(f"## {name}\n", encoding="utf-8")
+    return folder
+
+
+def revision_deferred_part(s: Stand) -> None:
+    """Потолок стенда — 3 карточки на запуск; свой круг идёт первым, отложенному достаётся остаток."""
+    folders = [defer(s, name, *(FINDING.format(f"{name}{n}") for n in (1, 2))) for name in ("аа", "бб", "вв")]
+    counts = []
+    for args in ((), ("--отложенные",), ("--отложенные",)):
+        before = len(s.cards())
+        s.run(REVISION, *args, agent=[["", FINDING.format("своё")]])
+        counts.append((len(s.cards()) - before, sum(f.exists() for f in folders)))
+    check("ревизия: потолок — на запуск, каталог внесён, только когда внесена каждая", [(3, 2), (3, 1), (1, 0)], counts)
+    check("ревизия: своя находка круга отложенным не вытеснена", True, "hr.ревизия-своё" in s.cards())
+    check("ревизия: в отчёте владельцу — внесённое из отложенного и остаток", True, "Из отложенного: внесено 2, ждёт каталогов 2" in s.note("sent"))
+    docs = [d.read_text(encoding="utf-8") for d in (s.proj / "docs/ревизии").glob("2026-12-25.md")]
+    check("ревизия: разбор каталога, внесённого по частям, не задвоен", [1, 1, 1], [docs[0].count(f"## {n}\n") for n in ("аа", "бб", "вв")] if docs else docs)
+
+
+def revision_deferred_bad(s: Stand) -> None:
+    """В отложенном одна находка негодна: годная внесена, каталог и тревога ждут человека."""
+    folder = defer(s, "гг", FINDING.format("годное"), FINDING.format("плохое").replace('"доказано"', '"а" б "'))
+    rc, _ = s.run(REVISION, "--отложенные", REVIZIA_ENABLED="0")
+    check("ревизия: годная внесена и при выключенной ревизии, каталог с негодной лежит, тревога стоит", (0, True, True, True, False),
+          (rc, "hr.ревизия-годное" in s.cards(), folder.exists(), "--key project-revision:findings-rejected" in s.note("alerts"),
+           "--resolve project-revision:findings-rejected" in s.note("alerts")))
+
+
+def revision_archived_stays(s: Stand) -> None:
+    """Внесённая находка ушла в архив, а её каталог ещё ждёт: второй раз она не вносится."""
+    broken = FINDING.format("плохое").replace('"доказано"', '"а" б "')
+    folder = defer(s, "дд", FINDING.format("годное"), broken)
+    before = s.map.read_bytes()
+    s.run(REVISION, "--отложенные")
+    check("ревизия: часть внесена, негодная осталась в каталоге целиком", (True, True),
+          ("hr.ревизия-годное" in s.cards(), "".join(f"> {x}\n" for x in broken.rstrip("\n").splitlines())
+           in (folder / "находки.diff").read_text(encoding="utf-8")))
+    s.map.write_bytes(before)       # годную закрыли и унесли в архив
+    s.run(REVISION, "--отложенные")
+    check("ревизия: внесённую унесли в архив — отложенное её не возвращает, карта прежняя", (True, True),
+          (s.map.read_bytes() == before, folder.exists()))
+
+
+def revision_own_rest(s: Stand) -> None:
+    """Место занял дописанный прошлый круг: своё, что не влезло, ждёт в каталоге, внесённое туда не пишется."""
+    with open(s.log / "locks/services/dev-map.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        s.run(REVISION, HARNESS_MAP_LOCK_WAIT="1", agent=[["", FINDING.format(f"прошлое{n}")] for n in (1, 2)])
+    (s.proj / "scripts/b.sh").write_text("echo b\n", encoding="utf-8")
+    os.utime(s.proj / "scripts/b.sh", (1, 1))       # старше курсора: кругу есть что читать
+    s.run(REVISION, agent=[["", FINDING.format(f"своё{n}")] for n in (1, 2)])
+    rest = [path.read_text(encoding="utf-8") for path in s.log.glob("revizia/отложено-*/находки.diff")]
+    check("ревизия: в остатке своего круга — только невнесённое", (True, False, [(False, True)]),
+          ("hr.ревизия-своё1" in s.cards(), "hr.ревизия-своё2" in s.cards(), [("своё1" in text, "своё2" in text) for text in rest]))
 
 
 def revision_dies_after_doc(s: Stand) -> None:
@@ -477,9 +566,14 @@ stand(lambda s: revision_keeps_findings(s, "агент упал", 5))
 stand(revision_bad_finding)
 stand(revision_doc_fails)
 stand(revision_finding_never_fits)
+stand(revision_deferred_lands)
+stand(revision_deferred_part)
+stand(revision_deferred_bad)
+stand(revision_archived_stays)
+stand(revision_own_rest)
 stand(revision_dies_after_doc)
 stand(revision_with_neighbour)
 stand(revision_unreadable)
 stand(lambda s: lock_busy(s, REVISION, 1, "ревизия", agent=[["", FINDING.format("новое")]]))
 print(f"копия карты у агента: случаев {cases.paths}, падений {cases.failures}")
-sys.exit(0 if cases.ok else 1)
+sys.exit(0 if cases.ok and cases.paths else 1)

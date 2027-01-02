@@ -53,17 +53,11 @@ tg_send() {
         say "tg_send.sh отказал — сообщение не доставлено"
         return 1
     fi
-    if [ -z "${TG_CHAT_ID:-}" ] || [ ! -s "${TG_TOKEN_FILE:-/nonexistent}" ]; then
-        say "КАНАЛ НЕ НАСТРОЕН: TG_CHAT_ID/TG_TOKEN_FILE пусты — сообщение владельцу НЕ ушло"
-        return 1
-    fi
-    # URL с токеном — через stdin (curl -K -), а не в argv: argv виден любому
-    # в ps. Образец — scripts/tg_send.sh; здесь была копия с токеном наружу.
-    local token; token=$(cat "$TG_TOKEN_FILE")
-    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" \
-        | curl -s -m 20 -K - -X POST \
-        --data-urlencode "chat_id=$TG_CHAT_ID" --data-urlencode "text=$text" \
-        | jq -e '.ok == true' >/dev/null
+    # shellcheck source=channel_send.sh
+    source "$HARNESS_SCRIPTS/lib/channel_send.sh"
+    channel_send_direct "$HARNESS_SENDER" "$text" "$@" || rc=$?
+    [ "$rc" = 3 ] || return "$rc"
+    TG_SEND_HELD=1
 }
 
 # Зелёное («агент на месте») гасит задачу модели. Писателя может не быть

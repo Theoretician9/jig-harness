@@ -75,8 +75,9 @@ run_limited() {
     fi
 }
 
-# Модель — до расшифровки и без предела; в кэше — ответ сразу, без сети.
-fetch_model() { RUN_RC=0; RUN_OUT=$(python3 "$TRANSCRIBE_PY" --fetch-model 2>&1) || RUN_RC=$?; }
+# Модель — до расшифровки и без предела; в кэше — ответ сразу, без сети. Довод whisper — только запасная:
+# голосовое не ждёт скачивания GigaAM.
+fetch_model() { RUN_RC=0; RUN_OUT=$(python3 "$TRANSCRIBE_PY" --fetch-model "$@" 2>&1) || RUN_RC=$?; }
 
 if [ "${1:-}" = "--selftest" ]; then
     fetch_model
@@ -90,6 +91,8 @@ fi
 
 QUEUE="$LOG_DIR/inbox/вложения"
 LOCK_FILE="$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR/voice-worker.lock"
+# Кто расшифровал и что сверить: обработчик один на машину, поэтому файл один.
+NOTE_FILE="$QUEUE/пометка.tmp"
 mkdir -p "$(dirname "$LOCK_FILE")" "$QUEUE"
 exec 8>> "$LOCK_FILE"
 flock -n 8 || exit 0
@@ -103,15 +106,15 @@ next_job() {
     return 0
 }
 
-write_done() {  # $1=id, $2=ok, $3=этап, $4=текст, $5=причина, $6=аудио
+write_done() {  # $1=id, $2=ok, $3=этап, $4=текст, $5=причина, $6=аудио, $7=пометка смене
     local out="$QUEUE/$1.done"
-    jq -n --argjson ok "$2" --arg stage "$3" --arg text "$4" --arg reason "$5" --arg audio "$6" \
-        '{"ok":$ok,"этап":$stage,"текст":$text,"причина":$reason,"аудио":$audio}' > "$out.tmp"
+    jq -n --argjson ok "$2" --arg stage "$3" --arg text "$4" --arg reason "$5" --arg audio "$6" --arg note "${7:-}" \
+        '{"ok":$ok,"этап":$stage,"текст":$text,"причина":$reason,"аудио":$audio,"пометка":$note}' > "$out.tmp"
     mv "$out.tmp" "$out"
 }
 
 process() {  # $1 = путь <id>.json
-    local json="$1" id rc=0 audio text
+    local json="$1" id rc=0 audio text note
     id="$(basename "$json" .json)"
     audio=$(python3 "${HARNESS_DOWNLOAD_PY:-$HERE/download_attachment.py}" "$json" 2>&1) || rc=$?
     if [ "$rc" != 0 ]; then
@@ -119,22 +122,23 @@ process() {  # $1 = путь <id>.json
         write_done "$id" false "скачивание" "" "$audio" ""
         return 0
     fi
-    fetch_model
+    fetch_model whisper
     if [ "$RUN_RC" != 0 ]; then
         log "$id: модель расшифровки не загружена (rc=$RUN_RC): $(tail_of "$RUN_OUT" 200)"
         # Этап «расшифровка»: подбор диспетчера по нему зовёт чинить контур голосовых.
         write_done "$id" false "расшифровка" "" "модель расшифровки не загружена: $RUN_OUT" "$audio"
         return 0
     fi
-    run_limited "$audio"
-    rc="$RUN_RC" text="$RUN_OUT"
+    : > "$NOTE_FILE"
+    run_limited "$audio" --note-file "$NOTE_FILE"
+    rc="$RUN_RC" text="$RUN_OUT" note="$(cat "$NOTE_FILE")"
     if [ "$rc" != 0 ] || [ -z "$text" ]; then
         log "$id: расшифровка не удалась (rc=$rc): $(tail_of "$text" 200)"
         write_done "$id" false "расшифровка" "" "$text" "$audio"
         return 0
     fi
-    log "$id: расшифровано, ${#text} знаков"
-    write_done "$id" true "" "$text" "" "$audio"
+    log "$id: расшифровано, ${#text} знаков${note:+; $note}"
+    write_done "$id" true "" "$text" "" "$audio" "$note"
 }
 
 while true; do

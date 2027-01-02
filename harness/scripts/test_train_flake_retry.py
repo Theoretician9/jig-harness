@@ -177,7 +177,7 @@ def judge(label: str, names: list[str], stops: bool, flakes: list[str], reds: li
              f"запись: {data}\n{tail}")
         lock = next((x for x in out.splitlines() if x.startswith("замок 1 · ворота поезда")), "")
         case(f"{label}: строка «замок 1» называет флейки",
-             all(f in lock for f in flakes) and (("флейк" in lock) == bool(flakes)), f"строка: «{lock}»")
+             bool(lock) and all(f in lock for f in flakes) and (("флейк" in lock) == bool(flakes)), f"строка: «{lock}»")
 
 
 def main() -> int:

@@ -298,6 +298,8 @@ speed_kick_step() {
     IFS=$'\t' read -r kind count take <<<"$verdict"
     case "$kind" in
         недобор|лишнее|доведи) ;;
+        # Отказ с причиной — ответ на пинок: прежние неотвеченные карточкой не станут.
+        отказ) rm -f "$LOG_DIR/speed.unanswered" "$offered"; say "скорость: молчу — $count"; alert_task --resolve session-warden:speed-unanswered; return 0 ;;
         ровно) rm -f "$LOG_DIR/speed.unanswered" "$offered"; say "скорость: ровно"; alert_task --resolve session-warden:speed-unanswered; return 0 ;;
         *) say "скорость: $verdict"; return 0 ;;
     esac
@@ -335,7 +337,7 @@ speed_kick_step() {
     helpers=$(sed -n 's/^В работе [0-9][0-9]*, помощников \([0-9][0-9]*\).*/\1/p' <<<"$shown")
     work="${helpers:-$work}"
     mode=$(sed -n 's/^Режим «[^»]*»: \([0-9][0-9]*\) .*/\1/p' <<<"$shown")
-    text="[сторож скорости] $line1 $(sed -n 2p <<<"$shown") Возьми ещё $count: ${take// /, } — на каждую оркестратора или одного помощника. В промпте метка «Часть: <id карточки>#1» (именно id из карты, не имя каталога), без неё задача не засчитается. Заблокирована — бери следующую по python3 scripts/work-queue.py dev-map.yaml --порядок."
+    text="[сторож скорости] $line1 $(sed -n 2p <<<"$shown") Возьми ещё $count: ${take// /, } — на каждую оркестратора или одного помощника. В промпте метка «Часть: <id карточки>#1» (именно id из карты, не имя каталога), без неё задача не засчитается. Заблокирована — бери следующую по python3 scripts/work-queue.py dev-map.yaml --порядок. Брать нельзя — ответь: python3 harness/demons/speed_mode.py --не-беру \"причина\" --до ЧЧ:ММ (не дольше суток), до срока не спрошу."
     if agent_prompt "$text"; then
         date +%s > "$kick"
         say "скорость: недобор, прошу взять $count: $take"

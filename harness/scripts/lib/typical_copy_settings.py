@@ -116,7 +116,7 @@ if [ "$1" = -I ] && [ "$2" = "@PROJECT@/scripts/deploy_guard.py" ]; then
 fi
 exec @PYTHON@ "$@"
 """
-TOY_COMPOSE = 'services:\n  {name}:\n    image: {name}:${{IMAGE_TAG:-latest}}\n    labels:\n      harness.stand: typical-toy\n    ports:\n      - "{port}:8080"\n'
+TOY_COMPOSE = 'services:\n  {name}:\n    image: {name}:${{IMAGE_TAG:-latest}}\n    labels:\n      harness.stand: typical-toy\n    ports:\n      - "127.0.0.1:{port}:8080"\n'
 OWN_SCRIPT = "scripts/typical-backup.sh"
 OWN_TMUX = "scripts/typical-preview.sh"
 # Свой код продукта копии: пароль в адресе базы, разбитый на два литерала (находка копии сети 10.11.2026).

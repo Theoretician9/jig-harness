@@ -39,6 +39,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import copy_layer  # noqa: E402
 import delete_list  # noqa: E402
 import disk_owners  # noqa: E402
 import docker_road  # noqa: E402
@@ -256,7 +257,10 @@ def load_classes(settings: dict) -> list:
     """Известные места: раздел «опись» tmp-sweep.yaml и создатели retention.yaml; `$КЛЮЧ` в пути
     подставляется из настроек, место с пустым ключом пропускается, повтор пути — первый."""
     tree = config.корень_дерева() / "harness" / "config"
-    survey = yaml.safe_load((tree / "tmp-sweep.yaml").read_text(encoding="utf-8"))["опись"]
+    data = copy_layer.load_registry("tmp-sweep")
+    survey = [*data["опись"], *({"путь": place, "класс": owner, "чьё": "проект", "решение": WAITING}
+                                # Корень диска — не место: du по нему обошёл бы всё.
+                                for place, owner in disk_owners.own_places(data).items() if place != "/")]
     retention = yaml.safe_load((tree / "retention.yaml").read_text(encoding="utf-8")) or {}
     classes = {}
     for place, klass, whose, decision in [p for e in survey for p in survey_places(e, settings)] + creator_places(
@@ -302,7 +306,7 @@ def inventory(sizes: dict, classes: list, used_kb: int) -> list:
 def survey(cfg: dict) -> tuple:
     """(строки описи, примечание о праве, строка о не измеренном и измеренном не целиком или пусто)."""
     limit = float(argument("--предел-с")) if "--предел-с" in sys.argv else DU_LIMIT_S
-    classes = load_classes(cfg)
+    classes = load_classes({**cfg, **disk_owners.docker_places()})
     sizes, note, late, partial = du_places([c[0] for c in classes], limit)
     lines = []
     for word, missed in (("измерено не целиком", partial), ("не измерено", late)):

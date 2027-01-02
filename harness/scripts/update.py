@@ -184,9 +184,14 @@ def _rights_section(text: str, file: str) -> str | None:
     return sections.get(file)
 
 
-def _rule_names(rules: set[str]) -> str:
+def _rule_name(rule: str) -> str:
     """Имя скрипта правила («… /scripts/harness-mode.py *» → harness-mode.py)."""
-    return ", ".join(sorted(Path(rule.removesuffix(" *").split()[-1]).name for rule in rules))
+    return Path(rule.removesuffix(" *").split()[-1]).name
+
+
+def _rule_names(rules: set[str], full: set[str]) -> str:
+    """Правила именами скриптов; имя из full — целиком: такое правило разошлось текстом."""
+    return ", ".join(sorted(f"«{rule}»" if _rule_name(rule) in full else _rule_name(rule) for rule in rules))
 
 
 def _panel_rights_gaps(rights: Path) -> list[str]:
@@ -209,8 +214,10 @@ def _panel_rights_gaps(rights: Path) -> list[str]:
     missing, extra = wanted - have, have - wanted
     if not missing and not extra:
         return []
-    said = ([f"нет правил: {_rule_names(missing)}"] if missing else []) + \
-           ([f"лишние правила: {_rule_names(extra)}"] if extra else [])
+    # Одно имя и в «нет», и в «лишних» — правило есть, но другое: имя одно, различает их только текст.
+    both = {_rule_name(rule) for rule in missing} & {_rule_name(rule) for rule in extra}
+    said = ([f"нет правил: {_rule_names(missing, both)}"] if missing else []) + \
+           ([f"лишние правила: {_rule_names(extra, both)}"] if extra else [])
     return [f"права панели {PANEL_SUDOERS} разошлись с шаблоном {PANEL_SUDOERS_TEMPLATE}: {'; '.join(said)}"]
 
 

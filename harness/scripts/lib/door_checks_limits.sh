@@ -77,13 +77,33 @@ dchk_limits_ok() {
     done <<<"$DCHK_LIMITS"
 }
 
+# Переменные машины для шагов (STACK_CHECK_ENV, «ИМЯ=значение …»): режим прогона задаёт машина, а файл
+# проверок пишет ветка. DCHK_* — слова двери. В отказе значения нет.
+dchk_env_ok() {
+    local word
+    for word in ${STACK_CHECK_ENV:-}; do
+        [[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*= && $word != DCHK_* ]] && continue
+        say "ОШИБКА: проверки: STACK_CHECK_ENV: слово «${word%%=*}» — нужно ИМЯ=значение, имя не с DCHK_; отказ до docker"
+        return 1
+    done
+}
+
+# Ключ старше env шага. Дописывается в сам шаг, поэтому входит в хэш памяти: зелёное без переменной
+# за прогон с ней не сойдёт, и второй сервер получает её тем же путём.
+dchk_env_apply() {  # $1 = JSON набора → он же с переменными машины в env каждого шага
+    local -a words
+    read -ra words <<<"${STACK_CHECK_ENV:-}"
+    jq -c '($ARGS.positional | map(capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries) as $machine
+        | .steps |= map(.env = ((.env // {}) + $machine))' --args ${words[@]+"${words[@]}"} <<<"$1"
+}
+
 dchk_keys_ok() {
     local key missing=""
     for key in PROJECT_NAME PRODUCT_REPO LOG_DIR STACK_CHECKS_FILE STACK_CHECK_MIN_FREE_MB; do
         [ -n "${!key:-}" ] || missing="$missing $key"
     done
     [ -z "$missing" ] || { say "ОШИБКА: проверки: не заданы ключи:$missing — отказ до docker"; return 1; }
-    dchk_limits_ok && dchk_remote_keys_ok && dchk_uid_resolve && dchk_stand_pg_parse
+    dchk_limits_ok && dchk_env_ok && dchk_remote_keys_ok && dchk_uid_resolve && dchk_stand_pg_parse
 }
 
 # Пределы этого набора: поле из файла проверок, нет поля — ключ (умолчания уже в ключах).

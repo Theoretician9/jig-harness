@@ -1135,11 +1135,15 @@
     класс: C2
   "scripts/lib/gates_project.py":
     класс: C2
+  "scripts/lib/copy_alive.py":
+    класс: C2
   "scripts/test_release_inventory.py":
     класс: D
   "scripts/test_release_rights.py":
     класс: D
   "scripts/test_gates_project.py":
+    класс: D
+  "scripts/test_copy_alive.py":
     класс: D
   "scripts/test_build_public_self_manifest.py":
     класс: D
@@ -1355,6 +1359,16 @@
     класс: C2
   "scripts/lib/dispatcher_voice.sh":
     класс: C2
+  "scripts/lib/speech_recognizer.py":
+    класс: C2
+  "scripts/lib/speech_chunks.py":
+    класс: C2
+  "scripts/lib/speech_model.py":
+    класс: C2
+  "scripts/lib/speech_terms.py":
+    класс: C2
+  "scripts/test_speech_engine.py":
+    класс: D
   "scripts/lib/dispatcher_replies.sh":
     класс: C2
   "scripts/lib/dispatcher_buttons.sh":

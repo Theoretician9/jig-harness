@@ -9,6 +9,8 @@
   scripts/docker-sweep.py: 1
   scripts/install-docker.sh: 8
   scripts/install-probe.sh: 25
+  # Текст, а не вызов: опасные команды показываются сторожу, их никто не исполняет.
+  scripts/lib/copy_alive.py: 1
   scripts/lib/door_checks_flaky.sh: 2
   scripts/lib/door_checks_memo.sh: 1
   scripts/lib/door_checks_parts.sh: 11

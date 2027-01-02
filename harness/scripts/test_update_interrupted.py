@@ -177,7 +177,7 @@ def child(plan_file: str, argv: list) -> int:
             time.sleep(WAIT_LIMIT)
         if laid and die == "итог не пишется":   # каталог на месте файла: запись не ляжет и под root
             next((root / "копии" / "раскладка").glob("*/journal.tsv")).with_name("постановка.json").mkdir()
-        return Counter({"сторож команд": 1}) if laid and die == "красная" else Counter()
+        return Counter({"сторож на деле": 1}) if laid and die == "красная" else Counter()
 
     def ask_updates() -> dict:
         note("сеть", "спрошено")
