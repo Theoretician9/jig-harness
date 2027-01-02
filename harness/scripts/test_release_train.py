@@ -94,6 +94,7 @@ import tempfile
 import time
 import types
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 # Заглушка Bot API — помощник пробы, берётся рядом с пробой, а не у механизма под дверью.
@@ -784,6 +785,29 @@ def case_state3_previous_green(root: Path) -> None:
     keys = [a[a.index("--key") + 1] for a in s.alerts(1) if "--key" in a]
     check("сост3: карточка на красную проверку — ключ release-train:red-<sha1 имени>",
           [red_key("проба-икс")], keys)
+
+
+def case_state3_green_git_calls(root: Path) -> None:
+    # Журнал копится месяцами: git на каждую зелёную строку держал ход и замок очереди больше 10 минут.
+    sys.path.insert(0, str(LIB))
+    import train_journal  # noqa: E402
+    s = Stand(root, "сост3-счёт")
+
+    def asked(since: str, window: int) -> tuple[str, int]:
+        with mock.patch.object(train_journal.subprocess, "run", wraps=subprocess.run) as run:
+            found = train_journal.previous_green(s.logs / train_journal.JOURNAL, s.proj, since, window) or {}
+        return found.get("срез_проекта", ""), run.call_count
+
+    seen = []
+    for pkg, proj in [(s.p1, s.s1), (s.p_old, s.s_old)] * 20:
+        s.green_slice(pkg, proj)
+        seen.append((asked(s.s0, 1), asked(s.s0, 0)))
+    check("сост3-счёт: срез на краю окна взят, за окном — нет", (s.s1, ""), (seen[0][0][0], seen[0][1][0]))
+    check("сост3-счёт: журнал в 20 раз длиннее — ответ и число запусков git те же", seen[0], seen[-1])
+    git(s.proj, "checkout", "-q", "--detach", s.s0)
+    s.green_slice(s.p2, commit(s.proj, "мимо master"))
+    check("сост3-счёт: пустой и неизвестный прошлый выпуск, срез мимо master — не берутся", ["", "", s.s1],
+          [asked(since, 9)[0] for since in ("", "f" * 40, s.s0)])
 
 
 def case_state3_foreign_green(root: Path) -> None:
@@ -4939,8 +4963,7 @@ def case_cut_at_master_row_unfit(root: Path) -> None:
 
 CASES = (case_stand_alive,
          case_state1_nothing, case_state2_green, case_departure_message, case_journal_digests_open, case_state3_previous_green,
-         case_state3_foreign_green, case_state3_older_than_tag, case_state4_core_red,
-         case_state5_not_finished, case_no_previous_release,
+         case_state3_green_git_calls, case_state3_foreign_green, case_state3_older_than_tag, case_state4_core_red, case_state5_not_finished, case_no_previous_release,
          case_train_off, case_template_train_off, case_two_releases_a_day, case_dry_run,
          case_lock_held_outside, case_lock_two_trains, case_lock_day_busy, case_consent_valid, case_consent_missing, case_stop_without_consent,
          case_withdraw_word_stops, case_admission_no_forward, case_consent_old_record,

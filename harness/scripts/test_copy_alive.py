@@ -24,6 +24,7 @@ from selftest_cases import Cases  # noqa: E402
 from stand import git_with  # noqa: E402
 
 cases = Cases()
+LAID = ("harness/built.md", "harness/self/instance.yaml", "scripts/a.sh", "scripts/b.sh")
 git = git_with(config=("user.name=проба", "user.email=p@p"))
 SYSTEMCTL = """#!/bin/sh
 case "$1" in
@@ -53,8 +54,13 @@ class Copy:
         self.write("scripts/b.sh", "echo b\n")
         (self.project / "harness" / "config").mkdir(parents=True)
         self.write("harness/built.md", "собрано у строителя\n")
+        (self.project / "harness" / "self").mkdir()
+        self.write("harness/self/instance.yaml", "копия: ''\n")
+        layer = base / "пакет" / "harness" / "config" / "copy-layer.yaml"
+        layer.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "harness" / "config" / "copy-layer.yaml", layer)
         self.write(".gitignore", ".layout-manifest\nscripts/*\n!scripts/a.sh\n!scripts/b.sh\n!scripts/build.py\n!scripts/tg_send.sh\n")
-        rows = "".join(f"{layout_manifest.git_blob(str(self.project / rel))}\tscripts\t{rel}\n" for rel in ("harness/built.md", "scripts/a.sh", "scripts/b.sh"))
+        rows = "".join(f"{layout_manifest.git_blob(str(self.project / rel))}\tscripts\t{rel}\n" for rel in LAID)
         self.write(".layout-manifest", f"# layout-manifest 2\n# пакет -\n{rows}# оставлено\n")
         git(self.project, "init", "-q")
         git(self.project, "add", "-A")
@@ -113,7 +119,6 @@ def install_cases(copy: Copy) -> None:
     builder = copy.project / "scripts" / "build.py"
     builder.write_text("import sys\nassert sys.argv[1] == \"--проверить\"\nsys.exit(open('harness/built.md').read() != 'собрано по данным копии\\n')\n", encoding="utf-8")
     registry = copy.base / "пакет" / "harness/config/mechanisms.yaml"
-    registry.parent.mkdir(parents=True)
     registry.write_text("механизмы:\n- файл: scripts/build.py\n  собирает: harness/built.md\n", encoding="utf-8")
     copy.write("harness/built.md", "собрано по данным копии\n")
     git(copy.project, "add", "-A")
@@ -137,6 +142,37 @@ def install_cases(copy: Copy) -> None:
     (copy.base / "manifest").rename(manifest)
     (copy.project / ".harness" / "current").rmdir()
     (copy.project / ".harness").rmdir()
+
+
+def own_place_cases(copy: Copy) -> None:
+    """Место копии (маска copy-layer.yaml) с выпуском не сверяется; сторожа и прочие файлы — сверяются."""
+    print("— места копии")
+    instance = copy.project / "harness/self/instance.yaml"
+    copy.write("harness/self/instance.yaml", "копия: магазин\n")
+    copy.case("БОЛЬНОЙ: личность копии изменена по слову владельца — не откат", "установка", 0, "красных 0", "после")
+    copy.case("та же личность при повторе суда — не откат", "установка", 0, "красных 0", "повтор")
+    copy.write("scripts/a.sh", "правка копии\n")
+    copy.case("чужая правка рядом с личностью — красная, и названа только она", "установка", 1, "не равны выпуску: scripts/a.sh\n", "после")
+    copy.write("scripts/a.sh", "echo a\n")
+    instance.unlink()
+    copy.case("личности нет на месте — красная", "установка", 1, "нет на месте: harness/self/instance.yaml", "после")
+    copy.write("harness/self/instance.yaml", "копия: магазин\n")
+    manifest = copy.project / ".layout-manifest"
+    whole = manifest.read_text(encoding="utf-8")
+    hooks = copy.project / "scripts" / "hooks"
+    copy.own_lib("hooks")
+    guards = (".claude/settings.json", "scripts/hooks/guard_bash.py")
+    rows = "".join(f"{layout_manifest.git_blob(str(copy.project / rel))}\tscripts\t{rel}\n" for rel in guards)
+    manifest.write_text(whole.replace("# пакет -\n", "# пакет -\n" + rows), encoding="utf-8")
+    copy.case("сторожа по выпуску — чисто", "установка", 0, "красных 0", "после")
+    for rel in guards:
+        text = (copy.project / rel).read_text(encoding="utf-8")
+        copy.write(rel, text + "\n")
+        copy.case(f"сторож изменён — красная: {rel}", "установка", 1, f"не равны выпуску: {rel}\n", "после")
+        copy.write(rel, text)
+    manifest.write_text(whole, encoding="utf-8")
+    shutil.rmtree(hooks)
+    hooks.symlink_to(HERE / "hooks")
 
 
 def live_cases(copy: Copy) -> None:
@@ -238,7 +274,7 @@ def guard_cases(copy: Copy) -> None:
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="harness-run-copy-alive-") as scratch:
         copy = Copy(Path(scratch).resolve())
-        for group in (install_cases, live_cases, difference_cases, guard_cases):
+        for group in (install_cases, own_place_cases, live_cases, difference_cases, guard_cases):
             group(copy)
     print(f"КОПИЯ ЖИВА: путей {cases.paths}, неудач {cases.failures}")
     return 0 if cases.ok else 1

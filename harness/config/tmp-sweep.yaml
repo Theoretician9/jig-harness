@@ -490,6 +490,8 @@
   - "status-picture."
   - "stop-line-probe-"
   - "test-branch-flow-"
+  - "test-branch-flow-scene-"
+  - "test-task-path-"
   - "test-live-map-"
   - "test-live-map-browser-"
   - "test-trigger-runner-"

@@ -40,10 +40,12 @@ SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([
 def shell_mask(entry: str, text: str) -> str | None:
     """Маска частей оболочки: точка входа сама зовёт source файлов, названных её именем или его хвостом.
 
-    session-warden.sh → warden_*.sh. Библиотека (config.sh, release_mark.sh) чужого имени — не часть."""
+    session-warden.sh → warden_*.sh. Библиотека (config.sh, release_mark.sh) чужого имени — не часть.
+    Файл из scripts/lib узнаётся только полным именем (door_checks.sh → door_checks_*.sh): хвост warden_channel.sh
+    совпал с началом имени общей библиотеки, и раскладка из пакета клала эту часть после самого session-warden.sh."""
     words = Path(entry).stem.replace("-", "_").split("_")
     names = [called.group(1) for line in text.splitlines() if (called := SOURCE_LINE.match(line))]
-    tails = ("_".join(words[i:]) + "_" for i in range(len(words)))
+    tails = ("_".join(words[i:]) + "_" for i in range(1 if entry.startswith(LIB) else len(words)))
     return next((f"{LIB}{tail}*.sh" for tail in tails if any(name.startswith(tail) for name in names)), None)
 
 
@@ -84,10 +86,6 @@ def discover(root: Path) -> tuple[dict[str, str], dict[str, str]]:
                 python[entry] = python_mask(ast.parse(source))
             except SyntaxError:   # о битом файле говорит проверка синтаксиса, прочие гейты обязаны дойти
                 continue
-
-    # Часть сама не точка входа: она подключает и общие библиотеки, и хвост её имени бывает началом их имён.
-    shell = {entry: mask for entry, mask in shell.items()
-             if not any(Path(entry).match(other) for other in shell.values() if other)}
 
     def ordered(found: dict) -> dict[str, str]:
         rank = {entry: number for number, entry in enumerate(ORDER)}

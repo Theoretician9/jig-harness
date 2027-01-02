@@ -40,6 +40,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PANEL = next(p for p in (HERE.parent / "harness/panel", HERE.parent / "panel") if p.is_dir())
 sys.path[:0] = [str(HERE / "lib"), str(PANEL)]
+import demon_parts  # noqa: E402
 import stand  # noqa: E402
 import test_view_data as base  # noqa: E402
 from test_view_data import JSON, LEAKS, NAMED_LEAKS, PLAIN, PRIVATE_KEY, Stand, judge, write  # noqa: E402
@@ -778,7 +779,7 @@ def fields(world: World) -> None:
 
 @case("карта")
 def live_map(world: World) -> None:
-    source = (HERE / "live-map.py").read_text(encoding="utf-8")
+    source = demon_parts.text_at(HERE / "live-map.py")
     judge(source.count("agents_index.") == 1 and "agents_index.turn(collector.launches, mode)" in source, "в карте — один вызов")
     world.gather()
     started, emitted, index = [], [], world.index

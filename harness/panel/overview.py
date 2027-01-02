@@ -255,12 +255,12 @@ def _snapshot(name: str) -> tuple:
     return shot, {"снято": shot.get("снято"), "устарел": bool(trouble or shot.get("устарел")), "беда": trouble}
 
 
-def sections(live: dict, flow: dict, plan: dict, broken: dict) -> list:
+def sections(live: dict, flow: dict, plan: dict, broken: dict, scene: bool = False) -> list:
     """Разделы, за которыми у этой копии есть данные: страница показывает только их и про саму копию не знает.
     Раздел с непрочитанным снимком остаётся: пропав из меню, он выглядел бы как «поломок нет»."""
     release, deploys = _dict(flow.get("выпуск")), _dict(flow.get("выкаты"))
     moved = [flow.get(key) for key in ("пачка", "очередь", "готовы", "держатся", "вернулись", "раньше")]
-    found = {"overview": True, "plan": broken["план"] or bool(plan.get("план")),
+    found = {"overview": True, "scene": scene, "plan": broken["план"] or bool(plan.get("план")),
              "branches": broken["ветки"] or any(moved) or bool(_dict(flow.get("сейчас")).get("слияние")),
              "releases": broken["ветки"] or any(release.get(key) for key in ("идёт", "последний", "отказ"))
              or any(deploys.get(key) for key in ("идёт", "последний", "метка")),
@@ -293,6 +293,6 @@ def collect(entered: bool = False) -> dict:
                "просьбы": {"снято": now, "устарел": False, "беда": asks_trouble},
                "вопрос": {"снято": now, "устарел": False, "беда": question_trouble}}
     # Имя копии, версия формата и время снимка — в каждом ответе: по ним ответы разных копий различимы.
-    return {"v": 1, "копия": state.copy_name(), "разделы": sections(live, flow, plan, broken),
+    return {"v": 1, "копия": state.copy_name(), "разделы": sections(live, flow, plan, broken, state.live_map_path("scena").exists()),
             **({"управление": controls()} if entered else {}),
             **live, **board, "просьбы": asks, "вопрос": question, "источники": sources, "диск": round(used / total * 100)}

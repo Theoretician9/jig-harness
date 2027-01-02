@@ -270,6 +270,18 @@ def marks_travel(judge: Judge, repo) -> None:
                     and r.marks() == {"a.py": 2000, "b.py": 2000}, f"{r.marks()} {out[-300:]}")
 
 
+def git_starts(repo, count: int) -> int:
+    """Сколько раз гейт запустил git, отказывая коммиту из count длинных файлов; 0 — отказа не было."""
+    with repo() as r:
+        r.base({f"f{number}.py": "" for number in range(count)})
+        for number in range(count):
+            r.put(f"f{number}.py", f"x = {number}\n" * 1300)
+        r.git(r.root, "add", "-A")
+        trace = r.root.parent / "git-trace"
+        done = r.run(GATE, GIT_TRACE=str(trace))
+        return trace.read_text(encoding="utf-8").count("built-in: git ") if "1300 строк" in done.stdout else 0
+
+
 def outside_commit(judge: Judge, repo) -> None:
     with repo() as r:
         r.base({"a.py": "x\n" * 2000})
@@ -306,6 +318,8 @@ def outside_commit(judge: Judge, repo) -> None:
         judge.check("конфликт отметок в очереди: строки обеих сторон целы", side and main_ok and conflict.returncode
                     and built and done.returncode == 0
                     and r.marks(":") == {"m_part.py::f": 400, "n_part.py::g": 400}, f"{r.marks(':')} {done.stdout}")
+    started = {count: git_starts(repo, count) for count in (3, 12)}
+    judge.check("отказ: запусков git столько же на 3 файла и на 12", started[3] == started[12] > 0, str(started))
     hook = HOOK.read_text(encoding="utf-8")
     calls = hook.count("|| code_debt_gate\n")
     judge.check("хук зовёт гейт на полном пути и на пути черновика", calls == 2, f"вызовов {calls}")

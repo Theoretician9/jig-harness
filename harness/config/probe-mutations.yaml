@@ -1642,7 +1642,7 @@
     - 's@ "$SUMMARY" > "$doc"@ "список во вложении" > "$doc"@'
     - 's@say "КАНАЛ НЕ НАСТРОЕН: двери $PROJECT_DIR/scripts/tg_send.sh нет — сводке некуда идти"@return 0@'
     - 's@^    bash "$RUN_BG" --разрешён "$id" >/dev/null 2>&1; rc=$?$@    rc=0@'
-    - 's@^    elif \[ "$age_min" -gt $((period_min \* mult)) \]; then$@    fi; if [ "$age_min" -gt $((period_min * mult)) ]; then@'
+    - 's@^    if switched_off "$1"; then OFF_N=$((OFF_N + 1)); return 0; fi$@    if switched_off "$1"; then OFF_N=$((OFF_N + 1)); fi@'
     - 's@^выключены выключателем: $OFF_N"$@"@'
     - 's@then name="${name%%.\*}"@then name="$name"@'
     - 's@^    \[ -z "${KEY_OFF\[$name\]:-}" \] || return 0$@    :@'
@@ -2609,6 +2609,42 @@
     - 'ход открыт, а замка нет — оборвался'
     - 'на страницу не уходит: sample-35'
     - 'ветка без своих коммитов — не преемница'
+  scripts/test_task_path.py:
+    механизм: scripts/lib/task_path.py
+    доказательство: python3 scripts/test_task_path.py
+    подмена: из-копии
+    мутация:
+    - 's/^CLOSED = frozenset({"done", "принято"})/CLOSED = frozenset({"test", "done", "принято"})/'
+    - 's/part \* (touched and (/part * ((/'
+    - 's/^    return max(done, 1) \/ total if .*/    return 1.0/'
+    - 's/ if str(row\[3\]) not in set(merged)\]/]/'
+    - 's/return any(not NOT_CODE.match(name) for name in files)/return True/'
+    мутация_случай:
+    - 'test: пройдено всё, кроме проверки, — не единица'
+    - 'нечего проверять — проверка безопасности не пройдена'
+    - 'два шага из четырёх — половина этапов кода'
+    - 'слита — в ветке её больше нет, хотя старая копия ветки цела'
+    - 'одна бумага — не код, правила и скилы — код'
+  scripts/test_branch_flow_scene.py:
+    механизм: scripts/lib/branch_flow_scene.py
+    доказательство: python3 scripts/test_branch_flow_scene.py
+    подмена: из-копии
+    мутация:
+    - 's/^PACK_TASKS = 3 .*/PACK_TASKS = 99/'
+    - 's/^NOT_ORDER = .*/NOT_ORDER = re.compile(r"никогда")/'
+    - 's/^        if time.process_time() > self.work_end.*/        if False:/'
+    - 's/return key if hidden == key else f.*/return hidden/'
+    - 's/^SPEED_FRESH_S = .*/SPEED_FRESH_S = 10 ** 9/'
+    - 's/^    return gates_of(said\[0\]) if said else \[\]/    return gates_of(reason)/'
+    - 's/ if value is not None or key == "имя"}/}/'
+    мутация_случай:
+    - 'правка на четыре карточки и ушедший помощник работой не стали'
+    - 'черта в коде строку не рвёт, «не один файл» — не порядок'
+    - 'не уложилась в предел — прежний снимок со своим временем'
+    - 'под маской ключи остались разными'
+    - 'снимок темпа старый — свободного места никто не ждёт'
+    - '«дубль hr.other: спека согласована владельцем 09.12»'
+    - 'пустых полей нет, кроме названия'
   scripts/test_branch_flow_plan.py:
     механизм: scripts/lib/branch_flow_plan.py
     доказательство: python3 scripts/test_branch_flow_plan.py
@@ -2623,7 +2659,7 @@
     - 's/found\[row\["состояние"\]\] += row.get("штук", 1)/found[row["состояние"]] = 1/'
     - 's/ and not CODE_WORDS.search(said):/:/'
     - 's/ for name, done in steps if not COMMIT_NOTE.match(name)\]/ for name, done in steps]/'
-    - 's/int(100 \* (view\["сделано"\] + parts)/int(100 * view["сделано"]/'
+    - 's/int(100 \* passed/int(100 * view["сделано"]/'
     - 's/if not shas <= shipped.get(/if shas and not shipped.get(/'
     - 's/        if kept.get("ключ") != key:/        if True:/'
     мутация_случай:
@@ -2636,7 +2672,7 @@
     - 'сотня задач: доли сходятся'
     - 'причина из карточки — словами, служебная не показана'
     - 'запись о коммите шагом не считается'
-    - 'половина шагов одной карточки из трёх — 50 %'
+    - 'четверть пути одной карточки из трёх прибавила к проценту'
     - 'числа по письмам: доехало лишь то, что в стоящем выпуске'
     - 'ничего не сменилось — git не обходится'
   harness/panel/test_live_map_flow_js.js:
@@ -2650,9 +2686,9 @@
     - 'ответ 503: показанное на месте, помечено устаревшим'
     - 'ветки одной задачи различимы'
   scripts/test_live_map.py:
-    механизм: scripts/live-map.py
+    механизм: [scripts/live-map.py, scripts/lib/live_map_table.py, scripts/lib/live_map_journals.py, scripts/lib/live_map_words.py, scripts/lib/live_map_objects.py, scripts/lib/live_map_work.py, scripts/lib/live_map_day.py, scripts/lib/live_map_collector.py]
     доказательство: python3 scripts/test_live_map.py
-    подмена: LIVE_MAP_BIN
+    подмена: из-копии
     мутация:
     - 's/for ev in events.iter_journal_events(name, entry, lines))/for ev in (events.adapt_row(name, entry, json.loads(l)) for l in lines))/g'
     - 's/fh.seek(offset)/fh.seek(0)/'
@@ -9056,7 +9092,7 @@
     - 'B12 «ПЛОХО» в выводе чистой копии не замечено: «(б)» — шумная проба оборвана'
   scripts/test_stack_freshness.py:
     # Свежесть стека Ф1: замер, источники, печать. Механизм находится рядом с пробой.
-    механизм: scripts/stack_freshness.py
+    механизм: [scripts/stack_freshness.py, scripts/lib/stack_freshness_versions.py, scripts/lib/stack_freshness_sources.py, scripts/lib/stack_freshness_state.py, scripts/lib/stack_freshness_measure.py, scripts/lib/stack_freshness_summary.py]
     доказательство: python3 scripts/test_stack_freshness.py
     подмена: из-копии
     мутация:
@@ -9437,7 +9473,7 @@
     - 'П-12: ключ по версии части — обычная версия повторяет старое ломающее'
   scripts/./test_update_impact.py:
     # Разбор обновлений Р1, К-18а: часть python3 мерит python3.{минор}. Механизм — stack_freshness.py рядом с пробой.
-    механизм: scripts/stack_freshness.py
+    механизм: scripts/lib/stack_freshness_measure.py
     доказательство: python3 scripts/./test_update_impact.py
     подмена: из-копии
     мутация:
@@ -9726,7 +9762,7 @@
     - 'четвёртый подъём — та же беда, второй вести нет'
   scripts/test_stack_watch.py:
     # Свежесть стека Ф2: срок и ключ недели, ответы владельца, отложено, вне очереди, пояс, текст сводки.
-    механизм: scripts/stack_freshness.py
+    механизм: [scripts/stack_freshness.py, scripts/lib/stack_freshness_state.py, scripts/lib/stack_freshness_measure.py, scripts/lib/stack_freshness_summary.py, scripts/lib/stack_freshness_answers.py]
     доказательство: python3 scripts/test_stack_watch.py
     подмена: из-копии
     мутация:
@@ -13697,6 +13733,9 @@
     - 's@grep -acvE "\$GUARD_EMPTY"@grep -ac ""@'
     - 's@^        \*) summary_warn "сторож команд падал .*$@        *) return 0 ;;@'
     - 's@^        || summary_warn "сторож команд падал .*$@        || :@'
+    - 's@^    \[ "$ago" -le "$2" \] || return 1$@    return 1@'
+    - 's@^    \[ "$ago" -le "$2" \] || return 1$@    :@'
+    - 's@^    if unscheduled "$1"; then UNSCHEDULED+=("$1"); return 0; fi$@    :@'
     мутация_случай:
     - 'S2·открытая heartbeat-watch:dead:ghost (имени нет в HEARTBEAT_PERIODS) погашена'
     - 'S2·тревога чужого сторожа other-watch:dead:ghost не тронута'
@@ -13706,6 +13745,9 @@
     - 'S7·сторож пропустил без суда: условие создано — «без проверки: 2» есть в вести'
     - 'S8·карточка не легла: владельцу — аварией, с числом'
     - 'S8·карточка висит, сторож падает: владельцу — аварией, с числом'
+    - 'S9·speed_mode: метка старая, запуск минуту назад с кодом 2 — ПАДАЕТ'
+    - 'S9·последний запуск старше порога — МЁРТВ'
+    - 'S9·таймера нет или выключен — не судятся, названы строкой'
   scripts/test_heartbeat_held_line.py:
     # hr.priderzhannoe-ne-vidno-v-svodke: окно 24 ч, верхняя граница, «без досыла» только при досыл=false.
     механизм: harness/demons/heartbeat-watch.sh
@@ -27682,9 +27724,9 @@
     - '(ф) адрес сборки уезжает на runner'
   scripts/test_remote_run.py:
     # Дверь клиента runner: паспорт машины, закреплённый ключ хоста, падение на локальный не молча.
-    механизм: scripts/remote-run.py
+    механизм: [scripts/remote-run.py, scripts/lib/remote_run_door.py, scripts/lib/remote_run_job.py, scripts/lib/remote_run_place.py, scripts/lib/remote_run_result.py, scripts/lib/remote_run_run.py, scripts/lib/remote_run_shadow.py]
     доказательство: python3 scripts/test_remote_run.py
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@root = config.корень_двери(__file__)@root = config.корень()@'
     - 's@StrictHostKeyChecking=yes@StrictHostKeyChecking=no@'
@@ -27815,9 +27857,9 @@
     - '(предел-фон) фоновые ворота мест'
   # Постановка на runner: временный отказ повторяется, второго задания и повтора отказа по существу нет.
   scripts/test_remote_run_fallback.py:
-    механизм: scripts/remote-run.py
+    механизм: scripts/lib/remote_run_run.py
     доказательство: python3 scripts/test_remote_run_fallback.py
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@^START_ATTEMPTS = 3$@START_ATTEMPTS = 1@'
     - 's@^            if state in ("идёт", "готов"):$@            if False:@'
@@ -27830,9 +27872,9 @@
     - '(и) ssh 255 каждый раз — идут/<id> снят, сирота не найдётся'
   # Вид «типовая» клиента runner: выжимка копий (И-3), ссылки сборки, задание «пробы», код судьи — код клиента.
   scripts/test_remote_run_typical.py:
-    механизм: scripts/remote-run.py
+    механизм: [scripts/lib/remote_run_run.py, scripts/lib/remote_run_typical.py]
     доказательство: python3 scripts/test_remote_run_typical.py
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@^            target.write_text(f"---.*$@            target.write_text(page.read_text(encoding="utf-8"), encoding="utf-8")@'
     - 's@GIT_WORK_TREE=str(folder), @GIT_WORK_TREE=str(folder.parent), @'
@@ -27890,9 +27932,9 @@
     - '(т11) тело называет судимое дерево'
   # Тревога устаревшего входа runner: заводит при чужом sha_якоря, снимает при свежем, исход «готов» не меняет.
   scripts/test_runner_entry_alarm.py:
-    механизм: scripts/remote-run.py
+    механизм: scripts/lib/remote_run_door.py
     доказательство: python3 scripts/test_runner_entry_alarm.py
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@^        alarm_stale(d, why, expected)$@        pass@'
     - 's@^        alert("--resolve", STALE_KEY)$@        pass@'
@@ -27959,27 +28001,27 @@
     - '(с) run/<id> снят соседом: код 0'
   # Ключи предмета (диапазон, трейлеры) уезжают в среду задания, но паспорт_sha их не берёт.
   scripts/test_merge_queue_runner.py#subject_keys:
-    механизм: scripts/remote-run.py
+    механизм: scripts/lib/remote_run_job.py
     доказательство: env MQR_TEST_ONLY=shadow_match_and_count python3 scripts/test_merge_queue_runner.py
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@ if k not in runner_conf()\["среда"\]\["предмета"\]})}$@})}@'
     мутация_случай:
     - '(с) тень-сверить: пара 2 совпала'
   # Секунды прошлых ходов едут средой задания: без них пул коробки не знает, какая проверка долгая.
   scripts/test_remote_run.py#gate_seconds:
-    механизм: scripts/remote-run.py
+    механизм: scripts/lib/remote_run_job.py
     доказательство: python3 scripts/test_remote_run.py seconds_cases
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@{\*\*env, \*\*gate_seconds.environment(log_root(d), req.stages)}@env@'
     мутация_случай:
     - '(секунды) в среде задания — секунды выбранных проверок, без соло и чужих; прогон принят'
   # Сверка итога runner со ступенями задания (к7): механизм — remote-run.py, судит проба очереди.
   scripts/test_merge_queue_runner.py#complete_summary:
-    механизм: scripts/remote-run.py
+    механизм: scripts/lib/remote_run_run.py
     доказательство: env MQR_TEST_ONLY=incomplete python3 scripts/test_merge_queue_runner.py
-    подмена: HARNESS_REMOTE_RUN
+    подмена: из-копии
     мутация:
     - 's@^        check_gate_stages(req, summary)$@        pass@'
     мутация_случай:

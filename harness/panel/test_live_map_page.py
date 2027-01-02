@@ -391,7 +391,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # ── К-6: с пропуском ────────────────────────────────────────────────────
     # ── вкладка «Ветки и выпуски»: те же вход, отметка зрителя и порог, что у карты ──
     for имя, файл in (("vetki", "live-map-flow.json"), ("vetki/istoria", "live-map-flow-history.json"),
-                      ("vetki/ranshe", "live-map-flow-older.json")):
+                      ("vetki/ranshe", "live-map-flow-older.json"), ("scena", "live-map-scene.json")):
         reset_viewer()
         code, _, body = get(f"/puls/{имя}")
         судить(code == 401 and viewer_untouched(), f"БОЛЬНОЙ: без пропуска /puls/{имя} → 401, сборщик не разбужен", f"вышло {code} {body[:80]!r}")

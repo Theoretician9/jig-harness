@@ -43,7 +43,8 @@ class Change:
         self.new_functions = functions(new_path, new_text)
         self.old = sizes(old_path, old_text, self.old_functions)
         self.new = sizes(new_path, new_text, self.new_functions)
-        self.old_places, self.new_places = own_places(old_path, old_text), own_places(new_path, new_text)
+        self.new_places = own_places(new_path, new_text)
+        self.old_places = own_places(old_path, old_text) if self.new_places else []    # сравнивать не с чем
 
     def key_before(self, key):
         return self.old_path + key[len(self.new_path):]
@@ -207,11 +208,17 @@ def judge(changes, marks, limits):
     return refusals, warnings, after
 
 
+def past_ids():
+    """id всего, что лежит в истории HEAD. Один проход на все файлы: поиск по истории на каждый стоит столько же."""
+    return set(git(None, "rev-list", "--objects", "--no-object-names", "HEAD").split())
+
+
 def mark_returned(changes):
     """Помечает файлы, чьё содержимое уже было в истории этого пути, отметками того времени: с длиной
     вместо отметки каждый круг «вырасти, сократить, вернуть» прибавлял бы запас."""
+    past = past_ids()
     for change in changes:
-        if set(change.new_blob) == {"0"}:
+        if change.new_blob not in past:         # новое содержимое или файл удалён
             continue
         # Найденный коммит это содержимое либо положил, либо убрал: тогда оно лежало у родителя.
         commit = git(None, "log", "-1", "--format=%H", f"--find-object={change.new_blob}", "HEAD", "--", change.new_path)

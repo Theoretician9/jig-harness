@@ -344,7 +344,11 @@ def previous_green(journal: Path, project: Path | str, since: str, window: int) 
     Берётся только из своего журнала со строк publish.sh: хэши очереди слияния скрыты, а её
     «зелёно» до фазы 4 значит лишь pre-commit-gate. Срез годен, если прошлый выпуск — его предок
     (иначе выпуск повёз бы назад) и до master проекта не дальше window коммитов. Срез, который ворота
-    после зелёного судили красным, не зелёный: поезд гонял бы его каждым повтором."""
+    после зелёного судили красным, не зелёный: поезд гонял бы его каждым повтором.
+
+    Журнал копится месяцами, поэтому git отвечает о всех срезах разом, а отставание считается один раз на срез."""
+    # Пустой since git прочёл бы как HEAD.
+    newer = set(git(project, "rev-list", "--ancestry-path", f"{since}..master").split()) if since else set()
     refused = set()
     for row in reversed(rows(journal)):
         data = row["data"]
@@ -352,13 +356,12 @@ def previous_green(journal: Path, project: Path | str, since: str, window: int) 
         if row.get("src") == PUBLISHER and data.get("ворота") in ("красный выбор", "красное ядро"):
             refused.add((sha, pkg))
         if (row.get("src") != PUBLISHER or data.get("ворота") != GREEN_GATES or (sha, pkg) in refused
-                or not HEX40.match(sha) or not HEX40.match(pkg) or sha == since):
+                or sha not in newer or not HEX40.match(pkg)):
             continue
-        ancestor = subprocess.run(["git", "-C", str(project), "merge-base", "--is-ancestor", since, sha],
-                                  capture_output=True).returncode == 0
         behind = git(project, "rev-list", "--count", f"{sha}..master")
-        if ancestor and behind.isdigit() and int(behind) <= window:
+        if behind.isdigit() and int(behind) <= window:
             return {"срез_проекта": sha, "срез_пакета": pkg}
+        newer.discard(sha)
     return None
 
 

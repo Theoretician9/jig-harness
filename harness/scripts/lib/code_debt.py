@@ -12,6 +12,7 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 from config import из_файла, путь_harness_conf  # noqa: E402
+from own_place import parsed  # noqa: E402
 
 MARKS = "docs/code-debt.yaml"
 HARNESS_PATHS = ("scripts/", "harness/")
@@ -67,7 +68,7 @@ def shell_functions(text):
 
 def python_functions(text):
     try:
-        queue = [(ast.parse(text), True)]
+        queue = [(parsed(text), True)]
     except (SyntaxError, ValueError):       # синтаксис судит свой гейт
         return
     while queue:                            # только операторы: обход выражений втрое дороже

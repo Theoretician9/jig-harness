@@ -71,6 +71,12 @@ def spec_path() -> Path:
     return config_dir() / "copy-layer.yaml"
 
 
+def own_masks(package: Path) -> list:
+    """Маски мест копии в проекте. Таблица — выпуска: маска, вписанная копией, укрыла бы любой её файл."""
+    table = Path(package) / "harness" / "config" / spec_path().name
+    return [place["маска"] for place in _read_yaml(table)["места"] if place.get("маска")]
+
+
 # Реестр журналов читается на каждый вызов events.py: C-загрузчик в разы быстрее.
 LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 

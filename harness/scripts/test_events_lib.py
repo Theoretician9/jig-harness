@@ -321,6 +321,8 @@ SAMPLES = [
     # Два писателя очереди досыла: панель (server.py, ts — epoch) и tg_send.sh (ts — date -Is).
     ("log", 'панель-недоставленное.jsonl', {"ts": 1794634831.25, "текст": "образец"}, '2026-11-14T05:40:31+00:00'),
     ("log", 'панель-недоставленное.jsonl', {"ts": "2026-11-14T10:20:31+05:00", "текст": "образец"}, '2026-11-14T05:20:31+00:00'),
+    # scripts/lib/task_path_history.py Changes.write: своя строка без конверта, ts — epoch, исхода в ней нет.
+    ("log", 'live-map-state/live-map-flow.changes.jsonl', {"ts": 1798853488.513688, "проценты": [{"имя": "образец", "было": 33, "стало": 34}], "задачи": [{"id": "hr.sample", "что": "вперёд", "было": {"этап": "выпуск", "процент": 60}, "стало": {"этап": "проверено", "процент": 80}}]}, '2027-01-02T01:31:28+00:00'),
     # scripts/comments-intake.py record: ts — имя заявки (epoch строкой, ключ повтора), момент доставки — «доставлено».
     ("log", 'panel-comments-delivered.jsonl', {"ts": "1794634831.250000000", "исход": "доставлено", "доставлено": "2026-11-14T10:20:31+05:00"}, '2026-11-14T05:20:31+00:00'),
     # Писатель — teardown.sh проекта вне дерева харнеса: строка по реестру (поле ts с поясом).
@@ -1146,7 +1148,7 @@ def case_samples(base: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
         body = ("import datetime as dt\n"
-                "evs = list(ev.read(dt.datetime(2026,1,1,tzinfo=dt.timezone.utc), dt.datetime(2027,1,1,tzinfo=dt.timezone.utc)))\n"
+                "evs = list(ev.read(dt.datetime(2026,1,1,tzinfo=dt.timezone.utc), dt.datetime(2028,1,1,tzinfo=dt.timezone.utc)))\n"
                 "out([[e.time.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat(), e.time.date().isoformat(),"
                 " e.outcome] for e in evs])\n")
         rc, res, err = run_child(body, st.env())

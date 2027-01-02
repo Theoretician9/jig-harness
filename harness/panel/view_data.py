@@ -76,7 +76,7 @@ def _board(rest: list, params: dict) -> tuple:
     if "нет данных" in shot:
         return _lost(shot["нет данных"], 503)
     if not rest:
-        return 200, {**{key: shot.get(key) for key in ("снято", "беда", "направление", "архив")}, "устарел": shot["устарела"],
+        return 200, {**{key: shot.get(key) for key in ("снято", "беда", "направление", "архив", "счёт")}, "устарел": shot["устарела"],
                      "колонки": shot.get("колонки") or [], "задачи": [_no_addresses(_card(task)) for task in shot["задачи"] if isinstance(task, dict)]}
     task = state.find_task(shot, urllib.parse.unquote(rest[0]))
     if task is None or rest[1:] not in ([], ["fajl"]):

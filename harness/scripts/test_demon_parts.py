@@ -56,6 +56,8 @@ CALM_CODE = {"scripts/evolution-net.py": 4, "scripts/account-switch.py": 1}
 DOOR_LIBS = ("scripts/lib/door_checks.sh", "scripts/lib/door_stages.sh")   # их подключает deploy.sh под set -euo pipefail
 # Соседи из scripts/, которых точки входа берут импортом: первый — у разбора обновлений, прочие — у гейта пайплайна.
 NEIGHBOURS = ("stack_freshness.py", "spec_approval.py", "hackathon.py")
+# Живая карта при загрузке ищет рядом каталог панели: в проекте он под harness/, в пакете — рядом со scripts.
+PANEL = next(path for path in (ROOT / "harness/panel", HERE.parent / "panel") if path.is_dir())
 cases = Cases()
 
 
@@ -266,6 +268,8 @@ def judge_py_missing_part(entry: str) -> None:
         shutil.copy(ROOT / entry, stand / entry)
         for neighbour in NEIGHBOURS:
             shutil.copy(HERE / neighbour, stand / "scripts")
+        (stand / "harness").mkdir(exist_ok=True)
+        (stand / "harness/panel").symlink_to(PANEL)
         env = {**os.environ, "HARNESS_INSTALL_CONF": str(stand / "нет.conf"), "LOG_DIR": str(stand)}
         for part in parts:
             moved = stand / "scripts/lib" / part.name
@@ -347,6 +351,9 @@ NEW_ENTRIES = {   # файл стенда: (текст, маска его час
     "scripts/quotes.py": ('TEXT = """\nPARTS = ("one",)\nfor part in PARTS:\n    exec(f"quotes_{part}.py")\n"""\n', None),
     "scripts/other.py": ('PARTS = ("one",)\nfor word in PARTS:\n    exec(word)\nprint(f"other_{NAME}.py")\n', None),
     "scripts/broken.py": ('PARTS = ("one",\nfor part in PARTS:\n    exec(part)\n', None),
+    # Часть зовёт общую библиотеку, чьё имя начинается с её хвоста. Точки входа рядом нет: в пакете демоны лежат вне harness/demons.
+    "scripts/lib/keeper_channel.sh": ('source "$HARNESS_SCRIPTS/lib/channel_common.sh"\n', None),
+    "scripts/lib/door_fresh.sh": ('source "$HARNESS_SCRIPTS/lib/door_fresh_run.sh"\n', "scripts/lib/door_fresh_*.sh"),
     "scripts/calls.sh": ('source "$HARNESS_SCRIPTS/lib/release_mark.sh"\n# source "$SCRIPTS_REAL/lib/calls_run.sh"\n', None),
 }
 

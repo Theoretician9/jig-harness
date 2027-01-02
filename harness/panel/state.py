@@ -214,7 +214,8 @@ def board() -> dict:
 # Адрес данных живой карты → файл снимка рядом с самой картой.
 LIVE_MAP_FILES = {"snimok": "live-map.json", "vetki": "live-map-flow.json",
                   "vetki/istoria": "live-map-flow-history.json", "vetki/ranshe": "live-map-flow-older.json",
-                  "vetki/plan": "live-map-flow-plan.json"}
+                  "vetki/plan": "live-map-flow-plan.json", "vetki/sdvigi": "live-map-flow-changes.json",
+                  "scena": "live-map-scene.json"}
 
 
 def copy_name() -> str | None:

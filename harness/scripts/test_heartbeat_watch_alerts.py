@@ -19,6 +19,9 @@
        через 49 ч, нечитаемый файл множителей — громкий отказ;
   S5 — сводка уходит вложением только при отказе правил двери (код 4),
        при сбое связи (код 1) — нет;
+  S9 — мёртвой зовётся только служба, которую расписание копии должно было
+       запустить и не запустило: упавшая и ходящая без отметки успеха названы
+       иначе, выключенный таймер службы проверок не судится;
   S7 — «⚠» в сводке при живых метках (диспетчер, сторож команд) — вид авария.
 
 Стенд — временный каталог: копия демона в раскладке проекта
@@ -29,7 +32,7 @@
 и не пишет. Путь к демону — дверь HEARTBEAT_WATCH_SH (мутация копии судит
 копию).
 
-    python3 scripts/test_heartbeat_watch_alerts.py
+    python3 scripts/test_heartbeat_watch_alerts.py [--случай case_…[,case_…]]
 Код возврата: 0 — все пути прошли; 1 — есть упавший.
 """
 from __future__ import annotations
@@ -40,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -345,7 +349,7 @@ def case_failing_last_run(tmp: Path) -> None:
     check("S4·verdict (rc=1, законен по полю записи) не падающий", not falls("verdict"), said)
     check("S4·restarted (убит 143, перезапуск идёт) не падающий", not falls("restarted"), said)
     check("S4·rerunfail (убит, перезапуск вышел кодом 1) — падающий", falls("rerunfail"), said)
-    check("S4·сводка: МЁРТВЫХ 3, живых 5", "живых 5, МЁРТВЫХ 3" in out, said)
+    check("S4·сводка: живых 5, мёртвых нет, с ошибкой 3", "живых 5, МЁРТВЫХ нет, с ошибкой 3" in out, said)
 
 
 def case_shipped_legal_codes(tmp: Path) -> None:
@@ -503,17 +507,95 @@ def case_guard_card_unheard(tmp: Path) -> None:
               else "Утренняя сводка" in said and "сторож команд" not in said and "--вид отчёт" in said, detail)
 
 
+def case_launch_evidence(tmp: Path) -> None:
+    print("— S9: старая метка — не смерть, если обёртка службу запускала —")
+    stand = tmp / "s9"
+    stand.mkdir()
+    tree = build_tree(stand, door_code=1)
+    log_dir, hb = stand / "log", stand / "hb"
+    (log_dir / "last-run").mkdir(parents=True)
+    hb.mkdir()
+    passport(stand / "install.conf", tree, log_dir, hb)
+    (stand / "harness.conf").write_text(
+        'HEARTBEAT_PERIODS="speed_mode:2 weekly:10140 monthly:44640 locked:10 stale-run:10 silent:10 lost:10 '
+        'night-off:60 night-gone:60 night-on:60"\n', encoding="utf-8")
+    cron = ["speed-mode", "weekly", "monthly", "locked", "stale-run", "silent", "lost"]
+    night = ["night-off", "night-gone", "night-on"]
+    (stand / "process-library.yaml").write_text(
+        "процессы:\n" + "".join(f"  {name}: {{запуск: крон}}\n" for name in cron)
+        + "".join(f"  {name}: {{запуск: служба-проверок}}\n" for name in night), encoding="utf-8")
+    (stand / "process-library.json").write_text(
+        '{"общие_законные_коды_выхода": [77], "процессы": []}', encoding="utf-8")
+    (stand / "system-jobs.yaml").write_text(
+        "запас-порога: {weekly: 1}\nзадания:\n"
+        "  - {имя: speed-mode, команда: harness/demons/speed_mode.py --замер}\n", encoding="utf-8")
+    now = int(time.time())
+    # night-gone: метки нет вовсе.
+    for name in (".install-stamp", "speed_mode", *cron[1:], "night-off", "night-on"):
+        (hb / name).touch()
+        os.utime(hb / name, (now - 100 * 86400,) * 2)
+
+    def end(ident: str, rc: int, minutes: int) -> str:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - minutes * 60))
+        return json.dumps({"ts": stamp, "event": "process.end", "data": {"id": ident, "pid": 1, "rc": rc}}) + "\n"
+    (log_dir / "process-runs.jsonl").write_text(
+        end("speed-mode", 2, 1) + end("locked", 0, 3) + end("stale-run", 0, 60), encoding="utf-8")
+    (log_dir / "process-runs.jsonl.1").write_text(end("monthly", 1, 1440), encoding="utf-8")
+    # Недельный запуск из журнала уже ушёл: о нём знает только файл обёртки.
+    (log_dir / "last-run" / "weekly").write_text(f"{now - 5 * 86400} 1\n", encoding="utf-8")
+    shims = stand / "shims"
+    shims.mkdir()
+    (shims / "systemctl").write_text(
+        '#!/bin/sh\ncase "$*" in\n  *night-off.timer) echo disabled; exit 1 ;;\n'
+        '  *night-gone.timer) echo not-found; exit 4 ;;\n  is-enabled*) echo enabled ;;\nesac\n', encoding="utf-8")
+    (shims / "crontab").write_text("#!/bin/sh\ncat <<'X'\n" + "".join(
+        f"{'#' if name == 'lost' else ''}* * * * *  /p/scripts/run-background.sh {name} -- /p/{name}.sh\n"
+        for name in cron) + "X\n", encoding="utf-8")
+    for shim in shims.iterdir():
+        shim.chmod(0o755)
+    env = base_env(stand) | {"HARNESS_INSTALL_CONF": str(stand / "install.conf"),
+                             "HARNESS_CONF": str(stand / "harness.conf"),
+                             "HARNESS_PROCESS_LIBRARY": str(stand / "process-library.yaml"),
+                             "HARNESS_PROCESS_LIBRARY_JSON": str(stand / "process-library.json"),
+                             "HEARTBEAT_MULT_FILE": str(stand / "system-jobs.yaml"), "HEARTBEAT_DRY_SEND": "1",
+                             "HEARTBEAT_SYSTEMCTL": str(shims / "systemctl"),
+                             "HEARTBEAT_CRONTAB": str(shims / "crontab")}
+    rc, out = run(["bash", str(tree / "harness" / "demons" / "heartbeat-watch.sh")], env)
+    lines = [line for line in out.splitlines() if line.startswith("• ")]
+    said = f"rc={rc}; вывод: {out[-1800:]}"
+
+    def told(name: str, word: str, part: str = "") -> bool:
+        return any(line.startswith(f"• {name} — {word}") and part in line for line in lines)
+    check("S9·speed_mode: метка старая, запуск минуту назад с кодом 2 — ПАДАЕТ",
+          told("speed_mode", "ПАДАЕТ", "код 2"), said)
+    check("S9·недельная: запуск помнит только файл обёртки — ПАДАЕТ", told("weekly", "ПАДАЕТ", "код 1"), said)
+    check("S9·месячная: запуск в прошлой части журнала — ПАДАЕТ", told("monthly", "ПАДАЕТ", "код 1"), said)
+    check("S9·код 0 без отметки успеха — БЕЗ УСПЕХА, а не здоровая", told("locked", "БЕЗ УСПЕХА", "код 0"), said)
+    check("S9·последний запуск старше порога — МЁРТВ", told("stale-run", "МЁРТВ"), said)
+    check("S9·ни запуска, ни свежей метки, строка крона стоит — МЁРТВ",
+          told("silent", "МЁРТВ") and not told("silent", "МЁРТВ", "в расписании нет"), said)
+    check("S9·строка крона снята — МЁРТВ с причиной", told("lost", "МЁРТВ", "строки в расписании нет"), said)
+    check("S9·таймер проверок включён, метка старая — МЁРТВ", told("night-on", "МЁРТВ"), said)
+    check("S9·таймера нет или выключен — не судятся, названы строкой",
+          not told("night-off", "") and not told("night-gone", "")
+          and "не стоят в расписании этой копии: night-off night-gone" in out, said)
+    check("S9·счёт: живых 0, мёртвых 4, с ошибкой 4", "живых 0, МЁРТВЫХ 4, с ошибкой 4:" in out, said)
+
+
 def main() -> int:
     print(f"демон: {DEMON}")
     if not DEMON.is_file():
         print(f"ПЛОХО · демона нет: {DEMON}\nитого путей 0, неудач 1")
         return 1
+    only = sys.argv[sys.argv.index("--случай") + 1].split(",") if "--случай" in sys.argv else []
     with tempfile.TemporaryDirectory(prefix="heartbeat-alerts-") as tmp:
         os.chmod(tmp, 0o700)
         tmp_path = Path(tmp).resolve()
         for case in (case_selftest_stays_in_stand, case_resolve_names_outside_table,
                      case_threshold_multiplier, case_failing_last_run, case_shipped_legal_codes,
-                     case_door_codes, case_summary_kind, case_guard_card_unheard):
+                     case_door_codes, case_summary_kind, case_guard_card_unheard, case_launch_evidence):
+            if only and case.__name__ not in only:
+                continue
             try:
                 case(tmp_path)
             except Exception as exc:  # noqa: BLE001 — упавший стенд — неудача пробы, а не зелёный

@@ -14,6 +14,7 @@ import posixpath
 import re
 import sys
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -161,11 +162,16 @@ def own_nodes(top):
             queue.extend(ast.iter_child_nodes(node))
 
 
+@lru_cache(maxsize=2)       # файл до и после: его функции и места судят по одному разбору
+def parsed(text):
+    return ast.parse(text)
+
+
 def python_places(path, text):
     if "__file__" not in text and "корень_дерева" not in text:
         return []
     try:
-        tree = ast.parse(text)
+        tree = parsed(text)
     except (SyntaxError, ValueError):           # синтаксис судит свой гейт
         return []
     places = PythonPlaces(path)

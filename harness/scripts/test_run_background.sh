@@ -175,6 +175,8 @@ case_check "2 process.start несёт id, pid и sid" "да" \
     "$(events | awk -F'|' '$1 == "process.start" && $3 == "probe-job" && $4 ~ /^[0-9]+$/ && $9 ~ /^[0-9]+$/ {print "да"; exit}')"
 case_check "2 pid start и end — один" "да" \
     "$(events | awk -F'|' '$1 == "process.start" {s=$4} $1 == "process.end" {e=$4} END {print (s != "" && s == e) ? "да" : "нет: " s "/" e}')"
+case_check "2 след последнего запуска: время и rc 3" "да" \
+    "$(awk '$1 ~ /^[0-9]+$/ && $2 == 3 {print "да"}' "$T/log/last-run/probe-job" 2>/dev/null)"
 run_rb probe-job -- true >/dev/null; rc=$?
 case_check "2 rc 0 → выход 0 и исход ok" "0|ok" "$rc|$(events | awk -F'|' '$1 == "process.end" {o=$2} END {print o}')"
 

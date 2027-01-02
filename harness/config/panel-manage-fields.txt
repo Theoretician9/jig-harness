@@ -13,6 +13,11 @@ karta задачи[].пройдены
 karta колонки
 karta направление
 karta снято
+karta счёт
+karta счёт.беклог
+karta счёт.в_очереди
+karta счёт.в_работе
+karta счёт.на_проверке
 karta устарел
 lenta лента
 lenta лента[].id

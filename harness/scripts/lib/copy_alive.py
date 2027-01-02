@@ -22,6 +22,7 @@
 Код: 0 — чисто, 1 — красная, 77 — жёлтая (YELLOW_CODE ворот), 2 — неверный вызов.
 """
 import ast
+import fnmatch
 import json
 import os
 import re
@@ -91,14 +92,17 @@ def read_manifest(project: Path):
 
 
 def laid_files(project: Path) -> tuple:
-    """(нет на месте, не равны выпуску): файлы описи. Удержанной правки копии в теле описи нет."""
+    """(нет на месте, не равны выпуску): файлы описи. Удержанной правки копии в теле описи нет, а своё место
+    копии выпуску и не равно: из списка «не равны» оно уходит, пропажа остаётся."""
     manifest, real = read_manifest(project), os.path.realpath(project)
     disk = {path: layout_manifest.project_blob(str(project), real, path) for path in manifest.body}
     lost = [path for path, blob in disk.items() if blob is None]
     edited = [path for path, (blob, _) in manifest.body.items() if disk[path] not in (None, blob)]
     # Документ описи, который сборщик копии пересобрал по её данным (harness/CLAUDE.md), — не правка.
     rebuilt = layout_manifest.built_files(project, set(edited))
-    return lost, [path for path in edited if rebuilt.get(path) != disk[path]]
+    edited = [path for path in edited if rebuilt.get(path) != disk[path]]
+    own = copy_layer.own_masks(config.katalog_paketa()) if edited else []
+    return lost, [path for path in edited if not any(fnmatch.fnmatchcase(path, mask) for mask in own)]
 
 
 def uncommitted(project: Path) -> list:

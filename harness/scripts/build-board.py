@@ -273,6 +273,18 @@ def commits(task_id: str, repo: Path) -> list:
             for commit in (task_history.commits(repo, task_id) or [])[:COMMITS_LIMIT]]
 
 
+# Статус карточки → имя в счёте. Закрытое, ушедшее из карты, — отдельное поле «архив».
+COUNTED = {"plan": "в_очереди", "wip": "в_работе", "test": "на_проверке", "беклог": "беклог", "принято": "закрыто", "done": "закрыто"}
+
+
+def status_count(tasks: list) -> dict:
+    """Сколько задач в каждом состоянии: вид показывает числа, а не вычитает одни из других."""
+    found = dict.fromkeys([*COUNTED.values(), "непонятный_статус"], 0)
+    for task in tasks:
+        found[COUNTED.get(task["статус"], "непонятный_статус")] += 1
+    return {**found, "всего": len(tasks)}
+
+
 def archived(map_path: Path, shared: Path | None = None) -> int | None:
     """Сколько карточек в архиве; None — архив не прочитан (0 соврал бы). Разбор архива
     стоит секунды ради одного числа: в `shared` оно помнится по содержимому файла."""
@@ -472,6 +484,7 @@ def build_uncached(map_path, judge, now: datetime, shared=None, memory=None, inp
         return known
 
     board["задачи"] = [snapshot(card) for card in cards]
+    board["счёт"] = status_count(board["задачи"])
     return board
 
 

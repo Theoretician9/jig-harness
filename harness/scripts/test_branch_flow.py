@@ -30,7 +30,8 @@ from stand import git_with  # noqa: E402
 
 CONFIG = next(p for p in (HERE.parent / "harness" / "config", HERE.parent / "config") if (p / "live-map-flow.yaml").exists())
 WORDS = yaml.safe_load((CONFIG / "live-map-flow.yaml").read_text(encoding="utf-8"))
-NOW = time.time()
+# Целое: git хранит дату коммита в секундах, с дробью возраст правки округлялся бы на секунду больше.
+NOW = int(time.time())
 stand_git = git_with(config=("user.name=a", "user.email=a@a"))
 paths = failures = 0
 

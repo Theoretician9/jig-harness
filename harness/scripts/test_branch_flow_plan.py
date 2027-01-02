@@ -10,6 +10,7 @@
 """
 import contextlib
 import datetime as dt
+import fnmatch
 import io
 import os
 import re
@@ -20,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import branch_flow_plan as bp  # noqa: E402
+import task_path  # noqa: E402
 from stand import git_with  # noqa: E402
 
 ROOT = Path(os.environ.get("BRANCH_PLAN_ROOT") or HERE.parent)
@@ -136,8 +138,8 @@ def line_stand(statuses: dict) -> tuple:
     return data, cards
 
 
-def shown_line(data: dict, cards: dict, places=None, titles=lambda task, card: (task, None, None)) -> dict:
-    view = bp.Plan(data).view(cards, places or {}, {}, titles, dt.datetime(2026, 12, 30, 12).astimezone().timestamp())
+def shown_line(data: dict, cards: dict, places=None, titles=lambda task, card: (task, None, None), routes=None) -> dict:
+    view = bp.Plan(data).view(cards, places or {}, {}, titles, dt.datetime(2026, 12, 30, 12).astimezone().timestamp(), paths=routes)
     names = [(view.get(key) or {}).get("имя") for key in ("прошлая", "сейчас", "дальше")]
     return {**view, "линия": (*names, [stage["имя"] for stage in view["потом"]])}
 
@@ -210,18 +212,26 @@ def case_states() -> None:
 
 
 def case_progress() -> None:
-    """Процент видит сделанные шаги открытой карточки, «осталось» — только закрытые целиком."""
+    """Процент — средняя доля пути: закрытая — единица, остальные — сколько прошли; «закрыто» — отдельным числом."""
     data, cards = line_stand({"hr.a": "done"})
     data["этапы"] = [{**data["этапы"][0], "шаги": ["Ш1", "Ш2", "Ш3"]}]
     step = lambda done, label="Шаг": {"label": label, "done": done}  # noqa: E731
     cards["hr.b"]["checklist"] = [step(True), step(False), step(True, "Коммит 7f4bf35b9c: спека"), step(True, "Коммиты 63c3f974df, 6c2b1ae13b: кэш"),
                                  step(True, "Владелец 13.09: «что это такое?»")]
-    now = shown_line(data, cards)["сейчас"]
-    check((now.get("процент"), now.get("частью"), now["осталось"], now["сделано"]) == (50, 1, 2, 1),
-          "половина шагов одной карточки из трёх — 50 %, остаток прежний, запись о коммите шагом не считается", now)
+    half = lambda card: task_path.task_path(card, [], task_path.Work(2, 0), 0.5)  # noqa: E731
+    now = shown_line(data, cards, routes={"hr.b": half(cards["hr.b"])})["сейчас"]
+    check((now.get("процент"), now.get("частью"), now["осталось"], now["сделано"], now.get("закрыто")) == (41, 1, 2, 1, 1),
+          "четверть пути одной карточки из трёх прибавила к проценту, остаток прежний", now)
     row = next(row for step_row in now["шаги"] for row in step_row["задачи"] if row["id"] == "hr.b")
     check(row.get("шаги") == {"сделано": 1, "всего": 2, "список": [{"имя": "Шаг", "сделан": True, "без_названия": False}, {"имя": "Шаг", "сделан": False, "без_названия": False}]},
-          "у задачи видны её шаги поимённо", row)
+          "у задачи видны её шаги поимённо, запись о коммите шагом не считается", row)
+    check([(s["ключ"], s["доля"]) for s in row["путь"]["этапы"]] == [("код", 0.5), ("слияние", 0.5), ("выпуск", 0), ("проверено", 0)], "и её путь по этапам", row["путь"])
+    cards["hr.c"]["status"] = "test"
+    now = shown_line(data, cards, routes={"hr.b": half(cards["hr.b"]), "hr.c": task_path.task_path(cards["hr.c"], [], task_path.Work(1, 1))})["сейчас"]
+    handed = [row for step_row in now["шаги"] for row in step_row["на_проверке"]]
+    check((now["процент"], now["сделано"], now["закрыто"]) == (66, 2, 1), "сданная, но не проверенная — три четверти пути, а не единица", now)
+    check([(row["id"], row["путь"]["сейчас"]) for row in handed] == [("hr.c", "проверено")], "и стоит в списке ждущих проверки со своим путём", handed)
+    cards["hr.c"]["status"] = "plan"
     cards["hr.b"]["checklist"] = [step(False)]
     now = shown_line(data, cards)["сейчас"]
     check((now["процент"], now["частью"]) == (33, 0), "ни одного шага не сделано — частью сделанных нет", now)
@@ -238,9 +248,9 @@ def case_progress() -> None:
         {"номер": 1, "имя": "Письма", "срок": day, "карточки": ["hr.b", "hr.c"], "счёт_писем": True},
         {"номер": 2, "имя": "Код", "срок": day, "карточки": ["hr.a"], "файлы": {"было": 4}, "большие": [("a.py", 3000), ("b.py", 1300)]}]}]}
     cards["hr.b"]["checklist"], cards["hr.a"] = [step(True), step(False)], {"status": "wip", "checklist": [step(True)]}
-    now = bp.Plan(data).view(cards, {}, {}, lambda task, card: (task, None, None), 0.0, {"пришло": 7})["сейчас"]
+    now = bp.Plan(data).view(cards, {}, {}, lambda task, card: (task, None, None), 0.0, {"пришло": 7}, {"hr.b": half(cards["hr.b"])})["сейчас"]
     letters, code = now["пункты"]
-    check((letters["процент"], code["процент"], code["частью"], now["процент"], now["частью"]) == (25, 50, 0, 41, 1),
+    check((letters["процент"], code["процент"], code["частью"], now["процент"], now["частью"], now["закрыто"]) == (12, 50, 0, 37, 1, 2),
           "веха складывает закрытое и доли пунктов, пункт про файлы — только файлы", (now["процент"], letters["процент"], code["процент"]))
     check((letters["письма"], code["письма"]) == ({"пришло": 7}, None), "счёт писем — только у своего пункта", letters["письма"])
 
@@ -298,6 +308,14 @@ def case_letters() -> None:
         check(FakeGit.passes > before, "master сменился — счёт заново", FakeGit.passes)
 
 
+def case_selected(plan: dict) -> None:
+    """Спека меняется и одна, без dev-plan.yaml. Имени её в коде пробы нет, и выбор проверок находит пробу только по `входы_проб`."""
+    chosen = bp.yaml_fast.load((HERE.parent / "harness/config/release-train.yaml").read_text(encoding="utf-8"))["входы_проб"]
+    inputs = chosen.get("scripts/test_branch_flow_plan.py") or []
+    missing = [plan[key] for key in ("спека", "карточки") if not any(fnmatch.fnmatch(plan[key], shape) for shape in inputs)]
+    check(not missing, "правка одного документа плана выбирает эту пробу", missing)
+
+
 def case_mutations(plan: dict) -> None:
     """Сверка ловит перестановку шагов, подмену критерия и срока: судим своим же судом на испорченной копии спеки."""
     global paths, failures
@@ -329,6 +347,7 @@ def main() -> int:
     if plan:
         case_spec(plan)
         case_mutations(plan)
+        case_selected(plan)
     case_count()
     case_line()
     case_states()

@@ -339,6 +339,9 @@
   scripts/test_update_layout_rollback.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_release_dir.py: [scripts/lib/release_dir.py, scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_stale_question.py: [scripts/update.py, scripts/lib/update_stand.py]
+  # Сверяет план на карте со спекой, а путь спеки — в dev-plan.yaml: правка одного документа пробу не выбирала,
+  # и красную находил поезд.
+  scripts/test_branch_flow_plan.py: [dev-plan.yaml, "docs/specs/*-development-spec.md", "docs/specs/*-development-spec-cards.tsv"]
   # Судит, что заплата-спаситель ложится на код: путь к ней назван в спеке, а не в пробе.
   scripts/test_release_key_locked_copy.py: [".tasks/*/void-keys-rescue.patch", docs/specs/2026-12-24-release-key-delivery.md, scripts/lib/release_key_delivery.py, scripts/lib/updater_version.py]
   # Сверки реестра: их входы читают сотни проверок, правило «читает файл» отказывает по потолку, и без

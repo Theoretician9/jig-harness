@@ -324,6 +324,12 @@ if isinstance(board, dict):
     check(board.get("беда") is None, "у исправной карты беды нет", f"беда: {board.get('беда')!r}")
     check(board.get("архив") == 2, "архив — числом (2 закрытых в фикстуре)",
           f"архив = {board.get('архив')!r}, ждали 2")
+    counted = board.get("счёт") or {}
+    by_hand = [sum(t["status"] in names for line in MAP["lines"] for t in line["tasks"])
+               for names in (("plan",), ("wip",), ("test",), ("беклог",), ("done", "принято"))]
+    check([counted.get(name) for name in ("в_очереди", "в_работе", "на_проверке", "беклог", "закрыто")] == by_hand and all(by_hand)
+          and counted.get("всего") == sum(by_hand) + counted.get("непонятный_статус", 0) == len(ALL_IDS),
+          f"счёт по статусам: работа отдельно от ждущего проверки: {counted}", f"счёт {counted}, ждали {by_hand} из {len(ALL_IDS)}")
     tasks = board.get("задачи") or []
     ids = [t.get("id") for t in tasks]
     check(len(tasks) == len(ALL_IDS) and set(ids) == set(ALL_IDS),

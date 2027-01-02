@@ -211,6 +211,11 @@ if [ -n "$got" ]; then
 elif [ "$rc" -gt 128 ] && [ "$rc" -le 192 ]; then
     sig="$(kill -l $(( rc - 128 )) 2>/dev/null)"
 fi
+# След последнего запуска: сторож меток отличает по нему упавшую службу от незапущенной.
+# Журнал для этого короток — запуск недельной службы из него уходит раньше срока.
+if [ -d "$runs_dir/last-run" ] || mkdir -p "$runs_dir/last-run" 2>/dev/null; then
+    printf '%s %s\n' "$EPOCHSECONDS" "$rc" 2>/dev/null >"$runs_dir/last-run/$id_json" || true
+fi
 outcome=ok; [ "$rc" -eq 0 ] || outcome=error
 extra=""; [ -z "$sig" ] || extra=",\"сигнал\":\"$sig\""
 HARNESS_TASK=- HARNESS_LOG_DIR="$runs_dir" harness_event process-runs scripts/run-background.sh process.end "$outcome" --json "{\"id\":\"$id_json\",\"pid\":$$,\"rc\":$rc,\"с\":$elapsed,\"cpu_с\":$cpu_s$extra}"

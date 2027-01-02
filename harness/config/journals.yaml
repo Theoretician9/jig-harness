@@ -716,6 +716,15 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  # Сдвиги задач и процентов плана. Читает scripts/lib/branch_flow_tab.py: отдаёт вкладке панели
+  # файлом live-map-flow-changes.json. Строки старше 14 суток писатель снимает сам (KEEP_S), предела в байтах нет.
+  live-map-flow-changes:
+    file: live-map-state/live-map-flow.changes.jsonl
+    writers: none
+    why: пишет scripts/lib/task_path_history.py дозаписью (Changes.write), путь приходит доводом из branch_flow_tab.py — обход G1 его не видит
+    time_field: ts
+    time_kind: epoch
+    event_from: live-map.flow-change
   report-digest:
     file: report-digest.jsonl
     writers: [scripts/report-digest.py]

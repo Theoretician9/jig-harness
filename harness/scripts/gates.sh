@@ -694,7 +694,6 @@ done
 проверка "запасная копия ключа" python3 harness/panel/test_release_key_copy.py
 проверка "подтверждение панели" python3 harness/panel/test_confirmation.py
 проверка "витрина панели"  python3 harness/panel/test_state.py
-# Канбан: снимок доски, её страницы в панели и приём комментариев с карточки.
 проверка "снимок доски"   python3 scripts/test_build_board.py
 проверка "память доски"   python3 scripts/test_board_memory.py
 проверка "живая карта: сборщик" python3 scripts/test_live_map.py
@@ -708,6 +707,8 @@ done
 проверка "живая карта: рисунок" node harness/panel/test_live_map_js.js
 проверка "ветки и выпуски: сборка" python3 scripts/test_branch_flow.py
 проверка "ветки и выпуски: план" python3 scripts/test_branch_flow_plan.py
+проверка "ветки и выпуски: путь задачи" python3 scripts/test_task_path.py
+проверка "экран «Сейчас»: сеть проектов" python3 scripts/test_branch_flow_scene.py
 проверка "ветки и выпуски: рисунок" node harness/panel/test_live_map_flow_js.js
 проверка "приём комментариев" python3 scripts/test_comments_intake.py
 проверка "шаги пайплайна" python3 scripts/test_write_step.py
@@ -716,8 +717,7 @@ done
 проверка "носители шагов" python3 scripts/test_step_carriers.py
 проверка "докер-уборка" python3 scripts/test_docker_sweep.py
 проверка "правка памяти" python3 scripts/test_write_memory.py
-# Описание устройства стареет быстрее всего: механизмы заводятся каждую смену.
-# Сверка двусторонняя — механизм без описания и описание без механизма красные.
+# Описание устройства стареет быстрее всего; сверка двусторонняя: и механизм без описания, и наоборот.
 проверка "обновление"     python3 scripts/test_update.py
 проверка "обновление: свои коммиты" python3 scripts/test_update_own_commits.py
 проверка "обновление: откат укладки" python3 scripts/test_update_layout_rollback.py

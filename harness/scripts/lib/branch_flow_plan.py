@@ -20,6 +20,7 @@ from pathlib import Path
 
 import code_debt
 import release_tags
+import task_path
 import yaml_fast
 
 PLAN = "dev-plan.yaml"
@@ -51,8 +52,7 @@ SHARES = ("сделано", "делается", "ждёт", "не начата")
 COMMIT_NOTE = re.compile(r"Коммит(?:ы)? [0-9a-f]{7,}|Владелец \d")     # запись о коммите или слова владельца в чек-листе: след работы, а не её шаг
 # Источник карточки письма: находка лежит в каталоге сервера, у письма его имя стоит после даты.
 LETTER = re.compile(r"evolution:(?:находки/([^/]+)/|почта/[^/]+/\d{4}-\d{2}-\d{2}-)(.*)")
-INSTALLED = re.compile(r"находки/([^/]+)/\d{4}-\d{2}-\d{2}-update-([0-9a-f]{7})-report-\d{6}-ok\.md")
-COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{9}(?![0-9a-f])")
+INSTALLED = re.compile(r"находки/([^/]+)/(\d{4}-\d{2}-\d{2})-update-([0-9a-f]{7})-report-(\d{6})-ok\.md")
 NO_NAME = "Задачи без понятного названия"
 # Имена из кода: вызов, файл, путь, ключ, карточка, ветка, номер части. Владельцу такое название ничего не говорит.
 CODE_WORDS = re.compile(r"\w\(\)|\.(?:py|sh|js|md|json|ya?ml)\b|\w_\w|\bhr\.|(?<!\S)--\w|[<>`]|[a-z]/[a-z]|\b[a-z]+\d*(?:-[a-z0-9]+)+\b"
@@ -99,16 +99,17 @@ def steps_of(card: dict) -> tuple:
     return sum(step["сделан"] for step in steps), len(steps)
 
 
-def progress(pairs: list) -> tuple:
-    """(сумма долей, число начатых) открытых карточек: карточка с тремя шагами из четырёх — три четверти сделанной."""
-    steps = [steps_of(card) for _, card in pairs if card["status"] in OPEN]
-    return sum(done / count for done, count in steps if count), sum(done > 0 for done, _ in steps)
+def progress(pairs: list, paths: dict) -> tuple:
+    """(сумма долей пути, сколько открытых начато, сколько закрыто) карточек."""
+    shares = [(card["status"], paths[task]["доля"]) for task, card in pairs]
+    return (sum(share for _, share in shares), sum(status in OPEN and share > 0 for status, share in shares),
+            sum(status in CHECKED for status, _ in shares))
 
 
-def with_progress(view: dict, parts: float, started: int) -> dict:
-    """Процент — закрытые и доли открытых; «осталось» и «сделано» считают только закрытые целиком."""
+def with_progress(view: dict, passed: float, started: int, closed: int) -> dict:
+    """Процент — средняя доля пройденного пути; «сделано» считает и то, что ждёт проверки, «закрыто» — только проверенное."""
     count = view["сделано"] + view["осталось"]
-    return {**view, "частью": started, "процент": int(100 * (view["сделано"] + parts) / count + 1e-9) if count else 0}
+    return {**view, "частью": started, "закрыто": closed, "процент": int(100 * passed / count + 1e-9) if count else 0}
 
 
 def waits_for(place: str, card: dict) -> tuple:
@@ -147,6 +148,7 @@ class Plan:
         self.data, self.items = data, items_of(data)
         self.start = str(data["начало"])
         self.owner_of_step, self.sorted_for, self.sorted = {}, None, ({}, 0)
+        self.paths = {}
         for item in self.items:
             for step in item.get("шаги") or []:
                 self.owner_of_step.setdefault(step, item)
@@ -205,20 +207,32 @@ class Plan:
             return "ждёт"
         return "не_начата" if card["status"] == "plan" else "неясно"
 
+    def on_plan(self, cards: dict) -> dict:
+        """{задача: карточка} всех пунктов, с ушедшими в архив."""
+        return {task: card for pairs in self.sort(cards)[0].values() for task, card in pairs}
+
+    def waiting_check(self, pairs: list, titles) -> list:
+        """Сданные, но не проверенные задачи с их путём: в «готовых» они одними названиями."""
+        return [{"id": task, "имя": titles(task, card)[0], "путь": self.paths[task]} for task, card in pairs if card["status"] in DONE - CHECKED]
+
+    def task_row(self, task: str, card: dict, places: dict, titles, path: dict) -> dict:
+        """Незавершённая задача строкой страницы."""
+        title, why, pending = titles(task, card)
+        place = self.place(task, card, places)
+        word, rank = PLACES[place]
+        state, reason = waits_for(place, card)
+        done_steps, steps = steps_of(card)
+        return {"id": task, "имя": title, "шаги": {"сделано": done_steps, "всего": steps, "список": named_steps(card)} if steps else None, "зачем": why, "пометка": pending, "где": word, "ранг": rank,
+                "состояние": state, "ждёт": reason, "путь": path, "без_названия": bool(CODE_WORDS.search(title))}
+
     def tasks(self, pairs: list, places: dict, titles) -> tuple:
         """(оставшиеся от ближних к концу, названия сделанных)."""
         left, done = [], []
         for task, card in pairs:
-            title, why, pending = titles(task, card)
             if card["status"] in DONE:
-                done += [title] if not card.get("архив") else []
+                done += [titles(task, card)[0]] if not card.get("архив") else []
                 continue
-            place = self.place(task, card, places)
-            word, rank = PLACES[place]
-            state, reason = waits_for(place, card)
-            done_steps, steps = steps_of(card)
-            left.append({"id": task, "имя": title, "шаги": {"сделано": done_steps, "всего": steps, "список": named_steps(card)} if steps else None, "зачем": why, "пометка": pending, "где": word, "ранг": rank,
-                         "состояние": state, "ждёт": reason, "без_названия": bool(CODE_WORDS.search(title))})
+            left.append(self.task_row(task, card, places, titles, self.paths[task]))
         done = self.named(done)
         archived = sum(bool(card.get("архив")) for _, card in pairs)
         done += [f"Ушли в архив: {archived}"] if archived else []
@@ -269,7 +283,7 @@ class Plan:
         left, done = self.tasks(pairs, places, titles)
         count = sum(card["status"] in DONE for _, card in pairs)
         unchecked = [task for task, card in pairs if card["status"] in DONE - CHECKED]
-        extra = {"готовые_ждут": [titles(task, card)[0] for task, card in pairs if task in unchecked], "откуда": item.get("откуда"), "позже": {"осталось": sum(r.get("штук", 1) for r in later), "сделано": len(came), "задачи": later} if later or came else None}
+        extra = {"на_проверке": self.waiting_check(pairs, titles), "готовые_ждут": [titles(task, card)[0] for task, card in pairs if task in unchecked], "откуда": item.get("откуда"), "позже": {"осталось": sum(r.get("штук", 1) for r in later), "сделано": len(came), "задачи": later} if later or came else None}
         if item.get("большие") is not None:
             files = self.files(item, moving)
             extra.update({"чего": "длинных файлов программы", "файлы": files})
@@ -280,8 +294,11 @@ class Plan:
         return {**view, "доли": shares(view["сделано"], extra.get("файлы", left)), "задачи": left, "готовые": done, **extra}
 
     def parts(self, item: dict, found: dict) -> tuple:
-        """Доли обещанных карточек пункта; пункт про большие файлы считает файлы, а файл делится целиком."""
-        return (0, 0) if item.get("большие") is not None else progress([pair for pair in found[id(item)] if self.promised(item, pair[0])])
+        """Путь обещанных карточек пункта; пункт про большие файлы считает файлы, а файл делится целиком."""
+        if item.get("большие") is not None:
+            divided = max(0, item["файлы"]["было"] - len(item["большие"]))
+            return divided, 0, divided
+        return progress([pair for pair in found[id(item)] if self.promised(item, pair[0])], self.paths)
 
     def taken_by(self, step: str, stage: dict) -> dict | None:
         """Шаг, который раньше взяла другая веха: её имя и имя пачки; у вехи без пачек пачка — None."""
@@ -302,13 +319,16 @@ class Plan:
             total = sum(card["status"] in DONE for _, card in by_step.get(step) or [])
             unchecked = sum(card["status"] in DONE - CHECKED for _, card in by_step.get(step) or [])
             words = {name: text for name, text in self.data["шаги"][step].items() if name != "печать"}
-            rows.append({"номер": step, **words, "ждут_проверки": unchecked, "осталось": sum(r.get("штук", 1) for r in left), "сделано": total, "доли": shares(total, left),
+            pairs = by_step.get(step) or []
+            passed = with_progress({"осталось": len(pairs) - total, "сделано": total}, *progress(pairs, self.paths))
+            rows.append({"номер": step, **words, "процент": passed["процент"], "закрыто": passed["закрыто"], "на_проверке": self.waiting_check(pairs, titles), "ждут_проверки": unchecked, "осталось": sum(r.get("штук", 1) for r in left), "сделано": total, "доли": shares(total, left),
                          "задачи": left, "готовые": done, "взят": self.taken_by(step, stage)})
         return rows
 
-    def view(self, cards: dict, places: dict, moving: dict, titles, now: float, letters: dict | None = None) -> dict:
-        """titles(задача, карточка) → (название, зачем, пометка); letters — счёт правок по письмам для пункта о них."""
+    def view(self, cards: dict, places: dict, moving: dict, titles, now: float, letters: dict | None = None, paths: dict | None = None) -> dict:
+        """paths — {задача: путь из task_path}; нет — судим по одной карточке. titles(задача, карточка) → (название, зачем, пометка); letters — счёт правок по письмам для пункта о них."""
         found, outside = self.sort(cards)
+        self.paths = {task: (paths or {}).get(task) or task_path.task_path(card, [], task_path.Work()) for task, card in self.on_plan(cards).items()}
         stages = []
         for stage in self.data["этапы"]:
             if stage.get("пункты"):
@@ -325,7 +345,7 @@ class Plan:
                 left, done = sum(s["осталось"] for s in steps), sum(s["сделано"] for s in steps)
                 unchecked = sum(s["ждут_проверки"] for s in steps)
                 whole = all(s["осталось"] or s["сделано"] or s["взят"] for s in steps)
-                view = with_progress(self.row(stage, left, done, False, now, unchecked, whole), *progress(found[id(stage)]))
+                view = with_progress(self.row(stage, left, done, False, now, unchecked, whole), *progress(found[id(stage)], self.paths))
                 stages.append({**view, "закрыта": closed_on(found[id(stage)]), "пункты": [], "шаги": steps})
         ahead = [stage for stage in stages if stage["статус"] != "сделано"]
         # Прошлая — закрытая последней; без дней закрытия — последняя по порядку плана.
@@ -355,6 +375,7 @@ class Letters:
     def __init__(self, git, clone: str, build: str, trains: Path):
         """git — Git проекта из branch_flow; clone — переписка серверов, build — публичная сборка, trains — журнал поезда."""
         self.git, self.clone, self.build, self.trains = git, clone, build, trains
+        self.seen = {}               # отчёты последнего снимка: второму читателю git не нужен
 
     def read(self, folder: str, *args: str) -> list:
         try:
@@ -363,13 +384,25 @@ class Letters:
             return []
         return done.stdout.splitlines() if done.returncode == 0 else []
 
-    def installed(self) -> dict:
-        """{сервер: отпечаток сборки} по последнему отчёту каждого; имена файлов начинаются с даты."""
+    def reports(self) -> dict:
+        """{сервер: (отпечаток сборки, когда встала) последнего отчёта или None}; имена файлов начинаются с даты."""
         found = {}
         for path in sorted(self.read(self.clone, "ls-tree", "-r", "--name-only", "refs/remotes/origin/main", "находки")):
-            if match := INSTALLED.fullmatch(path):
-                found[match[1]] = match[2]
+            match = INSTALLED.fullmatch(path)
+            if match:
+                found[match[1]] = match[3], dt.datetime.strptime(f"{match[2]} {match[4]}", "%Y-%m-%d %H%M%S").timestamp()
+            elif path.count("/") > 1:
+                found.setdefault(path.split("/")[1], None)
+        self.seen = found
         return found
+
+    def installed(self) -> dict:
+        """{сервер: отпечаток сборки} по последнему отчёту каждого, кто его прислал."""
+        return {name: report[0] for name, report in self.reports().items() if report}
+
+    def tags(self) -> dict:
+        """{тег выпуска: отпечаток сборки} по возрастанию тега."""
+        return {name: sha[:7] for name, sha in release_tags.local_tag_commits(self.build).items()}
 
     def cuts(self) -> dict:
         """{отпечаток сборки: срез проекта} выпусков, которые помнит журнал поезда."""
@@ -389,7 +422,7 @@ class Letters:
         for commit in self.git.commits("--grep=^Dev-Map: hr.evo-", "master"):
             for task in commit["задачи"] if not commit["тема"].startswith("Карта") else []:
                 marked.setdefault(task, set()).add(commit["sha"][:9])
-        named = {task: known & set(COMMIT.findall(f"{card.get('summary')} {card.get('checklist')}")) for task, card in done.items()}
+        named = {task: known & set(task_path.COMMIT.findall(f"{card.get('summary')} {card.get('checklist')}")) for task, card in done.items()}
         return {task: shas for task in done if (shas := named[task] or marked.get(task))}
 
     def delivery(self, done: dict, installed: dict, senders: dict) -> dict:

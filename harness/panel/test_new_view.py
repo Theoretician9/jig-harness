@@ -158,11 +158,12 @@ def write(path: Path, text) -> None:
 
 SCRIPTS = next(p for p in (ROOT / "scripts", HERE.parent / "scripts") if (p / "test_branch_flow.py").exists())
 ANSWERS = {"obzor": "/puls/obzor", "vetki": "/puls/vetki", "plan": "/puls/vetki/plan",
-           "istoria": "/puls/vetki/istoria", "ranshe": "/puls/vetki/ranshe"}
+           "istoria": "/puls/vetki/istoria", "ranshe": "/puls/vetki/ranshe", "sdvigi": "/puls/vetki/sdvigi", "scena": "/puls/scena"}
 PLAN = """карточки: cards.tsv
 начало: 2026-12-01
 шаги:
   У1: {что: "Поиск быстрее", даёт: "Письма найдутся сразу", готово: "ответ за секунду", печать: "0"}
+  У2: {что: "Поиск по дате", даёт: "Старое найдётся", готово: "дата понята", печать: "0"}
 этапы:
   - имя: "Порядок"
     номер: 0
@@ -171,7 +172,7 @@ PLAN = """карточки: cards.tsv
     пункты:
       - {номер: 1, имя: "Очередь", даёт: "Ветки не стоят", откуда: "слова владельца", срок: 2026-12-02, карточки: [hr.one, hr.two, hr.done, hr.letter], новые: ["hr.evo-*"], счёт_писем: true, ждёт: "места"}
       - {номер: 2, имя: "Код", срок: 2099-01-01, карточки: [hr.code], файлы: {список: marks.yaml, кроме: "test_*", было: 3}}
-  - {имя: "Скорость", номер: 1, срок: 2099-01-02, даёт: "Быстрее", шаги: [У1]}
+  - {имя: "Скорость", номер: 1, срок: 2099-01-02, даёт: "Быстрее", шаги: [У1, У2]}
   - {имя: "Потом", номер: 2, срок: 2099-01-03, даёт: "Дальше", шаги: [У1]}
 """
 CARDS = [("hr.one", "wip", "Поиск находит письма быстрее"), ("hr.two", "test", "Почта уходит сразу"), ("hr.done", "done", "Доска не мигает"),
@@ -229,8 +230,15 @@ def feed_flow(stand, busy: bool) -> None:
     stand.train("skip", 30, причина="пропуск: срез не изменился")
 
 
+def mark_papers(panel: Path, passed: bool) -> None:
+    """Снимок доски с отметками гейта: по ним путь задачи узнаёт принятые бумаги."""
+    steps = [{"шаг": "спека", "есть": passed, "путь": None}, {"шаг": "код", "есть": True, "путь": None}, {"шаг": "ревью_кода", "есть": False, "путь": None}]
+    write(panel / "board.json", {"снято": moment(0), "беда": None, "задачи": [{"id": key, "статус": status, "шаги": steps} for key, status, _ in CARDS]})
+
+
 def shoot(stand, root: Path, panel: Path) -> str:
-    """Два снимка настоящим сборщиком: первый без состояния вкладку не снимает. Возврат — чем кончился сбой."""
+    """Снимки настоящим сборщиком: первый без состояния вкладку не снимает, перед последним гейт принял бумагу.
+    Возврат — чем кончился сбой."""
     rows = "".join(f'  - {{id: {key}, status: {status}, title: "{title}", заведено: "{"2026-11-30" if key == "hr.evo-fixed" else "2026-12-30"}", summary: "Суть"{", " + MORE[key] if key in MORE else ""}}}\n' for key, status, title in CARDS)
     write(stand.root / "dev-map.yaml", "tasks:\n" + rows)
     write(stand.root / "install.conf", f'PROJECT_NAME="proba-kopiya"\nLOG_DIR="{stand.log}"\nPROJECT_DIR="{stand.repo}"\nPANEL_STATE_DIR="{panel}"\n')
@@ -239,7 +247,13 @@ def shoot(stand, root: Path, panel: Path) -> str:
     env = {**os.environ, "HARNESS_CONF": str(stand.root / "harness.conf"), "HARNESS_INSTALL_CONF": str(stand.root / "install.conf"),
            "LOG_DIR": str(stand.log), "HARNESS_LOG_DIR": str(stand.log), "HARNESS_EVENTS_STATE": str(stand.log / ".events"),
            "PROJECT_DIR": str(stand.repo), "HARNESS_DEVMAP": str(stand.root / "dev-map.yaml"), "LIVE_MAP_STATE_DIR": str(stand.root / "state")}
-    for _ in range(3):                               # ветки обходит второй снимок вкладки
+    for left in ("live-map-flow-changes.json", "live-map-scene.json"):
+        (panel / left).unlink(missing_ok=True)
+    write(panel / "agents" / "live.json", {"v": 1, "строки": [{"id": "a1", "вид": "помощник", "имя": "Чинит поиск", "задача": "hr.one",
+                                                              "с": moment(600), "до": moment(5), "идёт": True}]})
+    write(panel / "скорость.json", {"ts": moment(60), "добор": 0, "добор_почему": "начатых 9 при пределе 5", "к_взятию": []})
+    for shot in range(4):                            # ветки обходит второй снимок вкладки
+        mark_papers(panel, shot == 3)
         done = subprocess.run([sys.executable, str(SCRIPTS / "live-map.py"), "--один-снимок"], env=env, capture_output=True, text=True, timeout=120)
         if done.returncode:
             return done.stderr[-300:]
@@ -591,7 +605,7 @@ with tempfile.TemporaryDirectory() as tmp:
     judge({name for name, _ in wanted} == set(ANSWERS), f"вид читает поля всех ответов: {len(wanted)}")
     seen, shots = {name: set() for name in ANSWERS}, os.environ.get("NEW_VIEW_SHOTS")
     viewer = {"Cookie": get("/puls/propusk", signed)[1]["set-cookie"].split(";")[0]}
-    every, bodies = ["overview", "plan", "branches", "releases", "map"], {}
+    every, bodies = ["overview", "scene", "plan", "branches", "releases", "map"], {}
     for name, busy, sections in (("занятая", True, every), ("спокойная", False, every), ("новая", None, ["overview", "map"])):
         (root / name).mkdir()
         stand = test_branch_flow.Stand(root / name)
@@ -600,6 +614,8 @@ with tempfile.TemporaryDirectory() as tmp:
         trouble = shoot(stand, root, panel)
         judge(not trouble, f"{name} копия: снимок снят настоящим сборщиком {trouble}")
         answers = {key: get(address, viewer) for key, address in ANSWERS.items()}
+        if busy is None:                             # плана у копии нет — нет ни его сдвигов, ни сети проектов
+            judge([answers.pop(key)[0] for key in ("sdvigi", "scena")] == [503, 503], f"{name}: плана нет — сдвигов и сети проектов нет, и это не пустой список")
         judge({code for code, _, _ in answers.values()} == {200}, f"{name}: зрителю отданы все ответы: {[a[0] for a in answers.values()]}")
         bodies[name] = {key: json.loads(body) for key, (_, _, body) in answers.items()}
         judge(all((body.get("v"), body.get("копия"), body.get("устарел")) == (1, "proba-kopiya", False) and body.get("снято") for body in bodies[name].values()),
@@ -612,6 +628,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 write(Path(shots) / name / f"{key}.json", body)
     lost = [f"{name} {path}" for name, path in wanted if path not in seen.get(name, ())]
     judge(not lost, f"каждое поле, которое читает вид, сборщик отдаёт: {lost[:12]}")
+    judge(bodies["занятая"]["plan"]["план"]["этапы_полны"] is True, "история и отметки гейта прочитаны — процент полный")
+    moved = [(row["id"], row["что"], row["стало"]["этап"]) for change in bodies["занятая"]["sdvigi"]["изменения"] for row in change["задачи"]]
+    judge(("hr.one", "вперёд", "код") in moved, f"гейт принял описание — задача сдвинулась на следующий этап: {moved}")
     failed = [row for row in bodies["занятая"]["istoria"]["история"] if row["вид"] == "выкат"]
     judge([row.get("успех") for row in failed] == [False], f"неудачная установка узнаётся полем, а не словами заголовка: {failed}")
     page = get("/puls/karta", viewer)[2]

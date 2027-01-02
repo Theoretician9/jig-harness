@@ -93,6 +93,10 @@ class Stand:
         self.carrier = make_carrier(self.logs, self.passport, url)
         self.now = time.time()
 
+    def word_day(self) -> dt.datetime:
+        """Начало дня, в который сказаны слова «минуту назад»: сразу после полуночи это ещё вчера."""
+        return dt.datetime.fromtimestamp(self.now - 61).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+
     def say(self, mid: str, text: str, ago_s: float, *, chat: str = OWNER) -> float:
         """Строка журнала входящих, как её пишет диспетчер (или подделывает агент)."""
         moment = self.now - ago_s
@@ -237,8 +241,7 @@ def case_verify_is_owner_chat(root: Path, api: BotApi) -> None:
     said = s.say("517", RESTART, 30)
     api.put(OWNER, "517", RESTART, said)
     ok, why = s.judge()
-    day_start = dt.datetime.fromtimestamp(s.now).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    restart = train_consent.restart_word(day_start, 0.0, s.now, s.carrier)
+    restart = train_consent.restart_word(s.word_day(), 0.0, s.now, s.carrier)
     sent = [p for p in api.forwards() if p.get("message_id") in ("516", "517")]
     check("14а) служебный чат сверки = чат владельца — forwardMessage не зовётся ни судом, ни перезапуском",
           [], sent)
@@ -262,15 +265,14 @@ def case_hidden_author(root: Path, api: BotApi) -> None:
 def case_restart_forged(root: Path, api: BotApi) -> None:
     s = Stand(root, "restart", api)
     s.grant("512", ago_s=7200)
-    day_start = dt.datetime.fromtimestamp(s.now).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     s.say("513", RESTART, 60)
-    moment = train_consent.restart_word(day_start, 0.0, s.now, s.carrier)
+    moment = train_consent.restart_word(s.word_day(), 0.0, s.now, s.carrier)
     check("11а) «перезапусти поезд» из чата владельца — слово есть без сверки, Telegram не спрошен",
           (True, []), (moment is not None, [p for p in api.forwards() if p.get("message_id") == "513"]))
     said = s.say("514", RESTART, 30)
     api.put(OWNER, "514", RESTART, said)
     check("11б) подлинное «перезапусти поезд» — слово есть",
-          True, train_consent.restart_word(day_start, 0.0, s.now, s.carrier) is not None)
+          True, train_consent.restart_word(s.word_day(), 0.0, s.now, s.carrier) is not None)
 
 
 def case_train_button(root: Path, api: BotApi) -> None:

@@ -92,6 +92,8 @@ class Stand:
                        f"{self.project}/{OWN_SCRIPT} >>{self.base}/журналы/typical-backup.log 2>&1\n")
         orders = self.project / "память" / "ORDERS.md"
         orders.write_text(orders.read_text(encoding="utf-8") + OWN_ORDER, encoding="utf-8")
+        with (self.project / "harness" / "self" / "instance.yaml").open("a", encoding="utf-8") as role:
+            role.write("# роль уточнена владельцем копии\n")   # личность копии выпуску не равна
         for message in OWNER_MESSAGES:
             self.owner_says(*message)
         git(self.project, "add", "-A")

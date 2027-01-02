@@ -38,6 +38,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, os.environ.get("VIEW_DATA_CODE_DIR") or str(HERE))
 CONFIG = next(p for p in (ROOT / "harness/config", HERE.parent / "config") if (p / "switches.yaml").exists())
 FIELDS = CONFIG / "panel-manage-fields.txt"
+COUNT = {"в_очереди": 1, "в_работе": 2, "на_проверке": 3, "беклог": 4}
 OWNER, SECRET, OUTSIDE = "100000001", "SEKRET-7731", "СНАРУЖИ-4410"  # не-секрет: метки утечки для пробы
 JSON = {"Accept": "application/json"}
 CASES = {}
@@ -196,7 +197,7 @@ class Stand:
         return (self.root / "harness.conf").read_text(encoding="utf-8").replace('"', "")
 
     def board(self, **fields) -> None:
-        write(self.panel / "board.json", {"снято": moment(), "направление": "harness", "архив": 7, "беда": None,
+        write(self.panel / "board.json", {"снято": moment(), "направление": "harness", "архив": 7, "счёт": COUNT, "беда": None,
                                           "колонки": ["очередь", "код", "живая проверка", "беклог"], "задачи": tasks(self.root), **fields})
 
     def letters(self, rows=None, **fields) -> None:
@@ -298,7 +299,7 @@ def board(stand: Stand) -> None:
     first = next(t for t in body["задачи"] if t["id"] == "hr.proba")
     judge(first == {"id": "hr.proba", "название": "Поиск находит письма <b>быстрее</b>", "колонка": "код", "пилюли": ["ждёт: места на проверке"],
                     "пройдены": ["спека"], "не_пройдены": ["ревью_спеки"]}, f"карточка сжата, журнал и слова списком не едут: {sorted(first)}")
-    judge((body["устарел"], body["архив"], body["направление"], body["беда"]) == (False, 7, "harness", None), "время, архив, направление и беда")
+    judge((body["устарел"], body["архив"], body["счёт"], body["направление"], body["беда"]) == (False, 7, COUNT, "harness", None), "время, архив, счёт, направление и беда")
     code, body = stand.data("/karta/hr.proba")
     judge(code == 200 and body["задача"]["журнал"] and body["задача"]["коммиты"] and body["комментарии"] == {"строки": []} and body["предел"] > 0,
           "задача целиком, с комментариями и пределом длины")

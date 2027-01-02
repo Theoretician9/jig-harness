@@ -25,6 +25,8 @@ import layout_lock
 import queue_lock
 from release_draft import RAW_LETTER
 import server_turn
+import task_path
+import task_path_history
 
 PACK_MARK = "пачка-идёт.json"
 QUEUE_LOCK = queue_lock.LOCK_NAME
@@ -185,6 +187,7 @@ class History:
 
     def __init__(self, project: Path, state: dict):
         self.project, self.state, self.refresh_due = project, state, False
+        self.fresh_tips = None      # {ветка: вершина} свежих веток, когда этот процесс их обошёл
 
     def git(self, *args: str) -> list[str]:
         try:
@@ -273,6 +276,7 @@ class History:
                 "for-each-ref", "--sort=-committerdate", f"--count={FRESH_BRANCHES}",
                 f"--format=%(refname:lstrip=2){SEP}%(objectname){SEP}%(contents:trailers:key=Dev-Map,valueonly,separator=%x2C)", "refs/heads")]
             rows = [row for row in rows if len(row) == 3 and row[0] != "master"]
+            self.fresh_tips = {name: tip for name, tip, _ in rows}
             own = set(self.git("rev-list", *(row[1] for row in rows), "--not", "master")) if rows else set()
             self.state["fresh"] = {name: [t for t in tasks.split(",") if t] for name, tip, tasks in rows if tip in own}
         return self.state["fresh"]
@@ -312,6 +316,10 @@ class Flow:
         self.past, self.past_key, self.asked = None, None, []
         self.steps = 0
         self.live, self.reviews, self.shown_plan, self.raw_plan = set(), set(), None, None
+        self.task_places = {}        # {задача: ключ места} последнего снимка плана
+        # board — {задача: шаги} из снимка доски: отметки гейта. None — доску не прочитали, и судить о бумагах нечем.
+        self.board, self.paths, self.paths_key, self.named_for, self.named = None, {}, None, None, {}
+        self.work = task_path.GitWork(Path(project), self.state.setdefault("путь", {}))
 
     # ── общее ────────────────────────────────────────────────────────────────────
 
@@ -710,9 +718,47 @@ class Flow:
         """План работ; у копии плана нет — None."""
         if not self.plan:
             return None
-        places = self.places(folders, pack, returned)
+        self.task_places = places = self.places(folders, pack, returned)
         letters = self.letters.counts(self.cards, tip, self.state.setdefault("письма", {})) if self.letters else None
-        return self.plan.view(self.cards, places, self.files_moving(places), self.task_title, self.now, letters)
+        self.paths = self.task_paths(tip)
+        # Пока история master не дочитана или доски нет, процент занижен: страница должна об этом сказать.
+        return {**self.plan.view(self.cards, places, self.files_moving(places), self.task_title, self.now, letters, self.paths),
+                "этапы_полны": self.facts_whole()}
+
+    def facts_whole(self) -> bool:
+        return self.work.sound and self.board is not None
+
+    def task_paths(self, tip: str) -> dict:
+        """{задача плана: её путь}. Свежие ветки обходит второй снимок процесса, как и fresh_branches."""
+        cards = self.plan.on_plan(self.cards)
+        cut = (self.state["release"] or {}).get("срез")
+        if self.named_for is not self.cards:
+            self.named_for, self.named = self.cards, task_path.named_commits(cards)
+        self.work.learn(tip, cut, set(cards), self.git.fresh_tips if self.steps == 2 else None, self.named)
+        key = (id(self.cards), id(self.board), self.work.version)
+        if key == self.paths_key:
+            return self.paths
+        self.paths_key = key
+        return {task: self.new_path(task, card) for task, card in cards.items()}
+
+    def new_path(self, task: str, card: dict) -> dict:
+        return task_path.task_path(card, (self.board or {}).get(task) or [], self.work.of(task),
+                                   task_path.part_done(card, *branch_flow_plan.steps_of(card)), self.release_on)
+
+    def path_of(self, task: str, card: dict) -> dict:
+        """Путь любой задачи: у задач плана он уже посчитан, у остальных — тем же расчётом."""
+        return self.paths.get(task) or self.new_path(task, card)
+
+    def note_changes(self, changes) -> dict | None:
+        """Сдвиги плана за 14 дней, если появился новый. Пока факты прочитаны не все, сравнивать нечего. Задачу, которой
+        доска ещё не видела, ждём: без отметок гейта её бумаги выглядят пропавшими."""
+        if not self.raw_plan or not self.facts_whole():
+            return None
+        known = {task: path for task, path in self.paths.items() if task in self.board or path["сейчас"] is None}
+        if not changes.note(self.now, known, task_path_history.percents(self.raw_plan)) and changes.shown:
+            return None
+        changes.shown = True
+        return scrubbed(changes.view(self.now, lambda task: self.task_title(task, self.cards.get(task) or {"title": task, "status": "done"})[0]), self.scrub)
 
     def plan_asks(self, shown: dict | None) -> list:
         """Кому из задач плана нужно описание: открытым текущего и следующего этапа, ближние к концу — раньше."""

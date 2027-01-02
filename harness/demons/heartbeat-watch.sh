@@ -462,7 +462,9 @@ mkdir -p "$HEARTBEAT_DIR"
 STAMP_AGE_MIN=$(( (NOW - $(stat -c '%Y' "$INSTALL_STAMP")) / 60 ))
 
 DEAD=""; FRESH=""; ALIVE_N=0; DEAD_N=0; FRESH_N=0
-ALIVE_NAMES=(); DEAD_NAMES=(); DEAD_LINES=(); UNJUDGED=()
+# ILL_N — из них те, кого обёртка запускает: падают или не отмечают успеха.
+ILL_N=0
+ALIVE_NAMES=(); DEAD_NAMES=(); DEAD_LINES=(); UNJUDGED=(); UNSCHEDULED=()
 
 # Множитель порога — данные: раздел «запас-порога» system-jobs.yaml (имя метки →
 # множитель). Страховка (копия, проба восстановления) судится строго ×1, гигиена
@@ -496,9 +498,15 @@ LIBRARY_FILE="${HARNESS_PROCESS_LIBRARY:-$(dirname "$(readlink -f "${BASH_SOURCE
 # Задание, выключенное своим ключом (`если_задан`), судья фоновых не знает: о нём
 # отвечает switched_off_marks — тот же ответ, что у доустановки и сверки сроков.
 LIB_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib"
-declare -A JOB_IDS=() NOJOB_NAMES=() KEY_OFF=()
-while read -r kind jname; do
-    case "$kind" in job) JOB_IDS[$jname]=1 ;; nojob) NOJOB_NAMES[$jname]=1 ;; key-off) KEY_OFF[$jname]=1 ;; esac
+declare -A JOB_IDS=() NOJOB_NAMES=() KEY_OFF=() MARK_JOB=() LAUNCH=()
+while read -r kind jname jvalue; do
+    case "$kind" in
+        job) JOB_IDS[$jname]=1 ;;
+        nojob) NOJOB_NAMES[$jname]=1 ;;
+        key-off) KEY_OFF[$jname]=1 ;;
+        mark) MARK_JOB[$jname]="$jvalue" ;;
+        launch) LAUNCH[$jname]="$jvalue" ;;
+    esac
 done < <(python3 - "$MULT_FILE" "$LIBRARY_FILE" "$LIB_DIR" "$HARNESS_CONF" <<'PYEOF'
 import os, sys, yaml
 def load(path):
@@ -511,10 +519,13 @@ for job in jobs.get("задания") or []:
     print("job", job.get("имя"))
 for name in jobs.get("метки_без_задания") or {}:
     print("nojob", name)
-for name in load(sys.argv[2]).get("процессы") or {}:
+for name, record in (load(sys.argv[2]).get("процессы") or {}).items():
     print("job", name)
+    print("launch", name, (record or {}).get("запуск"))
 sys.path.insert(0, sys.argv[3])
 import config
+for job in jobs.get("задания") or []:
+    print("mark", config.job_mark(job), job.get("имя"))
 for name in config.switched_off_marks(jobs.get("задания") or [], config.из_файла(sys.argv[4])):
     print("key-off", name)
 PYEOF
@@ -526,6 +537,8 @@ job_id_of() {  # $1 = имя метки; печатает id
     if [ -z "${JOB_IDS[$name]:-}" ]; then
         if [ -n "${JOB_IDS[${name%%.*}]:-}" ]; then name="${name%%.*}"
         elif [ -n "${NOJOB_NAMES[$name]:-}" ]; then return 1
+        # Метка названа по скрипту, а не по заданию: speed_mode у задания speed-mode.
+        elif [ -n "${MARK_JOB[$name]:-}" ]; then name="${MARK_JOB[$name]}"
         fi
     fi
     printf '%s' "$name"
@@ -545,47 +558,44 @@ switched_off() {  # $1 = имя метки; rc 0 — процесс погаше
     esac
 }
 
+# Службу проверок ставит таймер systemd, и копия вправе его не держать: судить нечего.
+# Пропавшая строка крона — другое: доустановка её возвращает, поэтому пропажа — беда.
+SYSTEMCTL="${HEARTBEAT_SYSTEMCTL:-systemctl}"
+unscheduled() {  # $1 = имя метки; rc 0 — таймера службы проверок в этой копии нет или он выключен
+    local id state
+    id=$(job_id_of "$1") || return 1
+    [ "${LAUNCH[$id]:-}" = "служба-проверок" ] || return 1
+    state=$("$SYSTEMCTL" is-enabled "harness-$id.timer" 2>&1) || true
+    case "$state" in
+        disabled*|masked*|not-found*|*"No such file"*|*"does not exist"*) return 0 ;;
+        *) return 1 ;;   # включён либо systemd не ответил: судим по метке
+    esac
+}
+cron_lost() {  # $1 = имя метки; печатает добавку, если строки задания в кроне нет
+    local id table
+    id=$(job_id_of "$1") || return 0
+    [ "${LAUNCH[$id]:-}" = "крон" ] || return 0
+    table=$("${HEARTBEAT_CRONTAB:-crontab}" -l 2>/dev/null) || return 0
+    grep -vE '^[[:space:]]*#' <<< "$table" | grep -F -- "run-background.sh $id -- " >/dev/null \
+        || printf '; строки в расписании нет'
+}
+
 # Метку демон ставит и при запуске, который затем падает трейсбеком: свежая метка
-# не доказывает здоровья. Судья здесь один — последнее событие id в журнале
-# запусков обёртки: rc вне законных кодов — демон падающий. Законные коды — данные
+# не доказывает здоровья. И наоборот: старая метка при свежем запуске — не смерть.
+# Судья здесь один — последний запуск id, записанный обёрткой (файл last-run и журнал
+# запусков): rc вне законных кодов — демон падающий. Законные коды — данные
 # библиотеки процессов (общие + поле записи «законные_коды_выхода»): вердикт или
-# пауза не есть падение. Хвост журнала читаем, а не весь: он растёт.
-declare -A LAST_RC=()
+# пауза не есть падение. Частый режим читает хвост журнала, суточная сводка — журнал с прошлой
+# частью: у месячной службы на копии, где файла last-run ещё нет, другого следа запуска нет.
+declare -A LAST_RC=() LAST_CODE=() LAST_END=()
 RUNS_LOG="$LOG_DIR/process-runs.jsonl"
-if [ -f "$RUNS_LOG" ]; then
+if [ -f "$RUNS_LOG" ] || [ -d "$LOG_DIR/last-run" ]; then
     # В переменную, не в подстановку процесса: сбой судьи под set -e должен быть громким.
-    RUNS_TABLE=$(python3 - "$RUNS_LOG" "$LIB_DIR" <<'PYEOF'
-import json, sys
-sys.path.insert(0, sys.argv[2])
-import process_library
-registry = process_library.registry()
-common = set(registry.get("общие_законные_коды_выхода") or [])
-legal = {rec["id"]: set(rec.get("законные_коды_выхода") or []) for rec in registry.get("процессы") or []}
-with open(sys.argv[1], "rb") as fh:
-    fh.seek(0, 2)
-    fh.seek(max(0, fh.tell() - 4000000))
-    lines = fh.read().decode("utf-8", "replace").splitlines()
-# Начатый после конца запуск отменяет вердикт прошлого: код убитого прогона —
-# не о том, что идёт сейчас (его висение ловит возраст метки).
-last = {}
-for line in lines:
-    if '"process.end"' in line:
-        event = "end"
-    elif '"process.start"' in line:
-        event = "start"
-    else:
-        continue
-    try:
-        data = json.loads(line)["data"]
-        last[data["id"]] = int(data["rc"]) if event == "end" else 0
-    except (ValueError, KeyError, TypeError):
-        continue
-for ident, rc in last.items():
-    print(ident, 0 if rc in common or rc in legal.get(ident, ()) else rc)
-PYEOF
-)
-    while read -r rid rrc; do
-        [ -n "$rid" ] && LAST_RC[$rid]="$rrc"
+    tail=0; [ "$FAILURES_ONLY" = 0 ] || tail=4000000
+    RUNS_TABLE=$(python3 "$LIB_DIR/last_runs.py" "$RUNS_LOG" "$LOG_DIR/last-run" "$tail")
+    while read -r rid rrc rcode rend; do
+        [ -n "$rid" ] || continue
+        LAST_RC[$rid]="$rrc"; LAST_CODE[$rid]="$rcode"; LAST_END[$rid]="$rend"
     done <<< "$RUNS_TABLE"
 fi
 failing_rc() {  # $1 = имя метки; печатает rc последнего запуска, если он ненулевой
@@ -594,6 +604,35 @@ failing_rc() {  # $1 = имя метки; печатает rc последнег
     rc="${LAST_RC[$id]:-0}"
     [ "$rc" != 0 ] || return 1
     printf '%s' "$rc"
+}
+
+# Молчит метка, а не служба: обёртка видела законченный запуск в пределах порога. Такая служба
+# не мертва, но и не здорова — строка называет, чем кончился запуск. Здоровой её назвать нельзя:
+# зависший прогон держит замок, и следующие выходят с кодом 0, ничего не сделав.
+launched_instead() {  # $1 = имя метки, $2 = порог, мин, $3 = давность метки словами; печатает строку беды
+    local id bad ago
+    id=$(job_id_of "$1") || return 1
+    [ "${LAST_END[$id]:-0}" -gt 0 ] || return 1
+    ago=$(( (NOW - LAST_END[$id]) / 60 ))
+    [ "$ago" -le "$2" ] || return 1
+    if bad=$(failing_rc "$1"); then
+        printf '%s — ПАДАЕТ: запускается, последний раз %s мин назад, код %s; %s' "$1" "$ago" "$bad" "$3"
+    else
+        printf '%s — БЕЗ УСПЕХА: запускается, последний раз %s мин назад, код %s; %s' "$1" "$ago" "${LAST_CODE[$id]}" "$3"
+    fi
+}
+silent_mark() {  # $1 = имя метки, $2 = порог, мин, $3 = давность метки словами, $4 = строка о мёртвом
+    local line
+    if switched_off "$1"; then OFF_N=$((OFF_N + 1)); return 0; fi
+    if unscheduled "$1"; then UNSCHEDULED+=("$1"); return 0; fi
+    if line=$(launched_instead "$1" "$2" "$3"); then ILL_N=$((ILL_N + 1)); else line="$4$(cron_lost "$1")"; fi
+    add_dead "$1" "$line"
+}
+add_dead() {  # $1 = имя метки, $2 = строка беды
+    DEAD="${DEAD}
+• $2"
+    DEAD_N=$((DEAD_N + 1))
+    DEAD_NAMES+=("$1"); DEAD_LINES+=("$2")
 }
 
 # Мёртвая копия называет и занятое неудачами место: строку пишет backup.sh в свой журнал.
@@ -635,13 +674,9 @@ for entry in $HEARTBEAT_PERIODS; do
             FRESH="${FRESH}
 • $name — ещё не прогонялся (установлен недавно)"
             FRESH_N=$((FRESH_N + 1))
-        elif switched_off "$name"; then
-            OFF_N=$((OFF_N + 1))
         else
-            DEAD="${DEAD}
-• $name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note"
-            DEAD_N=$((DEAD_N + 1))
-            DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note")
+            silent_mark "$name" $((period_min * mult)) "метки успеха нет вообще$note" \
+                "$name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note"
         fi
         continue
     fi
@@ -650,18 +685,12 @@ for entry in $HEARTBEAT_PERIODS; do
         UNJUDGED+=("$name")
         continue
     fi
-    if [ "$age_min" -gt $((period_min * mult)) ] && switched_off "$name"; then
-        OFF_N=$((OFF_N + 1))
-    elif [ "$age_min" -gt $((period_min * mult)) ]; then
-        DEAD="${DEAD}
-• $name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note"
-        DEAD_N=$((DEAD_N + 1))
-        DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note")
+    if [ "$age_min" -gt $((period_min * mult)) ]; then
+        silent_mark "$name" $((period_min * mult)) "метка успеха ${age_min} мин при периоде ${period_min}$note" \
+            "$name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note"
     elif bad_rc=$(failing_rc "$name"); then
-        DEAD="${DEAD}
-• $name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc} (метка свежая, но это не здоровье)"
-        DEAD_N=$((DEAD_N + 1))
-        DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc}")
+        ILL_N=$((ILL_N + 1))
+        add_dead "$name" "$name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc} (метка свежая, но это не здоровье)"
     else
         ALIVE_N=$((ALIVE_N + 1))
         ALIVE_NAMES+=("$name")
@@ -792,7 +821,10 @@ if [ "$DEAD_N" = 0 ] && [ "$FRESH_N" = 0 ]; then
 elif [ "$DEAD_N" = 0 ]; then
     SUMMARY="Утренняя сводка харнеса: живых $ALIVE_N, МЁРТВЫХ нет, ещё не прогонялись $FRESH_N:$FRESH"
 else
-    SUMMARY="Утренняя сводка харнеса: живых $ALIVE_N, МЁРТВЫХ $DEAD_N:$DEAD$FRESH
+    TRULY_DEAD=$((DEAD_N - ILL_N))
+    [ "$TRULY_DEAD" != 0 ] || TRULY_DEAD=нет
+    [ "$ILL_N" = 0 ] || TRULY_DEAD="$TRULY_DEAD, с ошибкой $ILL_N"
+    SUMMARY="Утренняя сводка харнеса: живых $ALIVE_N, МЁРТВЫХ $TRULY_DEAD:$DEAD$FRESH
 Лечение: лог службы в $LOG_DIR/<имя>.log, прогон вручную в env -i (01-SPEC §9)."
 fi
 
@@ -800,6 +832,10 @@ fi
 if [ "$OFF_N" -gt 0 ]; then
     SUMMARY="$SUMMARY
 выключены выключателем: $OFF_N"
+fi
+if [ "${#UNSCHEDULED[@]}" -gt 0 ]; then
+    SUMMARY="$SUMMARY
+не стоят в расписании этой копии: ${UNSCHEDULED[*]}"
 fi
 
 # ── прирост guard_exceptions.log: сбои сторожа команд — карточка смене ─────

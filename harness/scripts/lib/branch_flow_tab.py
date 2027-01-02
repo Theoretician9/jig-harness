@@ -18,8 +18,11 @@ from pathlib import Path
 import branch_flow
 import branch_flow_facts as facts
 import branch_flow_plan
+import branch_flow_scene
 import config
 import events
+import task_path
+import task_path_history
 import yaml_fast
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -76,7 +79,11 @@ class FlowTab:
         self.asks_path = folder / branch_flow.ASKS
         self.plain_path = folder / branch_flow.PLAIN
         self.plain_seen, self.asks = None, None
+        self.board_seen, self.changes_seal = None, None
+        self.changes = task_path_history.Changes(folder / "live-map-flow.changes.jsonl", self.flow.state.setdefault("сдвиги", {}))
         self.past, self.past_seal, self.state_key, self.plan_text = None, None, None, None
+        self.scene = self.flow.plan and branch_flow_scene.Scene(self.flow, self.panel, SCRIPTS / "hooks", config.конфиг().get("PROJECT_NAME"))
+        self.scene_trouble, self.scene_due = None, 0.0
 
     def write_past(self, past, head):
         """История пишется, лишь когда сменилась. Возврат — её печать: страница берёт историю заново по ней."""
@@ -105,6 +112,40 @@ class FlowTab:
         except (OSError, ValueError):
             pass      # писатель ещё не писал: на странице прежний заголовок с пометкой
 
+    def read_board(self):
+        """Отметки гейта по бумагам — из снимка доски; битый или с бедой оставляет прежние."""
+        path = self.panel / "board.json"
+        try:
+            seen = path.stat().st_mtime_ns
+            if seen != self.board_seen:
+                board = json.loads(path.read_text(encoding="utf-8"))
+                self.board_seen = seen
+                if not board.get("беда"):
+                    self.flow.board = {task["id"]: task_path.board_steps(task) for task in board["задачи"]}
+        except (OSError, ValueError):
+            pass
+
+    def write_changes(self, head):
+        """Сдвиги плана пишутся, лишь когда сменились. Возврат — печать: страница берёт их заново по ней."""
+        changes = self.flow.note_changes(self.changes)
+        if changes:
+            self.changes_seal = hashlib.sha256(json.dumps(changes, ensure_ascii=False).encode()).hexdigest()[:12]
+            write_atomic(self.panel / "live-map-flow-changes.json", json.dumps({**head, **changes}, ensure_ascii=False), 0o640)
+        return self.changes_seal
+
+    def write_scene(self, head):
+        """Экран «Сейчас» — своим файлом. Не уложилась в предел или сломалась — остаётся прежний снимок со своим временем,
+        а одна и та же беда пишется в журнал раз за жизнь сборщика. Следующая попытка — в свой срок и после неудачи."""
+        self.scene_due = time.monotonic() + branch_flow_scene.EVERY_S
+        try:
+            write_atomic(self.panel / "live-map-scene.json", json.dumps({**head, **self.scene.view()}, ensure_ascii=False, separators=(",", ":")), 0o640)
+            self.scene_trouble = None
+        except Exception as err:  # noqa: BLE001 — сцена не роняет вкладку
+            trouble = type(err).__name__
+            if trouble != self.scene_trouble:
+                events.emit("scripts/live-map.py", "live-map.scene", "error", journal="live-map", data={"ошибка": f"{trouble}: {err}"[:300]})
+            self.scene_trouble = trouble
+
     def start_writer(self):
         """Писатель описаний — отдельным процессом: модель отвечает секундами, снимок её не ждёт."""
         if self.asks:
@@ -123,13 +164,17 @@ class FlowTab:
         helpers = {task: facts.epoch(row.get("с") or row["ts"]) for task, row in rows if task}
         reviews = {task for task, row in rows if task and (row.get("data") or {}).get("ревью")}
         self.read_plain()
+        self.read_board()
         view, past = self.flow.step(now.timestamp(), tasks, helpers, reviews)
         # Сборщик живёт минуту, и следующий начинает с разбора карты задач: на занятой машине между
         # снимками проходит десяток секунд и больше. Порог короче минуты звал бы живое устаревшим.
         head = {"v": 1, "снято": now.isoformat(timespec="seconds"), "период_с": period, "порог_с": max(3 * period, STALE_MIN_S)}
         view["печать_истории"] = self.write_past(past, head)
+        view["печать_сдвигов"] = self.write_changes(head)
         view["печать_плана"] = self.write_plan(self.flow.shown_plan, head)
         write_atomic(self.panel / "live-map-flow.json", json.dumps({**head, **view}, ensure_ascii=False), 0o640)
+        if self.scene and time.monotonic() >= self.scene_due:
+            self.write_scene(head)
         self.save_state()
         asks = self.flow.asks()
         if asks != self.asks:
